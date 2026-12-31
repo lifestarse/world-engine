@@ -447,7 +447,7 @@ fn healer_treats_patients_daily_with_bandages_and_surgery() {
     let (mut st, or, site, now) = world();
     let doc = person(&mut st, &or, "doc", site, Some("doctor"));
     let pat = person(&mut st, &or, "pat", site, None);
-    // Clear job so every day is a workday for this test of the daily rule.
+    // Without a job nothing calls him away.
     if let Some(p) = st.people.get_mut(doc) {
         p.econ.job = None;
     }

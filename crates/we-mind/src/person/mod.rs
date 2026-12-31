@@ -3,7 +3,6 @@
 pub mod exchange;
 #[cfg(test)]
 pub(crate) mod fixtures;
-pub mod household;
 pub mod languages;
 pub mod literacy;
 pub mod money;

@@ -9,14 +9,20 @@ pub(super) fn f2_background_sleep_reports_skill_gains() {
     let or = oracles(false);
     let (mut st, ids) = world(32, &or);
     let me = ids[6];
-    st.people.get_mut(me).expect("me").mind.marks.extend([
+    let practised = [
         SkillId::CRAFT,
         SkillId::ATTENTION,
         SkillId::STEALTH,
         SkillId::DECEPTION,
         SkillId::INSIGHT,
         SkillId::WRESTLING,
-    ]);
+    ];
+    st.people
+        .get_mut(me)
+        .expect("me")
+        .mind
+        .today
+        .extend(practised.map(|s| (s, 400.0)));
     let d = st.clock_of(me).local(st.now).day;
     let at = st
         .sites
@@ -36,25 +42,10 @@ pub(super) fn f2_background_sleep_reports_skill_gains() {
         .collect();
     assert!(!gains.is_empty(), "{ev:?}");
     let p = st.people.get(me).expect("me");
-    assert!(p.mind.marks.is_empty());
+    assert!(p.mind.today.is_empty());
     for (s, _) in gains {
-        assert!(p.mind.learned.contains_key(&s));
+        assert!(p.mind.hours.contains_key(&s));
     }
-}
-
-/// A local workday of `pid`'s job on or after `from`.
-pub(super) fn workday_from(st: &WorldState, pid: PersonId, from: LocalDay) -> LocalDay {
-    let cal = crate::time::week_calendar(st.seed);
-    let wd = st
-        .people
-        .get(pid)
-        .and_then(|p| p.econ.job.as_ref())
-        .expect("job")
-        .workdays;
-    (from.0..from.0 + 14)
-        .map(LocalDay)
-        .find(|d| cal.is_workday(*d, wd))
-        .expect("a workday in two weeks")
 }
 
 /// spec-world:WSPEC-10: a person with no place events is not judged (an externally driven
@@ -74,14 +65,13 @@ pub(super) fn wspec10_no_place_events_means_not_judged() {
         .get(me)
         .and_then(|p| p.econ.job.as_ref())
         .is_some_and(|j| j.place.is_none()));
-    let day = workday_from(&st, me, st.clock_of(me).local(st.now).day);
+    let day = st.clock_of(me).local(st.now).day;
     let strikes0 = st
         .people
         .get(me)
         .and_then(|p| p.econ.job.as_ref())
         .map(|j| j.strikes);
-    let at = day_end(&st, site_a(), day.0);
-    let ev = crate::work::judge_day(&mut st, &or, site_a(), day, at);
+    let ev = crate::work::judge_day(&mut st, &or, site_a(), day);
     assert!(
         !ev.iter()
             .any(|e| matches!(e, SimEvent::Attendance { who, .. } if *who == me)),
@@ -99,10 +89,9 @@ pub(super) fn wspec10_no_place_events_means_not_judged() {
     );
 }
 
-/// stubs:S8: the part of a fine the worker cannot pay is owed (an obligation to a boss who is a
-/// person) and every work incident is in the journal.
+/// Who did not come is told of in the journal and pays nothing for it: hours he did not work are not owed to him.
 #[test]
-pub(super) fn s8_an_unpaid_fine_is_owed_and_logged() {
+pub(super) fn s8_an_absence_is_logged_and_costs_its_hours() {
     let or = oracles(false);
     let (mut st, ids) = world(34, &or);
     let (me, boss) = (ids[0], ids[1]);
@@ -116,31 +105,17 @@ pub(super) fn s8_an_unpaid_fine_is_owed_and_logged() {
         j.hirer = Party::Person(boss);
     }
     place(&mut st, &or, me, home);
-    let day = workday_from(&st, me, st.clock_of(me).local(st.now).day);
-    let at = day_end(&st, site_a(), day.0);
-    let ev = crate::work::judge_day(&mut st, &or, site_a(), day, at);
+    let day = st.clock_of(me).local(st.now).day;
+    let ev = crate::work::judge_day(&mut st, &or, site_a(), day);
     assert!(
         ev.iter()
             .any(|e| matches!(e, SimEvent::Attendance { who, arrived: None, .. } if *who == me)),
         "{ev:?}"
     );
     assert!(ev.iter().any(|e| matches!(e, SimEvent::Mind(we_mind::events::MindEvent::WorkIncident(w)) if matches!(w.event, we_mind::person::work::WorkEvent::Absent { .. }))), "{ev:?}");
-    let short = ev.iter().find_map(|e| match e {
-        SimEvent::FineUnpaid { who, to, amount } if *who == me && *to == Party::Person(boss) => {
-            Some(amount.0)
-        }
-        _ => None,
-    });
-    let short = short.expect("the absent worker with no cash owes the fine");
-    assert!(short > 0);
-    let owed: i64 = st
-        .obligations
-        .open_of(me)
-        .iter()
-        .filter(|o| o.debtor == me && o.creditor == boss)
-        .map(|o| i64::from(o.amount))
-        .sum();
-    assert_eq!(owed, short);
+    assert!(st.obligations.open_of(me).is_empty());
+    let job = st.people.get(me).and_then(|p| p.econ.job.as_ref());
+    assert_eq!(job.expect("job").owed_s, 0.0);
 }
 
 /// stubs:S13: verbs with no local consequence are not reported as done.

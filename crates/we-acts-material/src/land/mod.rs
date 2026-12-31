@@ -11,6 +11,8 @@ pub mod data;
 pub mod earth;
 pub mod ground;
 pub mod herd;
+pub mod keep;
+pub mod kinds;
 pub mod ops;
 #[cfg(test)]
 mod tests;
@@ -18,7 +20,9 @@ pub mod tick;
 
 pub use data::{data, LaClass, ToolAlt};
 pub use ground::{End, Ground, GroundDay, Matter, Standing};
-pub use herd::{HerdBody, HerdBook, HerdNews};
+pub use herd::{beast_number, HerdBody, HerdBook, HerdNews};
+pub use keep::{keep_herd, past_herd, too_many, Care, Herders, Kept};
+pub use kinds::Wild;
 pub use ops::{run_step, StepEnv, StepResult};
 pub use tick::{
     beast_step, carry_dung, daily, far_days, offer, sheaves_lost, work_plot, DayWeather, LaOption,
@@ -436,6 +440,26 @@ pub struct Plot {
     /// \[NEW\] How often a day a foot falls on each spot of it.
     #[serde(default)]
     pub trodden: f64,
+    /// \[NEW\] How much green stood on it in each part of the last years, g of carbon on a m2 (`Plot::see_green`). Empty =
+    /// nobody has looked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub green: Vec<f64>,
+}
+
+/// The parts of a year by which the green of a ground is known, and how much of what is known of one the days of a new year
+/// put anew \[A\].
+const GREEN_PARTS: usize = 24;
+const GREEN_NEW: f64 = 0.5;
+
+/// \[NEW\] The years before anybody looked: the weather of the days of one of them from the day `from` on, how many went by,
+/// how long one is in days, and what plants live there.
+#[derive(Copy, Clone, Debug)]
+pub struct Past<'a> {
+    pub year: &'a [DayWeather],
+    pub from: i64,
+    pub years: u32,
+    pub year_d: f64,
+    pub plants: Wild,
 }
 
 impl Plot {
@@ -457,19 +481,81 @@ impl Plot {
         p
     }
     /// \[NEW\] Open country that nobody ever worked: bare earth on which the weather of the days of a year of the place
-    /// has gone by so many times.
-    pub fn wild(area_m2: f64, year: &[DayWeather], years: u32) -> Plot {
+    /// has gone by so many times, with the plants that live there.
+    pub fn wild(area_m2: f64, past: &Past<'_>) -> Plot {
         let mut p = Plot {
             area_m2,
-            ground: Ground::bare(data().ground.field.soil_kg),
+            ground: Ground {
+                wild: Some(Box::new(past.plants)),
+                ..Ground::bare(data().ground.field.soil_kg)
+            },
             ..Plot::default()
         };
-        for _ in 0..years {
-            for w in year {
+        for left in (0..past.years).rev() {
+            for (day, w) in (past.from..).zip(past.year) {
                 tick::grow_plot(&mut p, w);
+                if left < 2 {
+                    p.see_green(day, past.year_d);
+                }
             }
         }
         p
+    }
+    fn green_part(day: i64, year_d: f64) -> usize {
+        let part = (day as f64 / year_d).rem_euclid(1.0) * GREEN_PARTS as f64;
+        (part as usize).min(GREEN_PARTS - 1)
+    }
+    /// \[NEW\] What is green today goes into what is known of this part of the year.
+    pub(super) fn see_green(&mut self, day: i64, year_d: f64) {
+        let c = self.ground.grass.leaf.c;
+        if self.green.len() != GREEN_PARTS {
+            self.green = vec![-1.0; GREEN_PARTS];
+        }
+        let known = &mut self.green[Plot::green_part(day, year_d)];
+        if *known < 0.0 {
+            *known = c;
+        } else {
+            let days = (year_d / GREEN_PARTS as f64).max(1.0);
+            *known += (c - *known) * (GREEN_NEW / days).min(1.0);
+        }
+    }
+    /// \[NEW\] The green of the half year from a day on against that of the greenest half of the year, 0..=1. 1 = nobody
+    /// has seen a whole year here.
+    pub(super) fn half_year_green(&self, day: i64, year_d: f64) -> f64 {
+        if self.green.len() != GREEN_PARTS || self.green.iter().any(|c| *c < 0.0) {
+            return 1.0;
+        }
+        let half = |from: usize| {
+            let of = (0..GREEN_PARTS / 2).map(|k| self.green[(from + k) % GREEN_PARTS]);
+            of.sum::<f64>()
+        };
+        let most = (0..GREEN_PARTS).map(half).fold(0.0, f64::max);
+        if most > 0.0 {
+            half(Plot::green_part(day, year_d)) / most
+        } else {
+            1.0
+        }
+    }
+    /// \[NEW\] Whether this day lies in the first of the parts of the year in which less than so much green stands on it; where
+    /// there is none, or all of it is lean, in the first of the year.
+    pub(super) fn lean_begins(&self, c: f64, day: i64, year_d: f64) -> bool {
+        let now = Plot::green_part(day, year_d);
+        let was = (now + GREEN_PARTS - 1) % GREEN_PARTS;
+        if self.green.len() != GREEN_PARTS {
+            return false;
+        }
+        let lean = |k: usize| self.green[k] < c;
+        let turns = (0..GREEN_PARTS).any(|k| lean(k) != lean(0));
+        if turns {
+            lean(now) && !lean(was)
+        } else {
+            now == 0
+        }
+    }
+    /// \[NEW\] The part of the year in which less than so much green stands on it.
+    pub(super) fn lean_part(&self, c: f64) -> f64 {
+        let lean = self.green.iter().filter(|x| **x < c).count();
+        lean as f64 / GREEN_PARTS as f64
     }
     /// \[NEW\] What people can burn of a square metre of it, by the kg of firewood on a pile: wood, dry stalks, dung.
     pub fn wood_kg_m2(&self) -> f64 {
@@ -612,6 +698,7 @@ impl Default for Plot {
             ground: Ground::field(),
             seed_kg: BTreeMap::new(),
             trodden: 0.0,
+            green: Vec::new(),
         }
     }
 }
@@ -812,6 +899,15 @@ pub struct LandStore {
     /// \[NEW\] Where the matter of the herds came from and went, and what the world has not heard of them (`herd`).
     #[serde(default)]
     pub herd_book: HerdBook,
+    /// \[NEW\] Hay that people stacked for their beasts, by the ground these stand on, g (`keep`).
+    #[serde(with = "crate::common::pairs", default)]
+    pub hay: BTreeMap<EntityId, Matter>,
+    /// \[NEW\] What the keepers of the beasts of a yard have in mind.
+    #[serde(with = "crate::common::pairs", default)]
+    pub care: BTreeMap<EntityId, keep::Care>,
+    /// \[NEW\] The year of the world in standard days; 0 = that of the Earth.
+    #[serde(default)]
+    pub year_d: f64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub herd_news: Vec<HerdNews>,
     /// Places whose daily tick ran last on this day.

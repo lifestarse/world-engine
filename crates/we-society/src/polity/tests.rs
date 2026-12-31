@@ -1,6 +1,6 @@
 //! Tests of the polity simulator: invariants, determinism, decisions, wars, secession, capitals, dynasties and prices.
 
-use super::states_and_rulers::feed_year;
+use super::states_and_rulers::{feed_year, BARNS, YEAR_MONTHS};
 use super::*;
 use crate::geo::tests::geo;
 
@@ -417,21 +417,20 @@ fn goods_prices_follow_resources() {
         mean(&poor, 0),
         mean(&rich, 0)
     );
-    // Other goods do not depend on salt deposits.
+    // Other goods do not depend on salt deposits, and the card follows the index.
     assert!((mean(&poor, 2) - mean(&rich, 2)).abs() < 1e-12);
     // Same seed, same prices.
     let mut again = sim(TechTier::Medieval);
     again.run_to(1020);
     assert_eq!(again.st.goods, s.st.goods);
-    // Cards follow the index.
-    let w = crate::world::PolityWorld::new(poor.clone());
-    let w2 = crate::world::PolityWorld::new(rich.clone());
     let site = poor.state(poor.alive()[0]).unwrap().capital;
-    let (a, b) = (
-        w.settlement(site).unwrap().card.prices.salt,
-        w2.settlement(site).unwrap().card.prices.salt,
-    );
-    assert!(a > b, "salt price {a} vs {b}");
+    let iron = |x: &PolitySim| {
+        let v = crate::world::PolityWorld::new(x.clone())
+            .settlement(site)
+            .unwrap();
+        v.card.prices.iron / x.goods_index(v.province)[1]
+    };
+    assert!((iron(&poor) - iron(&rich)).abs() < 1e-9 && iron(&poor) > 1.0);
 }
 
 #[test]
@@ -555,7 +554,7 @@ fn largest(s: &PolitySim) -> u32 {
         .unwrap()
 }
 
-/// Hand values: a ration of 0.5 eats 3 months of the store; the empty store loses 0.03 + 0.4 x 0.45.
+/// Hand values: half a year's need is six months of the store; what is over goes into it while there is room.
 #[test]
 fn a_lost_harvest_empties_the_store() {
     let near = |x: (f64, f64), y: (f64, f64)| {
@@ -564,10 +563,12 @@ fn a_lost_harvest_empties_the_store() {
             "{x:?}, not {y:?}"
         )
     };
-    near(feed_year(3.0, 0.5, 1.0), (0.0, 0.21));
-    near(feed_year(3.0, 1.0, 1.0), (3.0, 0.0));
-    near(feed_year(6.0, 0.5, 1.0), (3.0, 0.0));
-    near(feed_year(3.0, 0.0, 1.0), (0.0, 0.22));
+    near(feed_year(3.0, 0.5, 1.0), (0.0, 0.75));
+    near(feed_year(3.0, 1.0, 1.0), (3.0, 1.0));
+    near(feed_year(7.0, 0.5, 1.0), (1.0, 1.0));
+    near(feed_year(3.0, 1.25, 1.0), (6.0, 1.0));
+    near(feed_year(8.0, 1.25, 1.0), (BARNS, 1.0));
+    near(feed_year(0.0, 0.0, 1.0), (0.0, 0.0));
 }
 
 #[test]
@@ -609,21 +610,11 @@ fn a_failed_harvest_reaches_the_country_and_the_price() {
             "an input serves one year"
         );
     }
-    // A cataclysm's famine counts as its dead, a bad year of the weather as a movement of the count.
+    // A cataclysm's famine counts with its dead, one of the weather does not.
     for p in provs.iter().map(|p| *p as usize) {
-        assert!(
-            node.st.lost[p] < 1.0 && node.st.moved[p] == 1.0,
-            "province {p}: {} {}",
-            node.st.lost[p],
-            node.st.moved[p]
-        );
-        assert!(
-            weather.st.lost[p] == 1.0 && weather.st.moved[p] < 1.0,
-            "province {p}: {} {}",
-            weather.st.lost[p],
-            weather.st.moved[p]
-        );
-        assert!(good.st.lost[p] == 1.0 && good.st.moved[p] == 1.0);
+        let lost = |s: &PolitySim| s.st.lost[p];
+        assert!(lost(&node) < 1.0, "province {p}: {}", lost(&node));
+        assert_eq!((lost(&weather), lost(&good)), (1.0, 1.0));
     }
 }
 
@@ -689,7 +680,7 @@ fn refugees_arrive_next_door() {
     assert_eq!(s.st.moved[a], 1.0);
 }
 
-/// Hand values: 0.8 left; a year of growth 0.018 gives 0.8 + 0.018 x 0.8 x 0.2 = 0.80288.
+/// The gap closes as fast as a people grows on land that has lost a fifth of its mouths.
 #[test]
 fn the_dead_are_counted_once() {
     let (mut s, [a, ..]) = three_provinces();
@@ -704,8 +695,13 @@ fn the_dead_are_counted_once() {
     assert!((s.province_people(a) - 800.0).abs() < 1e-9);
     assert!((s.st.lost[a] - 0.8).abs() < 1e-12);
     assert_eq!(s.st.moved[a], 1.0);
-    s.apply_outside(&t, 0.018);
-    assert!((s.st.lost[a] - 0.80288).abs() < 1e-12, "{}", s.st.lost[a]);
+    s.apply_outside(&t);
+    let kept = s.st.lost[a];
+    assert!(kept > 0.8 && kept < 0.8 * 1.04, "{kept}");
+    for _ in 0..400 {
+        s.apply_outside(&t);
+    }
+    assert!((0.98..=1.0).contains(&s.st.lost[a]), "{}", s.st.lost[a]);
     assert!(
         (s.province_people(a) - 800.0).abs() < 1e-9,
         "the dead die once"
@@ -746,8 +742,8 @@ fn a_collapse_breaks_the_state() {
     }
 }
 
-/// Hand values: 10 people-years are 0.6 months of the store of 100 people; a store of 0.3 months holds 5 people-years,
-/// and one of 8.7 has room for 5.
+/// Hand values: 10 people-years are 1.2 months of the store of 100 people; a store of 0.3 months holds 2.5 people-years,
+/// and one of 8.7 has room for 2.5.
 #[test]
 fn sold_grain_leaves_the_store() {
     let (mut s, [a, b, _]) = three_provinces();
@@ -760,18 +756,21 @@ fn sold_grain_leaves_the_store() {
     // One edge that moves all of the surplus in the first round.
     let edges = [(a, b, 1.0 / TRADE_STEP)];
     let stores = |seller: f64, buyer: f64| {
-        let months = |x: f64| x * 100.0 / 6.0;
+        let months = |x: f64| x * 100.0 / YEAR_MONTHS;
         let room = migration_and_trade::GrainRoom {
             own: &own,
             sell: BTreeMap::from([(0, months(seller)), (1, months(buyer))]),
-            buy: BTreeMap::from([(0, months(9.0 - seller)), (1, months(9.0 - buyer))]),
+            buy: BTreeMap::from([(0, months(BARNS - seller)), (1, months(BARNS - buyer))]),
         };
         let (net, _) = s.flow(&edges, &supply, &demand, Some(room));
         assert!((net[a] + net[b]).abs() < 1e-12);
-        (seller + 6.0 * net[a] / 100.0, buyer + 6.0 * net[b] / 100.0)
+        (
+            seller + YEAR_MONTHS * net[a] / 100.0,
+            buyer + YEAR_MONTHS * net[b] / 100.0,
+        )
     };
     for ((seller, buyer), (after_s, after_b)) in [
-        ((2.0, 0.5), (1.4, 1.1)),
+        ((2.0, 0.5), (0.8, 1.7)),
         ((0.3, 0.5), (0.0, 0.8)),
         ((2.0, 8.7), (1.7, 9.0)),
     ] {
@@ -792,7 +791,7 @@ fn sold_grain_leaves_the_store() {
         s.st.states
             .iter()
             .filter(|x| x.alive)
-            .map(|x| x.food * x.p / 6.0)
+            .map(|x| x.food * x.p / YEAR_MONTHS)
             .sum::<f64>()
     };
     let mut sold = false;
@@ -850,7 +849,7 @@ fn a_battle_moves_the_war_and_the_army() {
         }],
         ..PolityYearInput::default()
     };
-    s.apply_outside(&t, 0.018);
+    s.apply_outside(&t);
     assert_eq!(s.st.wars[0].score, -0.005);
     assert_eq!(s.st.states[a as usize].army, 960.0);
     assert_eq!(s.st.states[a as usize].treasury, 2.0 * t.output);
@@ -861,6 +860,6 @@ fn a_battle_moves_the_war_and_the_army() {
         b: a,
         score: 0.005,
     }];
-    s.apply_outside(&t, 0.018);
+    s.apply_outside(&t);
     assert!(s.st.wars.is_empty());
 }

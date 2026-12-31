@@ -67,12 +67,9 @@ fn care_rows(class: &str, who: PersonId, patient: Option<PersonId>) -> Vec<MatEf
 
 /// Pleasure and arousal now.
 fn mood(e: &Engine<MemStore>, who: PersonId) -> (i16, i16) {
-    let temper = we_mind::mind::mood::temper(e.st.seed, who);
-    e.st.people
-        .get(who)
-        .unwrap()
-        .mind
-        .mood_at(temper, e.st.now.minute().0, &e.or.mind.mood)
+    let mind = &e.st.people.get(who).unwrap().mind;
+    let temper = we_mind::mind::mood::temper(&mind.nature);
+    mind.mood_at(temper, e.st.now.minute().0, &e.or.mind.mood)
 }
 
 /// Kind and other party of every memory, oldest first.
@@ -950,12 +947,9 @@ fn craft_sharpen_sharpens_a_plain_and_a_whetted_knife() {
             e.st.remove_item(id).unwrap();
         }
         // A practised hand; the roll may still fail.
-        e.st.people
-            .get_mut(who)
-            .unwrap()
-            .mind
-            .learned
-            .insert(SkillId::CRAFT, 90);
+        let now = e.st.now.minute().0;
+        let mind = &mut e.st.people.get_mut(who).unwrap().mind;
+        mind.set_level(SkillId::CRAFT, 90, now);
         let stone = tool(&mut e, who, "whetstone", 0.3);
         // The core step `wet` needs water: at hand, in the bag.
         let bag = ItemAt::Person {

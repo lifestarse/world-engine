@@ -4,11 +4,12 @@
 //! here are this crate's own (w1 3.17 origins) and marked unverified.
 
 use crate::geo::{Ground, Reason};
-use crate::tech::{SizeTier, TECHS};
+use crate::tech::SizeTier;
 use crate::{stream, DOM_HOME};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use we_contracts::genesis::TechTier;
+use we_contracts::larder::market;
 use we_contracts::scales::Sex;
 use we_contracts::world::HeadFacts;
 use we_core::rng::{KeyPart, Stream};
@@ -89,7 +90,19 @@ pub struct JobSpec {
     /// \[NEW\] A producer of food.
     #[serde(default)]
     pub food: bool,
+    /// \[NEW\] \[A\] Seconds of its service one person asks for in a day, mending what he owns among them.
+    #[serde(default)]
+    pub asks_s: f64,
+    /// \[NEW\] Seconds a day in the wares it makes for one person, by their rates (`we_sim::lacks` works them out of the
+    /// recipes, and its test keeps this column to them).
+    #[serde(default)]
+    pub wares_s: f64,
 }
+
+/// \[NEW\] \[A\] Seconds of work in the food of one person for a day.
+const FOOD_S: f64 = 6000.0;
+/// \[NEW\] The first tier whose trades nobody has counted the asking for: they keep the F.5 weights.
+const UNCOUNTED_TIER: u8 = 5;
 
 /// \[NEW\] Where a person looks for work: the tier, the settlement and the land around the home.
 #[derive(Copy, Clone, Debug)]
@@ -122,6 +135,21 @@ pub fn open_reasons(reasons: &[Reason], water: bool) -> Vec<Reason> {
         .copied()
         .filter(|r| water || !wet(r))
         .collect()
+}
+
+/// The step incomes and rents are rounded down to where the coin is metal by weight.
+const COIN_STEP: f64 = 10.0;
+/// A rent is paid for so many days.
+const RENT_DAYS: f64 = 30.0;
+
+/// \[NEW\] \[A\] The part of a house a rented dwelling is.
+fn part_of_house(housing: &str) -> f64 {
+    match housing {
+        "rented_flat" => 0.5,
+        "rented_room" | "room_in_house" => 0.25,
+        "dormitory" => 0.1,
+        _ => 1.0,
+    }
 }
 
 /// \[NEW\] Is there coin at this tier? Before it nobody has an income, a rent or savings.
@@ -202,13 +230,14 @@ impl HouseholdPack {
         self.kit.extend(other.kit);
     }
 
-    /// The job rows open at a settlement with their F.5 weights: tier range and minimum rank met;
-    /// anywhere (weight 2), in town only (weight 2), at a site tag (weight 3; farmland also counts
-    /// outside a town). Pack order is kept, so a weighted draw over the result is deterministic.
+    /// The job rows open at a settlement with their weights: tier range and minimum rank met; anywhere, in town only, or at
+    /// a site tag (farmland also counts outside a town). Pack order is kept, so a weighted draw over the result is
+    /// deterministic.
     ///
-    /// \[NEW\] A trade that needs a ground is open only where the ground is within a walk. In the countryside before the
-    /// industrial tier the crafts together hold the urban share of the tier (`TECHS`) and the producers of food the rest,
-    /// each group by its F.5 weights; with one of the two groups empty the F.5 weights stand.
+    /// \[NEW\] A trade that needs a ground is open only where the ground is within a walk. Before the industrial tier a trade
+    /// weighs the seconds a day that people ask of it: so many hands take it up as it feeds. The food falls on those who
+    /// look for it, 3 parts to a trade of a site tag and 2 to another; a town of a higher rank gets more of it from
+    /// farther off. From the industrial tier on the F.5 weights stand: 2, at a site tag 3.
     pub fn job_rows(&self, at: &JobSite<'_>) -> Vec<(&JobSpec, f64)> {
         let mut rows: Vec<(&JobSpec, f64)> = self
             .jobs
@@ -223,23 +252,19 @@ impl HouseholdPack {
                     .then_some((r, 3.0)),
             })
             .collect();
-        if at.tier < 5 && !at.in_town {
-            let sum = |food: bool| {
-                rows.iter()
-                    .filter(|r| r.0.food == food)
-                    .map(|r| r.1)
-                    .sum::<f64>()
+        if at.tier < UNCOUNTED_TIER {
+            let food: f64 = rows.iter().filter(|r| r.0.food).map(|r| r.1).sum();
+            let near = if at.in_town {
+                FOOD_S / (at.rank + 1) as f64
+            } else {
+                FOOD_S
             };
-            let (land, craft) = (sum(true), sum(false));
-            if land > 0.0 && craft > 0.0 {
-                let urban = TECHS[usize::from(at.tier)].urban;
-                for r in &mut rows {
-                    r.1 = if r.0.food {
-                        r.1 / land * (1.0 - urban)
-                    } else {
-                        r.1 / craft * urban
-                    };
-                }
+            for (job, weight) in &mut rows {
+                *weight = if job.food {
+                    near * *weight / food
+                } else {
+                    job.asks_s + job.wares_s
+                };
             }
         }
         rows
@@ -533,27 +558,26 @@ impl Household {
         }
         let (housing, rented) = weighted(&housing, u(&life, "housing"))
             .unwrap_or((if i.in_town { "own_flat" } else { "own_house" }, false));
-        // Money (per country).
+        // Money: before the machines an hour of work is worth an hour of work, whoever does it and wherever, and a home
+        // costs the work that wears off it. From the industrial tier on the money of the country and the tables.
         let coin = CountryMoney::of(i.seed, i.country);
-        let (base, step) = (coin.base, coin.step());
-        let income = if money {
-            step.max(
-                (base * job.wage * rank_factor(i.rank) * (0.85 + 0.3 * u(&life, "income")) / step)
-                    .floor()
-                    * step,
-            )
-        } else {
+        let step = if modern { coin.step() } else { COIN_STEP };
+        let round = |x: f64| step.max((x / step).floor() * step);
+        let income = if !money {
             0.0
+        } else if modern {
+            let luck = 0.85 + 0.3 * u(&life, "income");
+            round(coin.base * job.wage * rank_factor(i.rank) * luck)
+        } else {
+            round(market().month_pay().0 as f64)
         };
-        let rent = if rented {
-            step.max(
-                (income * (0.2 + 0.18 * u(&life, "rent")) * if i.in_town { 1.0 } else { 0.7 }
-                    / step)
-                    .floor()
-                    * step,
-            )
-        } else {
+        let rent = if !rented {
             0.0
+        } else if modern {
+            let there = if i.in_town { 1.0 } else { 0.7 };
+            round(income * (0.2 + 0.18 * u(&life, "rent")) * there)
+        } else {
+            round(income * market().house_share(RENT_DAYS) * part_of_house(housing))
         };
         let us = u(&life, "savings");
         let savings = (income * 3.0 * us * us / step).floor() * step;
@@ -1004,6 +1028,8 @@ mod tests {
                 last_tier: 6,
                 ground: None,
                 food: false,
+                asks_s: 0.0,
+                wares_s: 0.0,
             }],
             things: vec!["honey_jar".into(), "candle".into(), "comb".into()],
             kit: vec![],
@@ -1072,6 +1098,8 @@ mod tests {
             last_tier: 4,
             ground: None,
             food: matches!(o, "fisher" | "farmer"),
+            asks_s: 500.0,
+            wares_s: 100.0,
         };
         let pack = HouseholdPack {
             name: "t".into(),
@@ -1102,24 +1130,24 @@ mod tests {
         let v = |x: &[(&str, f64)]| -> Vec<(String, f64)> {
             x.iter().map(|(o, w)| (o.to_string(), *w)).collect()
         };
-        // Countryside of rank 0 without tags: farmland counts outside a town, and the crafts share the 9 % of the iron age.
+        // Countryside of rank 0 without tags: farmland counts outside a town, and gives all the food.
         assert_eq!(
             got(2, 0, false, &[]),
-            v(&[("any", 0.09), ("farmer", 1.0 - 0.09)])
+            v(&[("any", 600.0), ("farmer", 6000.0)])
         );
-        // A coastal town of rank 2: town and ranked rows open, the coast tag weighs 3, farmland does not.
+        // A coastal town of rank 2: town and ranked rows open, the fisher feeds a third of it, farmland does not count.
         assert_eq!(
             got(2, 2, true, &[Reason::Coast]),
             v(&[
-                ("any", 2.0),
-                ("town", 2.0),
-                ("ranked", 2.0),
-                ("fisher", 3.0)
+                ("any", 600.0),
+                ("town", 600.0),
+                ("ranked", 600.0),
+                ("fisher", 2000.0)
             ])
         );
         // Outside the tier range nothing is open.
         assert!(got(5, 2, true, &[Reason::Coast]).is_empty());
-        // The weighted pick walks the cumulative weights: any [0, 0.09), farmer [0.09, 1).
+        // The weighted pick walks the cumulative weights: any [0, 1/11), farmer [1/11, 1).
         let rows = pack.job_rows(&JobSite {
             tier: 2,
             rank: 0,
@@ -1159,30 +1187,32 @@ mod tests {
             .collect()
     }
 
-    /// Hand values: 12 % of the medieval people live in towns, so 88 % of the countryside make food: farmer, herder and
-    /// hunter 2/9 of that, the ploughman 3/9; 12 crafts share the 12 %.
+    /// Whoever looks for food in the country finds all of it: farmer, herder and hunter 2/9 of it, the ploughman 3/9. A craft
+    /// weighs what people ask of it, and most of them live off the land.
     #[test]
     fn country_people_work_the_land() {
         let ground = BTreeSet::from([Ground::Field, Ground::Pasture, Ground::Wood, Ground::Game]);
-        for (tier, rows, urban, crafts) in [
-            (TechTier::Medieval, 16, 0.12, 12.0),
-            (TechTier::Neolithic, 13, 0.02, 9.0),
-        ] {
+        for (tier, rows) in [(TechTier::Medieval, 16), (TechTier::Neolithic, 13)] {
             let got = rows_at(tier, 0, false, &[], &ground);
             assert_eq!(got.len(), rows, "{got:?}");
-            let mut food = 0.0;
+            let (mut food, mut craft) = (0.0, 0.0);
             for (o, w) in &got {
-                let want = match *o {
-                    "farmer" | "herder" | "hunter" => (1.0 - urban) * 2.0 / 9.0,
-                    "ploughman" => (1.0 - urban) * 3.0 / 9.0,
-                    _ => urban / crafts,
+                let part = match *o {
+                    "farmer" | "herder" | "hunter" => 2.0 / 9.0,
+                    "ploughman" => 3.0 / 9.0,
+                    _ => {
+                        assert!(*w > 0.0, "nobody asks for a {o}");
+                        craft += w;
+                        continue;
+                    }
                 };
-                assert!((w - want).abs() < 1e-12, "{tier:?} {o}: {w} for {want}");
-                if want > 0.1 {
-                    food += w;
-                }
+                assert!((w - FOOD_S * part).abs() < 1e-9, "{tier:?} {o}: {w}");
+                food += w;
             }
-            assert!((food - (1.0 - urban)).abs() < 1e-12, "{tier:?}: {food}");
+            assert!(
+                (food - FOOD_S).abs() < 1e-9 && craft < food,
+                "{tier:?}: {craft}"
+            );
         }
     }
 
@@ -1205,17 +1235,15 @@ mod tests {
             &[Reason::Harbor],
             &BTreeSet::new(),
         );
-        assert_eq!(got, crafts.map(|o| (o, 2.0)).to_vec());
+        let got: Vec<&str> = got.into_iter().map(|r| r.0).collect();
+        assert_eq!(got, crafts);
         let port = |ground: &BTreeSet<Ground>| {
             rows_at(TechTier::Medieval, 2, true, &[Reason::Harbor], ground)
                 .into_iter()
                 .find(|r| r.0 == "fisher")
         };
         assert_eq!(port(&BTreeSet::new()), None);
-        assert_eq!(
-            port(&BTreeSet::from([Ground::Water])),
-            Some(("fisher", 3.0))
-        );
+        assert!(port(&BTreeSet::from([Ground::Water])).is_some());
     }
 
     #[test]
@@ -1330,6 +1358,9 @@ mod tests {
                 if has_money(*tier) {
                     assert!(h.income > 0 && h.rent >= 0 && h.savings >= 0 && h.rent < h.income);
                     assert_eq!(h.rent > 0, h.rented);
+                    // Before the machines nobody earns more than another by luck or trade.
+                    let month = market().month_pay().0;
+                    assert!(tier.index() >= 5 || (h.income - month).abs() < 10);
                 } else {
                     assert_eq!((h.income, h.rent, h.savings, h.rented), (0, 0, 0, false));
                 }

@@ -385,12 +385,20 @@ pub fn make_relief(
             }
             h[i] = base;
         }
+        // Slopes even out within a crust. The step from one crust to the other is some 100 km wide, less than a cell.
         for _ in 0..2 {
             h = (0..n)
                 .map(|i| {
-                    let nb = &g.nbr[i];
-                    0.5 * h[i]
-                        + 0.5 * nb.iter().map(|&j| h[j as usize]).sum::<f64>() / nb.len() as f64
+                    let (mut sum, mut like) = (0.0, 0.0);
+                    for &j in g.nbr[i].iter().filter(|j| cont[**j as usize] == cont[i]) {
+                        sum += h[j as usize];
+                        like += 1.0;
+                    }
+                    if like > 0.0 {
+                        0.5 * h[i] + 0.5 * sum / like
+                    } else {
+                        h[i]
+                    }
                 })
                 .collect();
         }
@@ -545,6 +553,32 @@ pub fn apply_sea_level(g: &Grid, h: &[f64], area_km2: f64, volume_km3: f64) -> S
             }
         }
     }
+    // A basin that the sea has just run over into takes its share of the water: all of it stands lower then.
+    let holds: f64 = (0..n)
+        .filter(|&i| sea[i])
+        .map(|i| -out[i] * g.frac[i] * area_km2 / 1000.0)
+        .sum();
+    if holds > volume_km3 * (1.0 + 1.0e-9) {
+        let mut floor: Vec<(f64, f64)> = (0..n)
+            .filter(|&i| sea[i])
+            .map(|i| (h[i], g.frac[i] * area_km2 / 1000.0))
+            .collect();
+        floor.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut wide, mut full) = (0.0, 0.0);
+        for (k, &(low, area)) in floor.iter().enumerate() {
+            wide += area;
+            let next = floor.get(k + 1).map_or(f64::INFINITY, |x| x.0);
+            if full + wide * (next - low) >= volume_km3 {
+                level = low + (volume_km3 - full) / wide;
+                break;
+            }
+            full += wide * (next - low);
+        }
+        for i in 0..n {
+            out[i] = h[i] - level;
+            sea[i] &= out[i] < 0.0;
+        }
+    }
     for i in 0..n {
         if sea[i] {
             out[i] = out[i].min(-1.0);
@@ -558,6 +592,51 @@ pub fn apply_sea_level(g: &Grid, h: &[f64], area_km2: f64, volume_km3: f64) -> S
         sea,
         level: Some(level),
     }
+}
+
+/// \[A\] Half the way from a stream to the next one, m, and the steepest slope that broken rock keeps, as a share of the way.
+const VALLEY_HALF_M: f64 = 2500.0;
+const HOLDS_SLOPE: f64 = 0.62;
+/// \[A\] Rise of the ground, mm a year: at the strongest border of plates, at a rift, under a vent, for each km that old
+/// mountains still stand up, and everywhere; and that at which streams keep half of the steepest slopes.
+const RISES: [f64; 5] = [1.6, 0.25, 0.4, 0.035, 0.008];
+const CUTS: f64 = 0.35;
+
+/// \[NEW\] How high the land of each cell stands over its streams, m. Plates lift it, streams cut into it as fast as it rises, and
+/// between them it stands as steep as that takes, up to where rock slides down by itself. Old land is worn flat; without running
+/// water nothing cuts, and under ice little.
+pub fn hills(
+    rel: &Relief,
+    h: &[f64],
+    sea: &[bool],
+    ice: &[bool],
+    runoff_mm: &[f64],
+    wet: bool,
+) -> Vec<f64> {
+    (0..h.len())
+        .map(|i| {
+            if sea[i] || !wet {
+                return 0.0;
+            }
+            let d = f64::from(rel.dist[i]);
+            let border = rel.strength[i]
+                * match rel.kind[i] {
+                    Boundary::Collision | Boundary::Subduction | Boundary::IslandArc => {
+                        let far = (d - 0.5).max(0.0) / 1.6;
+                        RISES[0] * math::exp(-far * far)
+                    }
+                    Boundary::Rift | Boundary::Transform => RISES[1] * math::exp(-d),
+                    _ => 0.0,
+                };
+            let up = h[i].max(0.0);
+            let rises = border + RISES[2] * rel.volcano[i] + RISES[3] * up / 1000.0 + RISES[4];
+            // Where little water runs streams cut slowly, and the ground stands the steeper for the same rise.
+            let cuts = CUTS * sqrt(clamp(runoff_mm[i] / 300.0, 0.15, 3.0));
+            let stands = VALLEY_HALF_M * HOLDS_SLOPE * rises / (rises + cuts);
+            // No stream cuts below the sea.
+            stands.min(1.5 * up + 20.0) * if ice[i] { 0.3 } else { 1.0 }
+        })
+        .collect()
 }
 
 /// Relief cap: elevations above `MAX_RELIEF_M / gravity_g` are compressed to `cap + 0.12*(x - cap)`.

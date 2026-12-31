@@ -10,7 +10,6 @@ use crate::time::SiteDay;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_body::body::{Body, StepCtx};
-use we_contracts::effect::Party;
 use we_contracts::env::GroundHarm;
 use we_contracts::genesis::TechTier;
 use we_contracts::items::Item;
@@ -348,9 +347,6 @@ pub struct PlanExt {
     pub met_cover_min: i64,
     /// First arrival at the workplace per local day (w1 7.14: attendance reads this field).
     pub arrived_work: Option<(LocalDay, u32)>,
-    /// \[NEW\] The local day whose work last marked the work skill: one mark a day, however many shifts.
-    #[serde(default)]
-    pub practised: Option<LocalDay>,
     /// Address of the dwelling (see `homes`).
     pub address: Option<we_contracts::space::Address>,
     pub displaced: Option<crate::wide::Displaced>,
@@ -534,13 +530,20 @@ pub struct SiteState {
     /// \[NEW\] The store of the settlement: what its trades make and its shop sells.
     #[serde(default)]
     pub wares: crate::wares::Wares,
+    /// \[NEW\] The light of its day and what its grounds are asked for (`lacks::set_day`).
+    #[serde(default)]
+    pub round: crate::lacks::Round,
     /// \[NEW\] Dwellings that were somebody's home and hold something or somebody, by place: the id of a place does not
     /// say which house it is.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub houses: BTreeMap<PlaceId, House>,
-    /// \[NEW\] Residents who died of what the life table does not hold (hunger, heat, a fire, a wound).
+    /// \[NEW\] Residents who died of what the life table does not hold (hunger, heat, a fire, a wound), and the nameless an
+    /// outbreak took (`illness`).
     #[serde(default)]
     pub struck: u64,
+    /// \[NEW\] The germs of its nameless people and of the land around, and its foul water (`illness`).
+    #[serde(default, skip_serializing_if = "crate::illness::Sickness::is_empty")]
+    pub sick: crate::illness::Sickness,
     /// \[NEW\] Living named residents when the site was first lived; None = not lived yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub named0: Option<u32>,
@@ -615,7 +618,7 @@ impl SiteState {
             polity: None,
             province: None,
             lang: None,
-            ref_income: Money(3000),
+            ref_income: we_contracts::larder::market().month_pay(),
             urban_share: 0.0,
             ground: BTreeSet::new(),
             species: Vec::new(),
@@ -640,8 +643,10 @@ impl SiteState {
             woods: None,
             market: Market::default(),
             wares: Default::default(),
+            round: Default::default(),
             houses: BTreeMap::new(),
             struck: 0,
+            sick: Default::default(),
             named0: None,
         }
     }
@@ -1402,6 +1407,7 @@ impl WorldState {
                     .unit("in_town")
                     < site.urban_share
             });
+        let till = crate::prices::till(self, init.site);
         let mut econ =
             if init.means == Means::Newborn || age < kind.years(life::work_age_y(site.tech)) {
                 Econ::default()
@@ -1410,16 +1416,17 @@ impl WorldState {
                     Means::Home(g) => Some(g),
                     Means::Drawn | Means::Newborn => None,
                 };
+                let trade = init.occupation.as_deref();
                 let s = we_mind::person::work::StartEcon {
                     seed: self.seed,
                     pid,
                     day: lt.day,
                     day_minutes: lt.day_minutes,
-                    median: site.ref_income,
-                    occupation: init.occupation.as_deref(),
+                    median: crate::work::pay_of((self.seed, pid), &site, trade, &or.mind.work),
+                    occupation: trade,
                     workplace: None,
-                    hirer: Party::World,
-                    landlord: Party::World,
+                    hirer: till,
+                    landlord: till,
                     home: None,
                     money: site.tech >= TechTier::Bronze,
                     given,
@@ -1446,10 +1453,57 @@ impl WorldState {
                 Err(_) => events.extend(self.gap("sim.gear.bad_key", spec)),
             }
         }
-        // What he starts with came from outside the modelled economy.
+        // What he starts with came from outside the modelled economy, and with it what he has spent of the pay of his
+        // last month: it lies in the till he was paid from and will be paid from.
         self.accounts.issue(econ.wallet.cash, &econ.stock);
+        if let Some(job) = econ.job.as_ref().filter(|j| j.hirer == till) {
+            let saved = match &init.means {
+                Means::Home(g) => g.savings.0,
+                Means::Drawn | Means::Newborn => 0,
+            };
+            let spent = Money((job.wage.0 + saved - econ.wallet.cash.0).max(0));
+            self.accounts
+                .issue(spent, &we_mind::person::money::Stock::default());
+            self.accounts.cash.entry(till).or_default().0 += spent.0;
+        }
         let m = now.minute().0;
         let occupation = econ.job.as_ref().map(|j| j.occupation.clone());
+        // A species nobody knows was reported with the kind.
+        let profile = life::species_profile(or, init.species).ok().flatten();
+        let of = |id: Option<PersonId>| Some(&self.people.get(id?)?.mind.nature);
+        let nature = we_mind::Nature::born(
+            self.seed,
+            pid,
+            profile,
+            born.minute().0,
+            [of(init.mother), of(init.father)],
+        );
+        let mut mind = MindState::of(nature, m);
+        if let Some(job) = &econ.job {
+            // Who has no years written down has been at it since he could work.
+            let years = job
+                .years
+                .unwrap_or_else(|| (age - kind.years(life::work_age_y(site.tech))).max(0.0));
+            let day_h = f64::from(lt.day_minutes) / 60.0;
+            let shift_h = job
+                .shift
+                .map_or(day_h / 3.0, |s| f64::from(s.len(lt.day_minutes)) / 60.0);
+            let hours_y = shift_h * 365.25 * 24.0 / day_h;
+            if let Err(e) = mind.worked_before(
+                we_mind::OccupationTable::builtin(),
+                &job.occupation,
+                years,
+                hours_y,
+                m,
+            ) {
+                events.extend(self.gap("sim.mind.start", format!("{pid:?}:{e}")));
+            }
+            // Where nobody writes yet the keeper of the count has no letters either.
+            if site.tech < TechTier::Bronze {
+                mind.letters = Default::default();
+            }
+        }
+        self.knowledge.set_keeps(ActorId::Person(pid), &nature.card);
         let person = Person {
             core: PersonCore {
                 id: pid,
@@ -1474,7 +1528,7 @@ impl WorldState {
                 lives_in: init.lives_in,
             },
             body,
-            mind: MindState::fresh(self.seed, pid, m),
+            mind,
             econ,
             plan: Plan {
                 busy_until: m,

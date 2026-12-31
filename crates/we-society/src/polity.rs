@@ -33,8 +33,9 @@ pub type Year = i64;
 
 /// s04 B.1 POLITY_VERSION (2) + 1 for the continuous Rust variant + 1 for events stamped with a share of the year
 /// + 1 for the input of a year from outside (`PolityYearInput`) and a grain trade that takes from the store of the
-/// seller + 1 for a `SimConfig` without the days, months and seasons that nothing read.
-pub const POLITY_VERSION: u32 = 6;
+/// seller + 1 for a `SimConfig` without the days, months and seasons that nothing read + 1 for people who are born, die and fall ill by
+/// what they eat (`crate::people`), the germs of a state and the later tiers.
+pub const POLITY_VERSION: u32 = 7;
 /// A new capital reaches its urban bonus over this time (B.1).
 pub const CAPITAL_RAMP_YEARS: i64 = 20;
 /// Period of settlement-level population sync (B.1).
@@ -271,6 +272,9 @@ pub struct PState {
     /// \[NEW\] this year's harvest factor (1 = normal), the supply side of the trade solve.
     #[serde(default = "one")]
     pub harvest: f64,
+    /// \[NEW\] What goes round among its people and what they remember of it.
+    #[serde(default)]
+    pub plague: crate::plague::Plague,
 }
 
 fn one() -> f64 {
@@ -340,6 +344,13 @@ pub struct SimConfig {
     /// saves written before it existed (read as 0).
     #[serde(default)]
     pub res_more: Vec<[f64; 3]>,
+    /// \[NEW\] The years after the first in which its people learn the ways of another tier, ascending.
+    #[serde(default)]
+    pub later: Vec<(Year, TechTier)>,
+    /// \[NEW\] What the land keeps against its own measure while the tier is that of the map: the people of an age of machines
+    /// are set from outside (`MODERN_PEOPLE`), and the land must keep those it is given.
+    #[serde(default = "one")]
+    pub machines_keep: f64,
 }
 
 impl SimConfig {
@@ -369,6 +380,8 @@ impl SimConfig {
                     [s.tin[c], s.fertile[c], s.fresh[c]]
                 })
                 .collect(),
+            later: Vec::new(),
+            machines_keep: 1.0,
         }
     }
 }
@@ -398,7 +411,7 @@ pub struct PolityState {
     /// \[NEW\] per province, the price index of salt, iron, cloth and timber (GOODS order).
     #[serde(default)]
     pub goods: Vec<[f64; GOODS]>,
-    /// \[NEW\] per province, people moved in or out or starved by the weather, against the undisturbed history.
+    /// \[NEW\] per province, what refugees made of its people, against 1.
     pub moved: Vec<f64>,
     /// \[NEW\] per province, the share kept after the dead of cataclysms.
     pub lost: Vec<f64>,
@@ -442,11 +455,6 @@ fn e_event(id: u32) -> u64 {
     (3u64 << 40) | u64::from(id)
 }
 mod ch {
-    pub const CLIMATE: u64 = 1;
-    pub const HARVEST: u64 = 2;
-    pub const EPI: u64 = 3;
-    pub const EPI_SHARE: u64 = 4;
-    pub const EPI_NB: u64 = 5;
     pub const TAX: u64 = 6;
     pub const TAX_DOWN: u64 = 7;
     pub const RULER_DIE: u64 = 8;
@@ -493,7 +501,7 @@ impl PolitySim {
     }
 
     pub fn tech(&self) -> &'static Tech {
-        tech(self.cfg.tier)
+        tech(self.tier_now())
     }
 
     fn empty(geo: Arc<PolityGeo>, cfg: SimConfig, year: Year) -> PolitySim {
@@ -535,7 +543,7 @@ impl PolitySim {
         let kg = sim.key("genesis");
         let geo = sim.geo.clone();
         for (i, s) in geo.sites.iter().enumerate() {
-            sim.st.t[i] = s.ks * (0.45 + 0.35 * unit(kg, i as u64, 0));
+            sim.st.t[i] = s.ks * crate::hist::f0();
         }
         let t = sim.tech();
         let reach_days = t.reach_km / t.kmd * sim.cfg.comm;
@@ -611,11 +619,10 @@ impl PolitySim {
     ) -> PolitySim {
         let mut sim = PolitySim::empty(geo, cfg, year);
         let geo = sim.geo.clone();
-        let kg = sim.key("genesis");
         for (i, s) in geo.sites.iter().enumerate() {
             sim.st.t[i] = match people {
                 Some(p) if i < p.len() && p[i].is_finite() => p[i].max(0.0),
-                _ => s.ks * (0.45 + 0.35 * unit(kg, i as u64, 0)),
+                _ => s.ks * crate::hist::f0(),
             };
         }
         let mut groups: BTreeMap<u32, Vec<u32>> = BTreeMap::new();

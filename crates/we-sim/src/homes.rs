@@ -8,7 +8,6 @@ use crate::oracles::WorldOracles;
 use crate::state::{Person, Relation, WorldState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use we_contracts::effect::Party;
 use we_contracts::space::Address;
 use we_core::id::{PersonId, SiteId};
 use we_core::time::LocalDay;
@@ -728,7 +727,7 @@ fn one_lease(st: &mut WorldState, only: Option<&BTreeSet<PersonId>>) {
 
 /// \[NEW\] The leases of who moved after a loss. The old rent ends with the old home, and so do its unpaid months.
 /// Who joins a household pays none; at a new address one of the movers of working age takes the lease, the head
-/// first. The landlord is the world: nobody modelled owns the new dwelling.
+/// first. Nobody modelled owns the new dwelling: its rent goes into the till of the settlement.
 pub(crate) fn relet(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -778,13 +777,8 @@ pub(crate) fn relet(
             });
         let Some(holder) = holder else { continue };
         let place = crate::hazards::home_place_id(st.seed, site, &a.to_string());
-        let wage = st
-            .people
-            .get(holder)
-            .and_then(|p| p.econ.job.as_ref())
-            .filter(|j| j.employed())
-            .map(|j| j.wage);
-        match we_mind::person::work::new_lease(wage, median, Some(place), day, Party::World) {
+        let till = crate::prices::till(st, site);
+        match we_mind::person::work::new_lease(median, Some(place), day, till) {
             Ok(h) => {
                 if let Some(p) = st.people.get_mut(holder) {
                     p.econ.home = Some(h);
@@ -1429,7 +1423,7 @@ mod tests {
             housing: we_mind::person::money::Housing::Rented,
             rent: we_core::units::Money(rent),
             paid_to: LocalDay(0),
-            landlord: Party::World,
+            landlord: we_contracts::effect::Party::World,
         }
     }
 
@@ -1487,24 +1481,15 @@ mod tests {
         }
         lose_home(&mut st, &both, 3);
         let median = st.sites.get(site).expect("site").ref_income;
-        let job = st
-            .people
-            .get(both[0])
-            .expect("head")
-            .econ
-            .job
-            .as_ref()
-            .filter(|j| j.employed())
-            .map(|j| j.wage);
         assert_eq!(
             relet(&mut st, &or, site, &both.into_iter().collect(), LocalDay(3)),
             vec![]
         );
         let place =
             crate::hazards::home_place_id(st.seed, site, &address(&st, both[0]).to_string());
-        let want =
-            we_mind::person::work::new_lease(job, median, Some(place), LocalDay(3), Party::World)
-                .expect("lease");
+        let till = crate::prices::till(&st, site);
+        let want = we_mind::person::work::new_lease(median, Some(place), LocalDay(3), till)
+            .expect("lease");
         assert_eq!(
             st.people.get(both[0]).expect("head").econ.home.as_ref(),
             Some(&want)

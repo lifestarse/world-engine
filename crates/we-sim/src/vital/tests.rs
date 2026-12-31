@@ -1101,12 +1101,12 @@ fn core(st: &WorldState, pid: PersonId) -> &crate::state::PersonCore {
     &st.people.get(pid).expect("p").core
 }
 
-/// By hand: 1 / 0.2419 = 4.134 years between births, 610 / 365 of them taken, 2.463 years of waiting.
+/// By hand: 1 / 0.2544 = 3.931 years between births, 610 / 365 of them taken, 2.260 years of waiting.
 #[test]
 fn the_chance_of_a_day_gives_the_births_of_a_life() {
     let kind = PersonKind::human();
     let p = conception_chance(TechTier::Medieval, &kind, 1440).expect("a chance");
-    assert!((p - 0.001_112).abs() < 5e-6, "{p}");
+    assert!((p - 0.001_212).abs() < 5e-6, "{p}");
     // A day twice as long has the chance of two.
     let long = conception_chance(TechTier::Medieval, &kind, 2880).expect("a chance");
     assert!((long - (1.0 - (1.0 - p) * (1.0 - p))).abs() < 1e-12);

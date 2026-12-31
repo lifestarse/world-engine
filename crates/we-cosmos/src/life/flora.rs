@@ -18,7 +18,7 @@ pub const LIFE_FLORA_DOMAIN: Domain = Domain("cosmos.life.flora");
 /// \[A\] Branches of plants that are followed at once, in the water and on the land.
 const BRANCHES: [usize; 2] = [12, 48];
 /// \[A\] New makes that come up in the time in which a kind parts, and how much worse one may be and still spread by luck.
-const MAKES: usize = 10;
+const MAKES: usize = 5;
 const LUCK: f64 = 0.02;
 /// \[A\] What the light brings a plain plant that has the ground for itself, against what its body costs.
 const FULL_LIGHT: f64 = 2.5;
@@ -26,6 +26,24 @@ const FULL_LIGHT: f64 = 2.5;
 const SETTLES: f64 = 2.0;
 /// \[A\] A kind that has less than this part of the growth is gone.
 const LEAST_PART: f64 = 1.0e-6;
+/// \[A\] A sprout grows e-fold in a week of the season, so many times in a season.
+const SWELLS_A_SEASON: f64 = 25.0;
+/// \[A\] What the shade of those who stand there already takes from the young of a seed for each e-fold it is finer than one
+/// that brings enough with it, and that seed under low plants, g (Leishman and Westoby 1994).
+const SHADE: f64 = 0.06;
+const SHADE_G: f64 = 0.005;
+/// \[A\] What an e-fold finer seed gains by the places it finds, and what a seed of a gram loses by falling near.
+const MORE_FIND: f64 = 0.02;
+const FALLS: f64 = 0.1;
+/// \[A\] What a full crown costs in a land without any water or 20 K below 10 C, and how often in a year a piece of a wet
+/// land is laid bare.
+const CROWN: f64 = 0.8;
+const BREAKS_A_YEAR: f64 = 0.005;
+/// \[A\] Years in which bare land closes again.
+const BARE_YEARS: f64 = 25.0;
+/// Warmth in which a sprout grows e-fold, degree-days \[A\].
+const SWELL_GDD: f64 = 50.0;
+const LN_1000: f64 = 6.907_755_278_982_137;
 /// \[A\] The first green bodies, dry kg: a cell in the water, and the film that came ashore.
 const FIRST_KG: f64 = 1.0e-12;
 const ASHORE_KG: f64 = 1.0e-5;
@@ -112,6 +130,10 @@ impl GreenTraits {
     pub fn life_y(&self) -> f64 {
         math::exp(self.ln_life_y)
     }
+    /// How many times e-fold a sprout grows from its seed to its size.
+    fn swells(&self) -> f64 {
+        (self.ln_kg + LN_1000 - self.ln_seed_g).max(0.0)
+    }
     /// Height of its body, m: slender while it is small, stout when its own weight could bend it.
     pub fn height_m(&self, gravity_g: f64) -> f64 {
         let kg = self.kg();
@@ -187,9 +209,18 @@ impl GreenTraits {
         // Who dies soon needs many young; a great seed sprouts in the shade, a small one flies far.
         let sown = seed * (1.0 - 0.5 * self.flesh);
         let young = 1.0 - math::exp(-1.5 * sown / (0.015 + 0.08 / (1.0 + 0.3 * life)));
-        let best_seed = -6.2 + 0.35 * (self.ln_kg + 5.8);
-        let off = (self.ln_seed_g - best_seed) / 3.0;
-        let seed_fits = 1.0 / (1.0 + 0.05 * off * off);
+        // A fine seed has far to grow, and each year of its life is short of that; where others stand for long it sprouts in
+        // their shade, under trees the deepest. But of fine seeds there are more, and one of them finds a bare place; a
+        // great one falls at the foot of its mother.
+        let (swells, seed_g) = (self.swells(), math::exp(self.ln_seed_g));
+        let late = swells / SWELLS_A_SEASON / life.max(1.0);
+        let taken = SHADE * (1.0 - 1.0 / (1.0 + 0.3 * life));
+        let enough = math::ln(SHADE_G * (1.0 + 40.0 * bulk));
+        let shaded = taken * (enough - self.ln_seed_g).max(0.0);
+        let seed_fits = math::exp(MORE_FIND * swells)
+            / (1.0 + late)
+            / (1.0 + shaded)
+            / (1.0 + FALLS * math::cbrt(seed_g));
         let carried = 1.0 + 0.2 * eaten.seeds * self.flesh / (self.flesh + 0.3);
         // The season without growth is slept through in a root or in a seed.
         let lean =
@@ -197,7 +228,16 @@ impl GreenTraits {
         let stored = (self.keeps * root / 0.15).min(1.0);
         let sleeps = 1.0 + lean * (0.24 * stored).max(0.45 / (1.0 + life * life * 0.3));
         let nitrogen = 1.0 + 0.25 * self.binds * (1.0 - 2.0 * bound).max(0.0);
+        // A crown gives the wind its water, and its stem breathes through the cold months too: the drier and the colder the
+        // land the dearer it is. And fire, storm and flood come before a great body is grown, oftener where it is dry.
+        let (dry, cold) = (1.0 - self.home_wet, ((10.0 - self.home_c) / 20.0).max(0.0));
+        let stands = CROWN * bulk * (dry * dry + cold * cold);
+        let breaks = BREAKS_A_YEAR * (1.0 + 3.0 * dry);
+        let spared = math::exp(-breaks * full);
+        // On the bare land who is grown in a season has the light alone till the others come.
+        let bare = 1.0 + BARE_YEARS * breaks / (1.0 + 0.3 * life * life);
         let cost = 1.0
+            + stands
             + 0.03 * math::ln_1p(life)
             + 0.10 * self.bitter
             + 0.07 * self.fibre
@@ -210,6 +250,8 @@ impl GreenTraits {
             * feeds
             * math::sqrt(lasts)
             * young
+            * spared
+            * bare
             * seed_fits
             * carried
             * sleeps
@@ -223,14 +265,14 @@ impl GreenTraits {
         if self.on_land != o.on_land {
             return 0.0;
         }
-        let near = |d: f64| 1.0 / (1.0 + d * d);
-        near((self.ln_kg - o.ln_kg) / std::f64::consts::LN_10 / LIKE_DECADES)
-            * near((self.home_c - o.home_c) / LIKE_K)
-            * if self.on_land {
-                near((self.home_wet - o.home_wet) / LIKE_WET)
-            } else {
-                1.0
-            }
+        let far = |d: f64| 1.0 + d * d;
+        let all = far((self.ln_kg - o.ln_kg) * (1.0 / (std::f64::consts::LN_10 * LIKE_DECADES)))
+            * far((self.home_c - o.home_c) * (1.0 / LIKE_K));
+        if self.on_land {
+            1.0 / (all * far((self.home_wet - o.home_wet) * (1.0 / LIKE_WET)))
+        } else {
+            1.0 / all
+        }
     }
 
     /// The growth of the planet within reach of a kind of this size in such a land, kg of carbon a year.
@@ -283,8 +325,8 @@ impl GreenTraits {
             wet: (self.home_wet - HOME_WET, self.home_wet + HOME_WET),
             grows_c,
             frost_c: (0.5 * (t - 20.0) - 2.0).clamp(-40.0, 1.0),
-            // The warmer the land the longer the season it fills \[A\].
-            gdd: 700.0 + 45.0 * t.max(0.0),
+            // The warmer the land the longer the season it fills \[A\]; a fine seed takes longer to become a plant.
+            gdd: 350.0 + 45.0 * t.max(0.0) + SWELL_GDD * self.swells().min(16.0),
             in_water: !self.on_land,
             takes,
         }
@@ -342,14 +384,33 @@ impl Greens {
 
     /// What a body like this gets for what it burns beside all the others, above 1 it spreads.
     fn fares(&self, g: &Ground, t: &GreenTraits, eaten: Mouths, bound: f64) -> f64 {
+        self.fares_as(g, t, eaten, bound, None)
+    }
+
+    /// The same when all of the kind `all` goes over to this body: its old place is free.
+    fn fares_as(
+        &self,
+        g: &Ground,
+        t: &GreenTraits,
+        eaten: Mouths,
+        bound: f64,
+        all: Option<usize>,
+    ) -> f64 {
         let gets = t.gets(g, eaten, bound);
         let room = t.room(g);
         // Too little for a body to live on.
         if !(gets > 0.0 && room > 0.0) {
             return 0.0;
         }
-        let asked: f64 = (self.kinds.iter())
-            .map(|k| k.kg_yr * k.traits.like(t))
+        let asked: f64 = (self.kinds.iter().enumerate())
+            .map(|(i, k)| {
+                k.kg_yr
+                    * if all == Some(i) {
+                        1.0
+                    } else {
+                        k.traits.like(t)
+                    }
+            })
             .sum();
         gets * room / (room + asked * gets)
     }
@@ -389,6 +450,18 @@ impl Greens {
             k.grew = math::powf(f, SETTLES);
             k.kg_yr *= k.grew;
         }
+        // All of a kind moves on with the makes that thrive, as the moving ones do.
+        for i in 0..self.kinds.len() {
+            let mut best = self.fares_as(g, &self.kinds[i].traits, eaten, bound, Some(i));
+            for _ in 0..MAKES {
+                let other = self.kinds[i].traits.born_other(&mut r);
+                let f = self.fares_as(g, &other, eaten, bound, Some(i));
+                if f > 0.0 && (f >= best || f >= best * (1.0 - LUCK * r.normal().abs())) {
+                    self.kinds[i].traits = other;
+                    best = f;
+                }
+            }
+        }
         self.kinds.retain(|k| {
             let (by_chance, by_dying) = (r.unit(), r.unit());
             let all = if k.traits.on_land {
@@ -415,9 +488,8 @@ impl Greens {
                 let mut best = self.fares(g, &t, eaten, bound);
                 for _ in 0..MAKES {
                     let other = t.born_other(&mut r);
-                    let luck = 1.0 - LUCK * r.normal().abs();
                     let f = self.fares(g, &other, eaten, bound);
-                    if f >= best * luck {
+                    if f >= best || f >= best * (1.0 - LUCK * r.normal().abs()) {
                         (t, best) = (other, f);
                     }
                 }

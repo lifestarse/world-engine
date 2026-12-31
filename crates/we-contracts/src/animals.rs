@@ -9,6 +9,7 @@
 //! \[unverified\]. The parts of the food each given kind finds are chosen so that a country of the Earth has about its
 //! measured numbers; they and the speeds are estimates \[A\] \[unverified\].
 
+use crate::lump::{BONE_MINERAL, COLLAGEN, PROTEIN};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -27,6 +28,10 @@ pub const FLESH: usize = 4;
 /// Where a body feeds: in the water, on the ground, under it, and above it, in the air and on what grows high.
 pub const PLACES: usize = 4;
 pub const WATER: usize = 0;
+
+/// \[NEW\] \[A\] Rivers, lakes and marshes against the land they lie in: 2-3 % on the Earth (Downing et al. 2006). They live on
+/// what the land washes into them, so as much grows on a km2 of them as on one of the land.
+pub const INLAND_WATER: f64 = 0.02;
 
 /// From here on a trait of 0 to 1 is there: a shell, bones, wings that carry, hands that hold.
 pub const HAS: f64 = 0.4;
@@ -82,6 +87,9 @@ pub struct AnimalCard {
     /// It lives in the salt water of a sea and in no other.
     #[serde(default)]
     pub sea: bool,
+    /// \[NEW\] It lives in the fresh water of the land and in no other.
+    #[serde(default)]
+    pub fresh: bool,
 }
 
 fn plain() -> f64 {
@@ -97,6 +105,23 @@ const GAME_KG: f64 = 0.01;
 /// it with what she eats.
 const MILK_KG_DAY: f64 = 0.084;
 const MILK_EXP: f64 = 0.77;
+/// What a warm body of 1 kg burns at rest in a day, kcal, and its power of the mass (Kleiber 1961).
+const REST_KCAL: f64 = 70.0;
+const REST_EXP: f64 = 0.75;
+/// The egg of a body of 1 kg, kg, and its power of the mass (Rahn et al. 1975: 0.277 g for each g^0.77 of a bird).
+const EGG_KG: f64 = 0.0566;
+const EGG_EXP: f64 = 0.77;
+/// \[A\] The body whose lean make-up is that of the table, kg, and the power by which the bones of a greater one are more of it
+/// (Prange et al. 1979). Water bears a swimmer: half of the bones do.
+const LEAN_OF_KG: f64 = 50.0;
+const BONE_EXP: f64 = 0.09;
+const SWIMS_ON: f64 = 0.5;
+/// \[A\] A whole shell is so much of the lean body, the half of it chalk and the half horn.
+const SHELL_PART: f64 = 0.3;
+/// \[A\] Fat of cold blood against warm, which has a winter to feed itself through; and what a warm swimmer without fur wears
+/// under its skin in place of it, as a part of the body.
+const COLD_FAT: f64 = 0.4;
+const BLUBBER: f64 = 0.2;
 /// \[A\] The coat from which hair grows long enough to be shorn, the fleece of a year on a m2 of skin, kg (a sheep of 50 kg
 /// has some 3 kg on 1.4 m2), and the standard days it takes to grow.
 const FLEECE_COAT: f64 = 0.7;
@@ -161,6 +186,55 @@ impl AnimalCard {
         } else {
             0.0
         }
+    }
+    /// \[NEW\] The lean body by substance, parts of its mass that make 1: the more bone and shell the less flesh.
+    pub fn lean(&self) -> BTreeMap<String, f64> {
+        let mut of = crate::makeup::data().bodies.lean.clone();
+        let known: f64 = of.values().sum();
+        *of.entry(PROTEIN.into()).or_default() += 1.0 - known;
+        let part = |k: &str| of.get(k).copied().unwrap_or(0.0);
+        let (chalk, horn) = (part(BONE_MINERAL), part(COLLAGEN));
+        let bears = if self.in_water() { SWIMS_ON } else { 1.0 };
+        let bones = self.bone * bears * math::powf(self.kg / LEAN_OF_KG, BONE_EXP).min(2.0);
+        let shell = 0.5 * SHELL_PART * self.shell;
+        // Skin and sinews hold it together without bones too.
+        let (chalk_now, horn_now) = (chalk * bones + shell, horn * (0.5 + 0.5 * bones) + shell);
+        let soft = (1.0 - chalk_now - horn_now) / (1.0 - chalk - horn);
+        for (k, x) in &mut of {
+            *x = match k.as_str() {
+                BONE_MINERAL => chalk_now,
+                COLLAGEN => horn_now,
+                _ => *x * soft,
+            };
+        }
+        of
+    }
+    /// \[NEW\] The part of a mean one that is fat.
+    pub fn fat_part(&self) -> f64 {
+        let blubber = if self.in_water() {
+            BLUBBER * self.warm * (1.0 - self.coat)
+        } else {
+            0.0
+        };
+        let fat = crate::makeup::data().bodies.beast_fat;
+        fat * (COLD_FAT + (1.0 - COLD_FAT) * self.warm) + blubber
+    }
+    /// \[NEW\] What one of so many kg lays in a day, the mean of the year, kg, and the mass of one egg, kg. Who does not carry
+    /// its young lays the new flesh that it makes of its food: she who is robbed of them has no young, and pays with nothing
+    /// else. None = it bears living young.
+    pub fn eggs_kg_day(&self, kg: f64) -> Option<(f64, f64)> {
+        if self.inside >= 0.5 || !(kg > 0.0) {
+            return None;
+        }
+        let web = &table().web;
+        let blood = self.warm + (1.0 - self.warm) * web.cold_need;
+        let burns = REST_KCAL * math::powf(kg, REST_EXP) * web.active * blood * self.costs;
+        let grows = web.grows(self.warm);
+        let kcal_kg = crate::makeup::kcal_per_kg("egg").max(1.0);
+        let day = burns * grows / (1.0 - grows) / kcal_kg;
+        // Who lays thousands lays small ones.
+        let one = (EGG_KG * math::powf(kg, EGG_EXP)).min(day * 365.0 / self.litter.max(1.0));
+        Some((day, one))
     }
     /// How often one must come to it until it is tame. None = it never is: it learns nothing or lives in the water.
     pub fn tame_sessions(&self) -> Option<f64> {
@@ -404,5 +478,16 @@ mod tests {
         assert_eq!((wolf.stalk(), mouse.stalk()), ("very_hard", "average"));
         assert_eq!((wolf.diet(), deer.diet()), ("carnivore", "herbivore"));
         assert!(!k["ant"].is_game() && mouse.is_game());
+        // A fowl lays a score of eggs a year; who bears its young lays none.
+        let (day, one) = k["bird"].eggs_kg_day(2.0).unwrap();
+        assert!((8.0..40.0).contains(&(365.0 * day / one)) && (0.05..0.12).contains(&one));
+        assert!(deer.eggs_kg_day(50.0).is_none());
+        // Whatever a body is made of, the parts make 1; a shell and bones leave less flesh.
+        for c in k.values() {
+            assert!((c.lean().values().sum::<f64>() - 1.0).abs() < 1.0e-9);
+        }
+        assert!(k["snail"].lean()["protein"] < k["worm"].lean()["protein"]);
+        assert!(deer.lean()["bone_mineral"] > fish.lean()["bone_mineral"]);
+        assert!(fish.fat_part() < deer.fat_part());
     }
 }

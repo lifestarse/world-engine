@@ -14,11 +14,11 @@ use crate::agency::choose::{
 use crate::agency::planner::{
     expand, refusal_key, PlanCtx, Stall, BANDAGE, GO_TO_PLACE, SEEK_CARE,
 };
+use crate::agency::schedule::Light;
 use crate::agency::schedule::Role;
 use crate::config::MindConfig;
 use crate::person::money::SitePrices;
 use crate::person::verbs::{too_tired, vkey, VerbArgs};
-use crate::person::work::WeekCalendar;
 use crate::person::Econ;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,7 +60,10 @@ pub enum DailyDecision {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanInputs {
     pub prices: SitePrices,
-    pub cal: WeekCalendar,
+    /// \[NEW\] The part of the day the sun is up in.
+    pub light: Light,
+    /// \[NEW\] His kind eats raw (`PlanCtx.raw`).
+    pub raw: bool,
     pub day: LocalDay,
     pub minute: u32,
     pub day_minutes: u32,
@@ -182,7 +185,8 @@ fn pick(
         day: inp.day,
         minute: inp.minute,
         day_minutes: inp.day_minutes,
-        cal: &inp.cal,
+        light: inp.light,
+        raw: inp.raw,
         to_wake: inp.to_wake,
         to_shift_end: inp.to_shift_end,
         wound: view.body.wound,

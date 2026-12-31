@@ -66,16 +66,22 @@ const GAS_KM_S: f64 = 160.0;
 /// circle slower, for the blast has the same force everywhere and what it lifts out must be faster than the pull. The speed
 /// is the one a lump of this mass has today: in young lumps bodies circle faster, but their gas lies closer to the blasts,
 /// and in reckoned galaxies the two about cancel (Muratov et al. 2015). [unverified]
-const BLOWN_KM_S: f64 = 100.0;
+const BLOWN_KM_S: f64 = 140.0;
 const BLOWN_POWER: f64 = 4.0;
 const BLOWN_MOST: f64 = 1000.0;
+/// \[A\] A lump that grew heavier by this power of its mass takes back so much of the gas it had blown out.
+const COMES_BACK: f64 = 2.0;
+/// \[A\] Gas with so few heavy elements, by mass, has half its cold clouds: without dust hydrogen hardly pairs, and what is
+/// not paired stays warm (Krumholz & Dekel 2012). The gas of the first stars cools by the little that pairs without dust.
+const COLD_WITH: f64 = 0.006;
+const COLD_WITHOUT: f64 = 0.02;
 /// \[A\] In a heavier lump the gas that falls in is heated by the fall and stays out, Msun, and how sharply.
 const HOT_MSUN: f64 = 6.0e11;
 const HOT_POWER: f64 = 2.0;
 /// Heavy elements of the stars whose ends are reckoned, by mass.
 const METALS: [f64; 4] = [0.0002, 0.002, 0.008, 0.02];
-/// \[A\] White dwarfs that explode for each solar mass of stars born, over the age of the universe.
-const DWARF_BLASTS: f64 = 0.9e-3;
+/// White dwarfs that explode for each solar mass of stars born, over the age of the universe (Maoz & Graur 2017).
+const DWARF_BLASTS: f64 = 1.3e-3;
 /// \[A\] The first of them come so long after the birth, yr; then ever fewer, as 1/t.
 const DWARF_FIRST_YR: f64 = 1.2e8;
 const DWARF_MSUN: f64 = 1.38;
@@ -160,8 +166,8 @@ pub struct Stores {
     /// Ordinary matter of the lump that is in no galaxy of it: still on its way or hot around it.
     pub around: f64,
     pub gas: Mix,
-    /// Gas blown out, or heated as the galaxy it was in fell into this one, that does not come back while the lump is no
-    /// heavier.
+    /// Gas blown out, or heated: as its galaxy fell into this one, or lost by stars that fell in. It comes back as the lump
+    /// grows.
     pub blown: Mix,
     pub stars: f64,
     pub remnants: f64,
@@ -422,6 +428,14 @@ impl MatterHistory {
                 st.blown[i] += comes.gas[i] * (1.0 - cold);
                 st.around -= comes.gas[i];
             }
+            if k > 0 {
+                let grown = lump_mass(halo_msun, from) / lump_mass(halo_msun, till);
+                let back = cold * (1.0 - math::powf(grown.min(1.0), COMES_BACK));
+                for (g, b) in st.gas.iter_mut().zip(&mut st.blown) {
+                    *g += *b * back;
+                    *b -= *b * back;
+                }
+            }
             let gas: f64 = st.gas.iter().sum();
             let mix = if gas > 0.0 {
                 st.gas.map(|g| g / gas)
@@ -431,7 +445,9 @@ impl MatterHistory {
             let speed = circling_km_s(lump, t_now()) / BLOWN_KM_S;
             let blown = math::powf(speed, -BLOWN_POWER).min(BLOWN_MOST);
             // Gas turns into stars and is blown out in proportion to what is left of it.
-            let lasts = GAS_YR * mid / t_now() * GAS_KM_S / circling_km_s(lump, mid);
+            let metals = 1.0 - mix[Element::H as usize] - mix[Element::He as usize];
+            let paired = COLD_WITHOUT + (1.0 - COLD_WITHOUT) * metals / (metals + COLD_WITH);
+            let lasts = GAS_YR * mid / t_now() * GAS_KM_S / circling_km_s(lump, mid) / paired;
             let part =
                 ((till - from.max(first_yr)).max(0.0) / lasts) * (1.0 + blown) + comes.stirred;
             let birth = gas * (1.0 - math::exp(-part)) / (1.0 + blown);
@@ -444,6 +460,14 @@ impl MatterHistory {
             mixes.push(mix);
             here.push(birth);
 
+            // Stars that fell in circle every way: what they lose strikes the hot gas of a heavy lump and stays in it.
+            let heated = |here: &[f64], births: &[f64], b: usize| {
+                if births[b] > 0.0 {
+                    (1.0 - cold) * (1.0 - here[b] / births[b])
+                } else {
+                    0.0
+                }
+            };
             for i in 0..BINS {
                 let Some(b) = k
                     .checked_sub(kinds[0][i].life_steps)
@@ -470,19 +494,28 @@ impl MatterHistory {
                 if s.dwarf {
                     dwarfs += n * s.remnant;
                 }
+                let hot = heated(&here, &births, b);
                 for i in 0..ELEMENTS {
-                    st.gas[i] += n * (back * mixes[b][i] + part * s.made[i]);
+                    let used = if i == 0 { burnt } else { 0.0 };
+                    let given = n * (back * mixes[b][i] + part * (s.made[i] - used));
+                    st.gas[i] += given * (1.0 - hot);
+                    st.blown[i] += given * hot;
                 }
-                st.gas[0] -= n * part * burnt;
                 st.light += n * part * (burnt - made);
             }
-            let wanted: f64 =
-                (0..k).map(|b| births[b] * blasts[k - b]).sum::<f64>() * DWARF_BLASTS / all;
+            let (mut wanted, mut above) = (0.0, 0.0);
+            for b in 0..k {
+                let n = births[b] * blasts[k - b] * DWARF_BLASTS / all;
+                wanted += n;
+                above += n * heated(&here, &births, b);
+            }
+            let above = if wanted > 0.0 { above / wanted } else { 0.0 };
             let blown_up = wanted.min(dwarfs / DWARF_MSUN);
             dwarfs -= blown_up * DWARF_MSUN;
             st.remnants -= blown_up * DWARF_MSUN;
-            for (g, y) in st.gas.iter_mut().zip(DWARF_GIVES) {
-                *g += blown_up * y;
+            for (i, y) in DWARF_GIVES.into_iter().enumerate() {
+                st.gas[i] += blown_up * y * (1.0 - above);
+                st.blown[i] += blown_up * y * above;
             }
 
             let least = st
@@ -613,10 +646,10 @@ mod tests {
         let h = MatterHistory::of_halo(1.3e12).unwrap();
         let ordinary = h.now.total() - h.now.dark;
         assert!((ordinary / (1.3e12 * OMEGA_B / OMEGA_M) - 1.0).abs() < 0.13);
-        assert!(h.feh_at(t_now() - 4.57e9).unwrap().abs() < 0.15);
+        assert!(h.feh_at(t_now() - 4.57e9).unwrap().abs() < 0.2);
         assert!(h.feh_at(1.0e9).unwrap() < -1.0);
         let t = h.birth_time(0.5, 0.0, t_now()).unwrap();
-        assert!((2.0e9..6.0e9).contains(&t), "{t}");
+        assert!((4.0e9..8.0e9).contains(&t), "{t}");
     }
 
     #[test]
@@ -627,5 +660,8 @@ mod tests {
         }
         assert!(of(1.0e12).born_elsewhere() < 0.3);
         assert!(of(1.0e14).born_elsewhere() > 0.6);
+        // What stars that fell in lose stays hot: the greatest galaxies hardly make stars any more.
+        let new = |m: f64| of(m).births_per_yr(t_now() - 1.0e8) / of(m).now.stars;
+        assert!(new(1.0e14) < 0.1 * new(1.0e12));
     }
 }

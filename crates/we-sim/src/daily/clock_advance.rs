@@ -31,6 +31,11 @@ pub(super) fn statistical_year(
     let mut out = settle_off_screen(st, or, site, at);
     out.extend(crate::hazards::cataclysm_span(st, or, site, from, at));
     out.extend(settle_unwell(st, or, site, at));
+    out.extend(
+        crate::illness::far_years(st, or, site, from, at)
+            .into_iter()
+            .map(|e| (at, e)),
+    );
     out.extend(settle_country(st, or, site, (first, day), at));
     out.extend(crate::burial::settle(st, or, at));
     rest_bodies(st, site, at, |_| true);
@@ -67,7 +72,7 @@ fn settle_country(
     out
 }
 
-/// \[NEW\] (DECISIONS 60) The paydays, other incomes and rents due up to the local day `last` lapse: their
+/// \[NEW\] (DECISIONS 60) The unpaid work, the incomes and rents due up to the local day `last` lapse: their
 /// dates move past it by whole periods and nothing is paid. The payers settle everything that is overdue,
 /// so without this the first day after a far skip would pay the income of all its years.
 pub(super) fn lapse_dues(econ: &mut we_mind::Econ, last: LocalDay) {
@@ -76,7 +81,7 @@ pub(super) fn lapse_dues(econ: &mut we_mind::Econ, last: LocalDay) {
         LocalDay(due.0 + ((last.0 - due.0).div_euclid(MONTH_DAYS) + 1).max(0) * MONTH_DAYS)
     };
     if let Some(job) = econ.job.as_mut() {
-        we_mind::person::work::advance_pay(job, last);
+        job.owed_s = 0.0;
     }
     for d in &mut econ.dues {
         d.day = next(d.day);

@@ -5,6 +5,9 @@
 //! equals the prefix of the full one as far as the draws go.
 
 use super::tree::{self, closure, durable, levels, KnowMask, Node, TagMask, Track};
+use crate::hist::par::FREE_LAND;
+use crate::people;
+use crate::plague::{self, Plague};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_core::math;
@@ -24,8 +27,6 @@ pub const VIABLE: f64 = 0.0025;
 pub const TRANSITION: f64 = 30_000.0;
 /// Length of an end-of-epoch mass extinction.
 pub const DOOM_YEARS: f64 = 30_000.0;
-/// Below this fill recovery slows linearly.
-pub const ALLEE: f64 = 0.02;
 /// Rediscovering lost knowledge is this much easier.
 pub const LOST_BOOST: f64 = 2.5;
 /// Fastest ship, fraction of c.
@@ -33,6 +34,8 @@ pub const LIGHT_MAX: f64 = 0.2;
 /// After this many events MINOR kinds are no longer recorded.
 pub const MAX_EVENTS_MINOR: usize = 600;
 pub const CLIMATE_WAVE_YEARS: f64 = 40_000.0;
+/// \[A\] People of a planet whose fill is one: the germs ask for a number, the chronicle knows a fill.
+const FULL_PEOPLE: f64 = 5.0e8;
 /// Length of a mind epoch, years (life subsystem: CYCLE 20 000 * EPOCH_CYCLES 100).
 pub const BIO_EPOCH: f64 = 2_000_000.0;
 
@@ -50,9 +53,9 @@ pub struct CivProfile {
     pub fuel: f64,
     pub rare: f64,
     pub fertile: f64,
-    pub growth: f64,
+    /// Human years that its peoples live through in one.
+    pub pace: f64,
     pub war: f64,
-    pub plague: f64,
     pub gravity_g: f64,
     pub kinds: u32,
     pub life_y: f64,
@@ -115,18 +118,39 @@ impl Gift {
         if p.len() != 3 {
             return Err(GiftError::Shape(s.to_string()));
         }
-        let year: f64 = p[0].trim().parse().map_err(|_| GiftError::Range(s.to_string()))?;
-        let strength: f64 = p[2].trim().parse().map_err(|_| GiftError::Range(s.to_string()))?;
-        let want: String = p[1].chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
-        let node = Node::ALL.iter().copied().find(|n| n.name().to_ascii_lowercase() == want).ok_or_else(|| GiftError::Node(s.to_string()))?;
+        let year: f64 = p[0]
+            .trim()
+            .parse()
+            .map_err(|_| GiftError::Range(s.to_string()))?;
+        let strength: f64 = p[2]
+            .trim()
+            .parse()
+            .map_err(|_| GiftError::Range(s.to_string()))?;
+        let want: String = p[1]
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        let node = Node::ALL
+            .iter()
+            .copied()
+            .find(|n| n.name().to_ascii_lowercase() == want)
+            .ok_or_else(|| GiftError::Node(s.to_string()))?;
         if !year.is_finite() || !(strength > 0.0 && strength <= 1.0) {
             return Err(GiftError::Range(s.to_string()));
         }
-        Ok(Gift { year, node, strength })
+        Ok(Gift {
+            year,
+            node,
+            strength,
+        })
     }
     /// Parse and sort a list.
     pub fn parse_all<S: AsRef<str>>(xs: &[S]) -> Result<Vec<Gift>, GiftError> {
-        let mut v = xs.iter().map(|s| Gift::parse(s.as_ref())).collect::<Result<Vec<_>, _>>()?;
+        let mut v = xs
+            .iter()
+            .map(|s| Gift::parse(s.as_ref()))
+            .collect::<Result<Vec<_>, _>>()?;
         v.sort_by(|a, b| a.year.total_cmp(&b.year).then(a.node.cmp(&b.node)));
         Ok(v)
     }
@@ -156,7 +180,14 @@ pub enum CivEventKind {
 
 impl CivEventKind {
     pub fn is_minor(self) -> bool {
-        matches!(self, CivEventKind::War | CivEventKind::Epidemic | CivEventKind::Climate | CivEventKind::Discovery | CivEventKind::Rediscovery)
+        matches!(
+            self,
+            CivEventKind::War
+                | CivEventKind::Epidemic
+                | CivEventKind::Climate
+                | CivEventKind::Discovery
+                | CivEventKind::Rediscovery
+        )
     }
 }
 
@@ -294,6 +325,7 @@ mod ch {
     pub const GIFT: u32 = 17;
     pub const TAIL: u32 = 18;
     pub const FALL_FREE: u32 = 19;
+    pub const GERM: u32 = 20;
 }
 
 /// Inputs of one epoch simulation.
@@ -334,7 +366,12 @@ impl Sim<'_> {
         if self.events.len() >= MAX_EVENTS_MINOR && kind.is_minor() {
             return;
         }
-        self.events.push(CivEvent { age, kind, nodes, arg });
+        self.events.push(CivEvent {
+            age,
+            kind,
+            nodes,
+            arg,
+        });
     }
     fn rung(&self) -> u8 {
         tree::rung(self.mask, self.inp.profile.cap, self.inp.profile.bio)
@@ -359,7 +396,11 @@ impl Sim<'_> {
         self.lose_calls += 1;
         for n in Node::ALL {
             let tier = f64::from(n.def().tier);
-            if before & n.bit() != 0 && tier >= 1.0 && self.u(ch::LOSE, call * 128 + n.index() as u64) < severity * (1.0 - keep) * (0.25 + tier / 12.0) {
+            if before & n.bit() != 0
+                && tier >= 1.0
+                && self.u(ch::LOSE, call * 128 + n.index() as u64)
+                    < severity * (1.0 - keep) * (0.25 + tier / 12.0)
+            {
                 self.mask &= !n.bit();
             }
         }
@@ -372,7 +413,18 @@ impl Sim<'_> {
 pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
     let p = inp.profile;
     let span = inp.span.max(0.0);
-    let mut s = Sim { inp, step: 0, mask: tree::base_for(p.tags), ever: 0, lost: 0, possible: tree::reach_mask(p.tags, p.ban), events: Vec::new(), first: BTreeMap::new(), losses: 0, lose_calls: 0 };
+    let mut s = Sim {
+        inp,
+        step: 0,
+        mask: tree::base_for(p.tags),
+        ever: 0,
+        lost: 0,
+        possible: tree::reach_mask(p.tags, p.ban),
+        events: Vec::new(),
+        first: BTreeMap::new(),
+        losses: 0,
+        lose_calls: 0,
+    };
     s.ever = s.mask;
     let mut ruin_bonus = 0.0;
     if let Some(h) = inp.heritage {
@@ -401,14 +453,25 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
             }
             let tier = f64::from(n.def().tier);
             let must = s.possible & n.bit() == 0 && tree::BASE & n.bit() == 0;
-            if must || (changed && tier >= 1.0 && s.u(ch::KEEP, n.index() as u64) < (1.0 - keep) * (0.25 + tier / 12.0)) {
-                fading.push((1000.0 + s.u(ch::FADE, n.index() as u64) * (TRANSITION - 1000.0), n));
+            if must
+                || (changed
+                    && tier >= 1.0
+                    && s.u(ch::KEEP, n.index() as u64) < (1.0 - keep) * (0.25 + tier / 12.0))
+            {
+                fading.push((
+                    1000.0 + s.u(ch::FADE, n.index() as u64) * (TRANSITION - 1000.0),
+                    n,
+                ));
             }
         }
         fading.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     }
     let (pop0, mask0, stab0, ineq0) = (pop, s.mask, stab, ineq);
-    let doom_at = if inp.doom && span > 2.0 * DOOM_YEARS { Some(span - DOOM_YEARS) } else { None };
+    let doom_at = if inp.doom && span > 2.0 * DOOM_YEARS {
+        Some(span - DOOM_YEARS)
+    } else {
+        None
+    };
     if inp.heritage.is_some_and(|h| h.carry) && mask0 != tree::BASE {
         s.mark(0.0);
     }
@@ -416,19 +479,55 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
         s.note(0.0, CivEventKind::SpeciesChange, 0, 0);
     }
     let mut c = Chronicle {
-        years: vec![], pops: vec![], masks: vec![], stabs: vec![], trades: vec![], ineqs: vec![], held: vec![], events: vec![], colonies: vec![],
-        first: BTreeMap::new(), peak: 0, gifts: vec![Vec::new(); inp.gifts.len()], span, ever: M(0), lead: p.lead, stuck: s.possible & tree::SHIPS == 0,
-        falls: 0, losses: 0, empires: 0, encounters: 0, reach: 0, tags: p.tags, extinct: None, stores: (metal, fuel, rare), cap: p.cap, bio: p.bio,
+        years: vec![],
+        pops: vec![],
+        masks: vec![],
+        stabs: vec![],
+        trades: vec![],
+        ineqs: vec![],
+        held: vec![],
+        events: vec![],
+        colonies: vec![],
+        first: BTreeMap::new(),
+        peak: 0,
+        gifts: vec![Vec::new(); inp.gifts.len()],
+        span,
+        ever: M(0),
+        lead: p.lead,
+        stuck: s.possible & tree::SHIPS == 0,
+        falls: 0,
+        losses: 0,
+        empires: 0,
+        encounters: 0,
+        reach: 0,
+        tags: p.tags,
+        extinct: None,
+        stores: (metal, fuel, rare),
+        cap: p.cap,
+        bio: p.bio,
     };
     let mut gift_s: Vec<f64> = inp.gifts.iter().map(|g| g.2).collect();
     let mut arrivals: Vec<(f64, CivEventKind, u64)> = Vec::new();
     let (mut year, mut doomed, mut last_cause, mut empire) = (0.0f64, false, 0u64, false);
+    let mut germs = Plague::settled(&plague::land(
+        pop * FULL_PEOPLE,
+        people::even_fed(),
+        p.pace,
+        false,
+    ));
     let (mut frame_year, mut frame_mask, mut frame_pop) = (f64::NEG_INFINITY, u128::MAX, 0.0f64);
     while year < span {
         s.step += 1;
         let lv = levels(s.mask);
         let top = lv.iter().copied().max().unwrap_or(0);
-        let dt = (if top < 3 { DT_LOW } else if top < 7 { DT_MID } else { DT_HIGH }).min(span - year);
+        let dt = (if top < 3 {
+            DT_LOW
+        } else if top < 7 {
+            DT_MID
+        } else {
+            DT_HIGH
+        })
+        .min(span - year);
         year += dt;
         // 2. fading
         if fading.first().is_some_and(|f| f.0 <= year) {
@@ -447,25 +546,40 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
             s.note(year, CivEventKind::MassExtinction, 0, 0);
         }
         let f = |t: Track| f64::from(lv[t as usize]);
-        let (food, mat, energy, med, comm, trans, arms, gov, sci, comp) =
-            (f(Track::Food), f(Track::Materials), f(Track::Energy), f(Track::Medicine), f(Track::Comms), f(Track::Transport), f(Track::Arms), f(Track::Governance), f(Track::Knowledge), f(Track::Compute));
+        let (food, mat, energy, med, comm, trans, arms, gov, sci, comp) = (
+            f(Track::Food),
+            f(Track::Materials),
+            f(Track::Energy),
+            f(Track::Medicine),
+            f(Track::Comms),
+            f(Track::Transport),
+            f(Track::Arms),
+            f(Track::Governance),
+            f(Track::Knowledge),
+            f(Track::Compute),
+        );
         let (fuel_on, metal_on) = (fuel > 0.02, metal > 0.02);
-        let eff_energy = if fuel_on || energy < 6.0 { energy } else { (energy - 3.0).max(3.0) };
+        let eff_energy = if fuel_on || energy < 6.0 {
+            energy
+        } else {
+            (energy - 3.0).max(3.0)
+        };
         // 5. climate wave (independent of the civilisation, addressed by wave index)
         let phase = year / CLIMATE_WAVE_YEARS;
         let low = phase.floor();
         let wave_at = |i: f64| inp.stream.unit((0u64, ch::CLIMATE, i as u64));
         let wave = math::lerp(wave_at(low), wave_at(low + 1.0), phase - low);
         let strain = (wave - 0.72).max(0.0) * 2.2;
-        let carrying = (0.25 + p.fertile) * (1.0 + 0.42 * food + 0.2 * eff_energy + 0.12 * med) * (1.0 - 0.5 * strain);
+        let carrying = (0.25 + p.fertile)
+            * (1.0 + 0.42 * food + 0.2 * eff_energy + 0.12 * med)
+            * (1.0 - 0.5 * strain);
         // 7. population
         if doomed {
             pop *= 0.6;
             stab = (0.9 * stab).max(0.03);
             s.lose(year, 0.35);
         } else {
-            let rate = (p.growth * dt / 400.0).min(0.6) * (pop / ALLEE).min(1.0);
-            pop *= 1.0 + ((1.0 - pop / carrying) * rate).max(-0.5);
+            pop = people::after(pop, carrying, FREE_LAND, p.pace, dt);
         }
         // 8. resources
         let used = pop * (1.0 + eff_energy) * dt * 2.2e-6;
@@ -483,17 +597,37 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
         // 9. society
         let trade = ((trans + comm) / 20.0 * stab).min(1.0);
         let surplus = (food / 8.0 + 0.5 * trade).max(0.0);
-        ineq = (ineq + dt * (2.4e-5 * surplus * (1.2 - ineq) - 1.2e-5 * gov / 3.0 * ineq)).clamp(0.03, 0.95);
+        ineq = (ineq + dt * (2.4e-5 * surplus * (1.2 - ineq) - 1.2e-5 * gov / 3.0 * ineq))
+            .clamp(0.03, 0.95);
         let crowd = (pop / carrying - 0.92).max(0.0) * 2.0;
-        let scarce = if energy >= 6.0 && !fuel_on { 0.25 } else { 0.0 } + if mat >= 4.0 && !metal_on { 0.2 } else { 0.0 };
-        let stress = ineq * (0.55 - 0.025 * gov).max(0.25) + 0.35 * (1.0 - stab) + scarce + 0.35 * strain + crowd;
-        stab = (stab + dt * (6e-4 * (1.0 - stab) * (0.5 + gov / 12.0) - 4e-4 * stress * stab)).clamp(0.03, 1.0);
+        let scarce = if energy >= 6.0 && !fuel_on { 0.25 } else { 0.0 }
+            + if mat >= 4.0 && !metal_on { 0.2 } else { 0.0 };
+        let stress = ineq * (0.55 - 0.025 * gov).max(0.25)
+            + 0.35 * (1.0 - stab)
+            + scarce
+            + 0.35 * strain
+            + crowd;
+        stab = (stab + dt * (6e-4 * (1.0 - stab) * (0.5 + gov / 12.0) - 4e-4 * stress * stab))
+            .clamp(0.03, 1.0);
         // 10. discovery
         let (cands, _) = tree::candidates(s.mask, p.tags, p.ban);
         if !cands.is_empty() {
-            let w: Vec<f64> = cands.iter().map(|(n, c)| if s.lost & n.bit() != 0 { c * (LOST_BOOST + 1.5 * ruin_bonus) } else { *c }).collect();
+            let w: Vec<f64> = cands
+                .iter()
+                .map(|(n, c)| {
+                    if s.lost & n.bit() != 0 {
+                        c * (LOST_BOOST + 1.5 * ruin_bonus)
+                    } else {
+                        *c
+                    }
+                })
+                .collect();
             let weight: f64 = w.iter().sum();
-            let power = p.drive * (0.35 + 0.28 * sci) * math::powf(pop.max(0.0), 0.35) * (1.0 + 2.0 * trade) * (0.3 + stab);
+            let power = p.drive
+                * (0.35 + 0.28 * sci)
+                * math::powf(pop.max(0.0), 0.35)
+                * (1.0 + 2.0 * trade)
+                * (0.3 + stab);
             if s.u(ch::DISCOVER, 0) < 1.0 - math::exp(-weight * power * dt) {
                 let mut roll = s.u(ch::PICK, 0) * weight;
                 let mut pick = cands[cands.len() - 1].0;
@@ -504,20 +638,52 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
                         break;
                     }
                 }
-                let blocked = (tree::NEEDS_FUEL & pick.bit() != 0 && !fuel_on) || (tree::NEEDS_METAL & pick.bit() != 0 && !metal_on);
+                let blocked = (tree::NEEDS_FUEL & pick.bit() != 0 && !fuel_on)
+                    || (tree::NEEDS_METAL & pick.bit() != 0 && !metal_on);
                 if !blocked {
                     let was_lost = s.lost & pick.bit() != 0;
                     s.mask |= pick.bit();
                     s.ever |= pick.bit();
                     s.lost &= !pick.bit();
                     s.mark(year);
-                    s.note(year, if was_lost { CivEventKind::Rediscovery } else { CivEventKind::Discovery }, pick.bit(), 0);
+                    s.note(
+                        year,
+                        if was_lost {
+                            CivEventKind::Rediscovery
+                        } else {
+                            CivEventKind::Discovery
+                        },
+                        pick.bit(),
+                        0,
+                    );
                 }
             }
         }
         // 11. shocks, one at most per step
         let p_war = (dt * 1.6e-4 * p.war * (0.5 + 1.5 * ineq + (1.0 - stab))).min(0.35);
-        let p_plague = (dt * 8e-5 * p.plague * (1.0 + trade) * (1.6 - (med / 7.0).min(1.2)) * if s.mask & Node::Antibiotics.bit() != 0 { 0.5 } else { 1.0 }).min(0.25);
+        // The germs of the time, by the law of all others: only the dead no table of life holds, for the step is longer than
+        // any people needs to grow back.
+        let crowd = plague::land(
+            pop * FULL_PEOPLE,
+            people::even_fed(),
+            p.pace,
+            s.mask & Node::Antibiotics.bit() != 0,
+        );
+        let crowd = we_body::contagion::Crowd {
+            visits: crowd.visits * (1.0 + trade),
+            ..crowd
+        };
+        let step = s.step;
+        let dice = |name: &str, k: u64| inp.stream.unit((step, ch::GERM, (name, k)));
+        let tolls = germs.tolls(&crowd, &[], dt, dice);
+        let over: f64 = tolls.values().map(|t| t.over()).sum();
+        let died = (over / crowd.people.max(1.0)).clamp(0.0, 0.6);
+        pop *= 1.0 - died;
+        if died > plague::OUTBREAK {
+            stab *= 0.92;
+            last_cause = 2;
+            s.note(year, CivEventKind::Epidemic, 0, 0);
+        }
         let p_climate = (dt * 2e-5 * (1.0 + 8.0 * strain)).min(0.12);
         let p_fall = (dt * 1.3e-4 * (stress - 0.5).max(0.0)).min(0.4);
         let u = s.u(ch::SHOCK, 0);
@@ -530,12 +696,7 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
             if s.u(ch::SIDE, 0) < 0.08 + 0.015 * arms {
                 s.lose(year, 0.18);
             }
-        } else if u < p_war + p_plague {
-            pop *= 0.55 + 0.35 * s.u(ch::SIZE, 0);
-            stab *= 0.92;
-            last_cause = 2;
-            s.note(year, CivEventKind::Epidemic, 0, 0);
-        } else if u < p_war + p_plague + p_climate {
+        } else if u < p_war + p_climate {
             pop *= 0.5 + 0.4 * s.u(ch::SIZE, 0);
             stab *= 0.82;
             last_cause = 3;
@@ -543,7 +704,7 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
             if s.u(ch::SIDE, 0) < 0.25 {
                 s.lose(year, 0.15);
             }
-        } else if u < p_war + p_plague + p_climate + p_fall {
+        } else if u < p_war + p_climate + p_fall {
             pop *= 0.25 + 0.4 * s.u(ch::SIZE, 0);
             stab = 0.25 + 0.2 * s.u(ch::SIZE, 1);
             ineq = (ineq * 0.55).max(0.03);
@@ -559,7 +720,12 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
             pop = 0.0;
             s.mask = 0;
             c.extinct = Some(year);
-            s.note(year, CivEventKind::Extinction, 0, if doomed { 5 } else { last_cause });
+            s.note(
+                year,
+                CivEventKind::Extinction,
+                0,
+                if doomed { 5 } else { last_cause },
+            );
         }
         // 13. arrivals
         arrivals.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -567,7 +733,11 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
             let (at, kind, arg) = arrivals.remove(0);
             s.note(at, kind, 0, arg);
         }
-        let held_now = |cols: &[Colony], y: f64| cols.iter().filter(|x| x.free.is_none() && x.start <= y && x.end > y).count() as u32;
+        let held_now = |cols: &[Colony], y: f64| {
+            cols.iter()
+                .filter(|x| x.free.is_none() && x.start <= y && x.end > y)
+                .count() as u32
+        };
         if c.extinct.is_some() {
             c.years.push(year);
             c.pops.push(0.0);
@@ -580,21 +750,41 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
         }
         // 15. space (only with a target provider)
         if !inp.targets.is_empty() && (s.mask & tree::SHIPS != 0 || !c.colonies.is_empty()) {
-            let held: Vec<usize> = (0..c.colonies.len()).filter(|i| c.colonies[*i].free.is_none() && c.colonies[*i].end > year).collect();
+            let held: Vec<usize> = (0..c.colonies.len())
+                .filter(|i| c.colonies[*i].free.is_none() && c.colonies[*i].end > year)
+                .collect();
             // Carried ships that this planet and these bodies cannot build launch nothing while they fade.
-            if s.mask & s.possible & tree::SHIPS != 0 && c.colonies.len() < MAX_COLONIES && s.u(ch::LAUNCH, 0) < (dt * 2.5e-4 * stab * (0.4 + pop)).min(0.5) {
+            if s.mask & s.possible & tree::SHIPS != 0
+                && c.colonies.len() < MAX_COLONIES
+                && s.u(ch::LAUNCH, 0) < (dt * 2.5e-4 * stab * (0.4 + pop)).min(0.5)
+            {
                 let star = s.mask & tree::STAR != 0;
-                let speed = ((0.004 + 0.012 * (energy - 8.0).max(0.0)) * if star { 5.0 } else { 1.0 }).min(LIGHT_MAX);
+                let speed = ((0.004 + 0.012 * (energy - 8.0).max(0.0))
+                    * if star { 5.0 } else { 1.0 })
+                .min(LIGHT_MAX);
                 let abs = inp.start + year;
-                let fit = |t: &&SpaceTarget| (star || t.same) && !c.colonies.iter().any(|x| x.to == t.key) && t.born <= abs && abs < t.dies && t.ocean.is_none_or(|o| o == p.lead_water);
+                let fit = |t: &&SpaceTarget| {
+                    (star || t.same)
+                        && !c.colonies.iter().any(|x| x.to == t.key)
+                        && t.born <= abs
+                        && abs < t.dies
+                        && t.ocean.is_none_or(|o| o == p.lead_water)
+                };
                 let mut pool: Vec<&SpaceTarget> = if star {
-                    inp.targets.iter().filter(fit).filter(|t| !t.same).take(6).chain(inp.targets.iter().filter(fit).filter(|t| t.same).take(2)).collect()
+                    inp.targets
+                        .iter()
+                        .filter(fit)
+                        .filter(|t| !t.same)
+                        .take(6)
+                        .chain(inp.targets.iter().filter(fit).filter(|t| t.same).take(2))
+                        .collect()
                 } else {
                     inp.targets.iter().filter(fit).collect()
                 };
                 pool.truncate(8);
                 if !pool.is_empty() {
-                    let t = pool[((s.u(ch::TARGET, 0) * pool.len() as f64) as usize).min(pool.len() - 1)];
+                    let t = pool
+                        [((s.u(ch::TARGET, 0) * pool.len() as f64) as usize).min(pool.len() - 1)];
                     let arrive = year + t.ly / (speed * 1.0).max(1e-9);
                     if t.born <= inp.start + arrive && inp.start + arrive <= t.dies {
                         let natives = (inp.minds)(t, inp.start + arrive);
@@ -605,7 +795,20 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
                         if !natives || s.u(ch::NATIVES, 0) < 0.4 {
                             let idx = c.colonies.len() as u64;
                             let k3 = s.u(ch::COL_K, 0);
-                            c.colonies.push(Colony { to: t.key, system: t.system, ly: t.ly, start: arrive, end: f64::INFINITY, limit: t.dies - inp.start, free: None, kid: p.lead, r: 0.5 + s.u(ch::COL_R, 0), k: 2e5 + 4e7 * k3 * k3 * k3, natives, speed });
+                            c.colonies.push(Colony {
+                                to: t.key,
+                                system: t.system,
+                                ly: t.ly,
+                                start: arrive,
+                                end: f64::INFINITY,
+                                limit: t.dies - inp.start,
+                                free: None,
+                                kid: p.lead,
+                                r: 0.5 + s.u(ch::COL_R, 0),
+                                k: 2e5 + 4e7 * k3 * k3 * k3,
+                                natives,
+                                speed,
+                            });
                             c.reach = c.reach.max(if t.same { 1 } else { 2 });
                             arrivals.push((arrive, CivEventKind::Colony, idx));
                         }
@@ -617,30 +820,55 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
                 if !(col.start <= year && year < col.end) {
                     continue;
                 }
-                if s.u(ch::COL_LOST, i as u64) < (dt * 1.5e-5 * (1.0 + 6.0 * (1.0 - stab))).min(0.3) {
+                if s.u(ch::COL_LOST, i as u64) < (dt * 1.5e-5 * (1.0 + 6.0 * (1.0 - stab))).min(0.3)
+                {
                     c.colonies[i].end = year;
                     s.note(year, CivEventKind::ColonyLost, 0, i as u64);
-                } else if col.free.is_none() && s.u(ch::COL_FREE, i as u64) < (dt * 1.2e-5 * (1.0 + col.ly / (2.0 + gov)) * if fell { 1.5 } else { 1.0 }).min(0.5) {
+                } else if col.free.is_none()
+                    && s.u(ch::COL_FREE, i as u64)
+                        < (dt
+                            * 1.2e-5
+                            * (1.0 + col.ly / (2.0 + gov))
+                            * if fell { 1.5 } else { 1.0 })
+                        .min(0.5)
+                {
                     c.colonies[i].free = Some(year);
                     s.note(year, CivEventKind::Secession, 0, i as u64);
                 }
             }
             if fell {
                 for i in held {
-                    if c.colonies[i].free.is_none() && c.colonies[i].end > year && s.u(ch::FALL_FREE, i as u64) < 0.5 {
+                    if c.colonies[i].free.is_none()
+                        && c.colonies[i].end > year
+                        && s.u(ch::FALL_FREE, i as u64) < 0.5
+                    {
                         c.colonies[i].free = Some(year);
                         s.note(year, CivEventKind::Secession, 0, i as u64);
                     }
                 }
             }
-            let systems: std::collections::BTreeSet<u64> = c.colonies.iter().filter(|x| x.free.is_none() && x.start <= year && x.end > year).map(|x| x.system).collect();
+            let systems: std::collections::BTreeSet<u64> = c
+                .colonies
+                .iter()
+                .filter(|x| x.free.is_none() && x.start <= year && x.end > year)
+                .map(|x| x.system)
+                .collect();
             let now = systems.len() >= 3;
             if now != empire {
                 empire = now;
                 if now {
                     c.empires += 1;
                 }
-                s.note(year, if now { CivEventKind::Empire } else { CivEventKind::EmpireFell }, 0, 0);
+                s.note(
+                    year,
+                    if now {
+                        CivEventKind::Empire
+                    } else {
+                        CivEventKind::EmpireFell
+                    },
+                    0,
+                    0,
+                );
             }
         }
         // 16. gifts
@@ -649,7 +877,11 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
                 continue;
             }
             let has = |m: Node| if s.mask & m.bit() != 0 { 1.0 } else { 0.0 };
-            let tau = 200.0 + 2800.0 * has(Node::Writing) + 6000.0 * has(Node::KnotArchives) + 17000.0 * has(Node::Printing) + 80000.0 * has(Node::Network);
+            let tau = 200.0
+                + 2800.0 * has(Node::Writing)
+                + 6000.0 * has(Node::KnotArchives)
+                + 17000.0 * has(Node::Printing)
+                + 80000.0 * has(Node::Network);
             let mut g = gift_s[gi] * math::exp(-dt / tau);
             g += (1.0 - g) * g * (trade * dt / 800.0).min(0.4);
             let last = c.gifts[gi].last().map(|x| x.1);
@@ -668,7 +900,13 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
             } else if g < 0.01 {
                 c.gifts[gi].push((year, GiftStatus::Forgotten));
                 g = 0.0;
-            } else if p.ban & node.bit() == 0 && node.def().need & !p.tags == 0 && tree::ok(*node, s.mask) && !((tree::NEEDS_FUEL & node.bit() != 0 && !fuel_on) || (tree::NEEDS_METAL & node.bit() != 0 && !metal_on)) && s.u(ch::GIFT, gi as u64) < (g * dt / 3000.0).min(0.5) {
+            } else if p.ban & node.bit() == 0
+                && node.def().need & !p.tags == 0
+                && tree::ok(*node, s.mask)
+                && !((tree::NEEDS_FUEL & node.bit() != 0 && !fuel_on)
+                    || (tree::NEEDS_METAL & node.bit() != 0 && !metal_on))
+                && s.u(ch::GIFT, gi as u64) < (g * dt / 3000.0).min(0.5)
+            {
                 s.mask |= node.bit();
                 s.ever |= node.bit();
                 s.lost &= !node.bit();
@@ -680,7 +918,11 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
         }
         // 17. frame
         s.ever |= s.mask;
-        if s.mask != frame_mask || year - frame_year >= FRAME_YEARS || (pop / frame_pop.max(1e-9) - 1.0).abs() > 0.3 || year >= span {
+        if s.mask != frame_mask
+            || year - frame_year >= FRAME_YEARS
+            || (pop / frame_pop.max(1e-9) - 1.0).abs() > 0.3
+            || year >= span
+        {
             c.years.push(year);
             c.pops.push(pop);
             c.masks.push(M(s.mask));
@@ -710,7 +952,12 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
         }
         col.end = col.end.min(col.limit);
     }
-    c.peak = c.masks.iter().map(|m| tree::rung(m.0, p.cap, p.bio)).max().unwrap_or(0);
+    c.peak = c
+        .masks
+        .iter()
+        .map(|m| tree::rung(m.0, p.cap, p.bio))
+        .max()
+        .unwrap_or(0);
     c.ever = M(s.ever);
     c.first = s.first;
     c.losses = s.losses;
@@ -727,11 +974,23 @@ impl Chronicle {
     /// Fill at an age: geometric interpolation between frames (linear if either is <= 0).
     pub fn size(&self, age: f64) -> f64 {
         let i = self.frame(age);
-        let Some(&p0) = self.pops.get(i) else { return 0.0 };
-        let (Some(&p1), Some(&y1)) = (self.pops.get(i + 1), self.years.get(i + 1)) else { return p0 };
+        let Some(&p0) = self.pops.get(i) else {
+            return 0.0;
+        };
+        let (Some(&p1), Some(&y1)) = (self.pops.get(i + 1), self.years.get(i + 1)) else {
+            return p0;
+        };
         let y0 = self.years[i];
-        let w = if y1 > y0 { ((age - y0) / (y1 - y0)).clamp(0.0, 1.0) } else { 0.0 };
-        if p0 <= 0.0 || p1 <= 0.0 { p0 + (p1 - p0) * w } else { math::powf(p0, 1.0 - w) * math::powf(p1, w) }
+        let w = if y1 > y0 {
+            ((age - y0) / (y1 - y0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if p0 <= 0.0 || p1 <= 0.0 {
+            p0 + (p1 - p0) * w
+        } else {
+            math::powf(p0, 1.0 - w) * math::powf(p1, w)
+        }
     }
     pub fn mask(&self, age: f64) -> KnowMask {
         self.masks.get(self.frame(age)).map_or(0, |m| m.0)
@@ -743,38 +1002,71 @@ impl Chronicle {
     /// Settled and connected share of regions (far view).
     pub fn territory(&self, age: f64) -> f64 {
         let lv = levels(self.mask(age));
-        (0.08 + 0.05 * f64::from(lv[Track::Transport as usize]) + 0.03 * f64::from(lv[Track::Governance as usize]) + 0.5 * math::sqrt(self.size(age).max(0.0))).min(1.0)
+        (0.08
+            + 0.05 * f64::from(lv[Track::Transport as usize])
+            + 0.03 * f64::from(lv[Track::Governance as usize])
+            + 0.5 * math::sqrt(self.size(age).max(0.0)))
+        .min(1.0)
     }
     /// The civilisation stood higher before.
     pub fn declined(&self, age: f64) -> bool {
         let i = self.frame(age);
-        self.masks.iter().take(i + 1).map(|m| tree::rung(m.0, self.cap, self.bio)).max().unwrap_or(0) > self.rung(age)
+        self.masks
+            .iter()
+            .take(i + 1)
+            .map(|m| tree::rung(m.0, self.cap, self.bio))
+            .max()
+            .unwrap_or(0)
+            > self.rung(age)
     }
     pub fn count(&self, kind: CivEventKind, age: f64) -> usize {
-        self.events.iter().filter(|e| e.kind == kind && e.age <= age).count()
+        self.events
+            .iter()
+            .filter(|e| e.kind == kind && e.age <= age)
+            .count()
     }
     /// External compute per individual.
     pub fn compute(&self, age: f64) -> f64 {
-        if tree::has_net(self.mask(age)) { tree::compute_of(self.rung(age)) } else { 0.0 }
+        if tree::has_net(self.mask(age)) {
+            tree::compute_of(self.rung(age))
+        } else {
+            0.0
+        }
     }
     /// colony_people = k (1 - exp(-(age - start) r / 4000)) + 50 inside \[start, end), else 0.
     pub fn colony_people(&self, i: usize, age: f64) -> f64 {
         match self.colonies.get(i) {
-            Some(c) if age >= c.start && age < c.end => c.k * (1.0 - math::exp(-(age - c.start) * c.r / 4000.0)) + 50.0,
+            Some(c) if age >= c.start && age < c.end => {
+                c.k * (1.0 - math::exp(-(age - c.start) * c.r / 4000.0)) + 50.0
+            }
             _ => 0.0,
         }
     }
     pub fn gift_status(&self, gift: usize, age: f64) -> Option<GiftStatus> {
-        self.gifts.get(gift)?.iter().rfind(|x| x.0 <= age).map(|x| x.1)
+        self.gifts
+            .get(gift)?
+            .iter()
+            .rfind(|x| x.0 <= age)
+            .map(|x| x.1)
     }
     pub fn overview(&self, age: f64) -> CivOverview {
         let i = self.frame(age);
         CivOverview {
             level: self.rung(age),
             levels: levels(self.mask(age)),
-            peak: self.masks.iter().take(i + 1).map(|m| tree::rung(m.0, self.cap, self.bio)).max().unwrap_or(0),
+            peak: self
+                .masks
+                .iter()
+                .take(i + 1)
+                .map(|m| tree::rung(m.0, self.cap, self.bio))
+                .max()
+                .unwrap_or(0),
             falls: self.count(CivEventKind::Fall, age) as u32,
-            live_colonies: self.colonies.iter().filter(|c| c.start <= age && age < c.end).count() as u32,
+            live_colonies: self
+                .colonies
+                .iter()
+                .filter(|c| c.start <= age && age < c.end)
+                .count() as u32,
             held: self.held.get(i).copied().unwrap_or(0),
             empires: self.count(CivEventKind::Empire, age) as u32,
             closed_by_nature: self.stuck,
@@ -791,7 +1083,9 @@ impl Chronicle {
             ruins: f64::from(levels(self.ever.0).iter().copied().max().unwrap_or(0)),
             ever: self.ever.0,
             last: self.masks.last().map_or(0, |m| m.0),
-            langs: 1 + self.falls + self.colonies.iter().filter(|c| c.free.is_some()).count() as u32,
+            langs: 1
+                + self.falls
+                + self.colonies.iter().filter(|c| c.free.is_some()).count() as u32,
             diaspora: self.colonies.iter().filter(|c| c.end >= self.span).count() as u32,
             lead: self.lead,
             peak: self.peak,
@@ -811,7 +1105,13 @@ pub fn fade(h: &Heritage, epochs: u32) -> Option<Heritage> {
     if ruins < 0.5 {
         return None;
     }
-    Some(Heritage { ruins, langs: ((f64::from(h.langs) * keep) as u32).max(1), diaspora: (f64::from(h.diaspora) * keep) as u32, carry: false, ..h.clone() })
+    Some(Heritage {
+        ruins,
+        langs: ((f64::from(h.langs) * keep) as u32).max(1),
+        diaspora: (f64::from(h.diaspora) * keep) as u32,
+        carry: false,
+        ..h.clone()
+    })
 }
 
 #[cfg(test)]
@@ -831,7 +1131,11 @@ mod tests {
                     key: 1001 + i,
                     path: [0; 5],
                     system: if same { 0 } else { i },
-                    ly: if same { 1e-5 * (i + 1) as f64 } else { 4.0 * i as f64 },
+                    ly: if same {
+                        1e-5 * (i + 1) as f64
+                    } else {
+                        4.0 * i as f64
+                    },
                     same,
                     born: 0.0,
                     dies: 1.0e12,
@@ -847,12 +1151,35 @@ mod tests {
     fn spacefaring(seed: u64, rare: bool, natives: bool) -> Chronicle {
         let rich = {
             let p = crate::civ::tests::earth(Some(1_000_000.0)).profile(0);
-            CivProfile { tags: p.tags | Tag::Rare.bit(), ..p }
+            CivProfile {
+                tags: p.tags | Tag::Rare.bit(),
+                ..p
+            }
         };
         let know = tree::reach_mask(rich.tags, rich.ban);
         assert_ne!(know & tree::SHIPS, 0, "the heritage knows ships");
-        let h = Heritage { ruins: 0.0, ever: know, last: know, langs: 1, diaspora: 0, lead: rich.lead, peak: 0, carry: true, pop: 0.9, stab: 0.9, ineq: 0.15, stores: (1.0, 1.0, 1.0) };
-        let profile = if rare { rich } else { CivProfile { tags: rich.tags & !Tag::Rare.bit(), ..rich } };
+        let h = Heritage {
+            ruins: 0.0,
+            ever: know,
+            last: know,
+            langs: 1,
+            diaspora: 0,
+            lead: rich.lead,
+            peak: 0,
+            carry: true,
+            pop: 0.9,
+            stab: 0.9,
+            ineq: 0.15,
+            stores: (1.0, 1.0, 1.0),
+        };
+        let profile = if rare {
+            rich
+        } else {
+            CivProfile {
+                tags: rich.tags & !Tag::Rare.bit(),
+                ..rich
+            }
+        };
         simulate(&SimInput {
             stream: stream(seed, DOM_CIV).sub((3u64, 1u32)),
             profile: &profile,
@@ -871,7 +1198,10 @@ mod tests {
         let mut founded = 0;
         for seed in 0..16 {
             let poor = spacefaring(seed, false, false);
-            assert!(poor.stuck && poor.masks[0].0 & tree::SHIPS != 0, "ships are known at the start and out of reach");
+            assert!(
+                poor.stuck && poor.masks[0].0 & tree::SHIPS != 0,
+                "ships are known at the start and out of reach"
+            );
             assert!(poor.colonies.is_empty(), "seed {seed}: {:?}", poor.colonies);
             // The same civilisation with rare elements does launch.
             let rich = spacefaring(seed, true, false);
@@ -889,17 +1219,26 @@ mod tests {
             let c = spacefaring(seed, true, true);
             let of = |kind: CivEventKind| c.events.iter().filter(move |e| e.kind == kind);
             for e in of(CivEventKind::Contact) {
-                assert!(sky.iter().any(|t| t.key == e.arg), "seed {seed}: {e:?} names no target");
+                assert!(
+                    sky.iter().any(|t| t.key == e.arg),
+                    "seed {seed}: {e:?} names no target"
+                );
                 met += 1;
             }
             for e in of(CivEventKind::Colony) {
                 let col = &c.colonies[e.arg as usize];
                 assert_eq!(col.start, e.age);
                 // Everybody has natives here, so the ship that founded the colony met them on arrival.
-                assert!(of(CivEventKind::Contact).any(|m| m.age == e.age && m.arg == col.to), "seed {seed}: {col:?}");
+                assert!(
+                    of(CivEventKind::Contact).any(|m| m.age == e.age && m.arg == col.to),
+                    "seed {seed}: {col:?}"
+                );
                 founded += 1;
             }
         }
-        assert!(founded > 0 && met > founded, "some contacts found no colony: {met} contacts, {founded} colonies");
+        assert!(
+            founded > 0 && met > founded,
+            "some contacts found no colony: {met} contacts, {founded} colonies"
+        );
     }
 }

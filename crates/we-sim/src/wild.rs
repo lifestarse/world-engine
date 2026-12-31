@@ -6,7 +6,9 @@ use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_body::animals::{Country, Pasture};
-use we_contracts::animals::{table, AnimalCard, Web, WildStock, GREEN, PLACES, RICH, WATER};
+use we_contracts::animals::{
+    table, AnimalCard, Web, WildStock, GREEN, INLAND_WATER, PLACES, RICH, WATER,
+};
 use we_contracts::plants::{lies, stands, wetness, PlantStand};
 use we_core::id::SiteId;
 
@@ -140,9 +142,6 @@ pub fn biome_of(b: we_planet::records::Biome) -> PatchBiome {
     }
 }
 
-/// \[NEW\] Rivers, ponds and marshes of a dry country against its land \[A\]: 2-3 % on the Earth (Downing et al. 2006).
-const INLAND_WATER: f64 = 0.02;
-
 /// How many of the animals of a country stay around a settlement of so many people (s10 4.2) \[unverified\].
 fn tameness(people: u64) -> f64 {
     match people {
@@ -273,7 +272,8 @@ pub fn wild_site(st: &WorldState, or: &WorldOracles, site: SiteId) -> SimResult<
         .iter()
         .any(|s| s.water == Some(we_planet::records::WaterBody::Sea));
     let mut kinds = model.animals.clone();
-    kinds.retain(|_, c| salt || !c.sea);
+    // Each water has its own: what is eaten there is shared by those who can live in it.
+    kinds.retain(|_, c| !if salt { c.fresh } else { c.sea });
     for (food, wet) in [(&land, false), (&water, true)] {
         let live = we_body::animals::per_km2(&web, &kinds, &country, food, wet);
         out.fauna.extend(live.into_iter().filter_map(|(name, n)| {

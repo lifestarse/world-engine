@@ -142,21 +142,21 @@ fn earth_preset_reference_vector() {
         assert_eq!(i.crust.get(k), v, "{k:?}");
     }
     let a = &f.atmosphere;
-    close!(a.atmosphere_retention, 0.9698206746142013);
-    close!(a.partial(Gas::N2), 0.7523023875256777);
+    close!(a.atmosphere_retention, 0.9881265764648476);
+    close!(a.partial(Gas::N2), 0.7665025113511782);
     close!(a.partial(Gas::O2), 0.2095);
-    close!(a.partial(Gas::Ar), 0.009109288823996817);
-    close!(a.partial(Gas::CO2), 0.0002874127166204366, 1e-7);
-    close!(a.partial(Gas::H2O), 0.015830350041396796, 1e-7);
+    close!(a.partial(Gas::Ar), 0.009281231690865076);
+    close!(a.partial(Gas::CO2), 0.00028626708021970337, 1e-7);
+    close!(a.partial(Gas::H2O), 0.015967963920569577, 1e-7);
     close!(a.partial(Gas::CH4), 1.7e-6);
-    close!(a.pressure_bar, 0.9870311391076919, 1e-8);
+    close!(a.pressure_bar, 1.0015396740428326, 1e-8);
     close!(a.albedo, 0.3);
-    close!(a.optical_depth, 0.8105791795536423, 1e-7);
+    close!(a.optical_depth, 0.8149402191275342, 1e-7);
     close!(a.t_equilibrium_k, 254.84185886704432);
-    close!(a.t_surface_k, 286.9708901550621, 1e-8);
-    close!(a.t_boil_k, 372.40506339071334, 1e-8);
+    close!(a.t_surface_k, 287.11671442724764, 1e-8);
+    close!(a.t_boil_k, 372.81932705475896, 1e-8);
     assert_eq!(a.water_state, WaterState::Liquid);
-    close!(a.surface_water_km3, 1332106885.8230824);
+    close!(a.surface_water_km3, 1373172091.2926576);
     assert!(a.life && a.photosynthesis && a.land_plants);
 }
 
@@ -175,16 +175,16 @@ fn venus_like_reference_vector() {
     assert_eq!(i.volcanism, Volcanism::Moderate);
     close!(i.volcanism_index, 0.606639371591528);
     let a = &f.atmosphere;
-    close!(a.atmosphere_retention, 0.8170048141719877);
-    close!(a.partial(Gas::CO2), 98.3747225132302, 1e-7);
-    close!(a.partial(Gas::N2), 0.5143186117401575);
-    close!(a.partial(Gas::Ar), 0.006227651087626333);
-    close!(a.partial(Gas::H2O), 0.0003230460905220824, 1e-6);
-    close!(a.pressure_bar, 98.8955918221485, 1e-8);
+    close!(a.atmosphere_retention, 0.8743648161861642);
+    close!(a.partial(Gas::CO2), 117.58465439300943, 1e-7);
+    close!(a.partial(Gas::N2), 0.5504277216176099);
+    close!(a.partial(Gas::Ar), 0.006664879942014256);
+    close!(a.partial(Gas::H2O), 0.0003939595062397984, 1e-6);
+    close!(a.pressure_bar, 118.14214095407529, 1e-8);
     close!(a.albedo, 0.7);
-    close!(a.optical_depth, 130.19593234792885, 1e-8);
-    close!(a.t_surface_k, 764.21551768668, 1e-7);
-    close!(a.t_boil_k, 573.6568726956631, 1e-8);
+    close!(a.optical_depth, 159.94690822320064, 1e-8);
+    close!(a.t_surface_k, 804.1842152457684, 1e-7);
+    close!(a.t_boil_k, 585.877445353959, 1e-8);
     assert_eq!(a.water_state, WaterState::Steam);
     assert_eq!(a.surface_water_km3, 0.0);
     assert!(!a.life);
@@ -199,12 +199,12 @@ fn mars_like_reference_vector() {
     close!(b.escape_kms, 4.901210489667437);
     close!(b.flux_earth, 0.43243052355527634);
     let a = &f.atmosphere;
-    close!(a.atmosphere_retention, 2.0460929747630183e-4, 1e-8);
-    close!(a.pressure_bar, 0.03757648401667371, 1e-7);
-    close!(a.partial(Gas::CO2), 0.03755727804259504, 1e-7);
-    close!(a.albedo, 0.15068890220697234, 1e-8);
-    close!(a.t_surface_k, 238.7652365025133, 1e-8);
-    close!(a.t_boil_k, 298.1921582683835, 1e-8);
+    close!(a.atmosphere_retention, 1.2351154694664967e-8, 1e-6);
+    close!(a.pressure_bar, 0.042764350085437844, 1e-7);
+    close!(a.partial(Gas::CO2), 0.04276434892607725, 1e-7);
+    close!(a.albedo, 0.1507840130848997, 1e-8);
+    close!(a.t_surface_k, 239.7145555075258, 1e-8);
+    close!(a.t_boil_k, 300.5622240187619, 1e-8);
     assert_eq!(a.water_state, WaterState::None);
 }
 

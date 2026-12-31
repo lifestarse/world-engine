@@ -95,8 +95,6 @@ impl Default for MoraleConfig {
 pub struct WorkConfig {
     /// late_grace_min [OWNER, default 0].
     pub late_grace_min: u32,
-    /// deduct_factor [OWNER, default 1.0].
-    pub deduct_factor: f64,
     /// fire_after [OWNER, default None].
     pub fire_after: Option<u16>,
     /// RENTING_PERMILLE = 500.
@@ -109,7 +107,6 @@ impl Default for WorkConfig {
     fn default() -> Self {
         WorkConfig {
             late_grace_min: 0,
-            deduct_factor: 1.0,
             fire_after: None,
             renting_permille: 500,
             income_spread_permille: 200,
@@ -210,26 +207,6 @@ impl AgencyConfig {
     }
 }
 
-/// Skill growth and decay (s07 3.2, 8.10).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct SkillConfig {
-    /// [NEW] 8.10: learned levels above the derived level decay toward it.
-    pub decay: bool,
-    /// Half-life of that decay, standard years.
-    pub decay_half_years: f64,
-}
-
-impl Default for SkillConfig {
-    fn default() -> Self {
-        // s07 8.10 is "[NEW, optional] ... (off by default)".
-        SkillConfig {
-            decay: false,
-            decay_half_years: 5.0,
-        }
-    }
-}
-
 /// The whole crate configuration.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -239,7 +216,6 @@ pub struct MindConfig {
     pub work: WorkConfig,
     pub ties: TieConfig,
     pub agency: AgencyConfig,
-    pub skills: SkillConfig,
 }
 
 impl MindConfig {
@@ -247,10 +223,6 @@ impl MindConfig {
     pub fn python_parity() -> Self {
         MindConfig {
             agency: AgencyConfig::python_parity(),
-            skills: SkillConfig {
-                decay: false,
-                ..SkillConfig::default()
-            },
             ..MindConfig::default()
         }
     }
@@ -322,11 +294,8 @@ impl MindConfig {
             ));
         }
         let w = &self.work;
-        if !(w.deduct_factor.is_finite() && w.deduct_factor >= 0.0)
-            || w.renting_permille > 1000
-            || w.income_spread_permille > 1000
-        {
-            return Err(bad("work", "deduct_factor >= 0; permille fields <= 1000"));
+        if w.renting_permille > 1000 || w.income_spread_permille > 1000 {
+            return Err(bad("work", "permille fields <= 1000"));
         }
         let t = &self.ties;
         if !pos(t.fear_half_days)
@@ -350,9 +319,6 @@ impl MindConfig {
         if !unit(self.agency.quarrel_per_h) {
             return Err(bad("agency", "quarrel_per_h must be in [0, 1]"));
         }
-        if !pos(self.skills.decay_half_years) {
-            return Err(bad("skills.decay_half_years", "must be finite and > 0"));
-        }
         Ok(())
     }
 }
@@ -360,15 +326,6 @@ impl MindConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// s07 8.10: skill decay is "[NEW, optional] ... (off by default)".
-    #[test]
-    fn skill_decay_off_by_default() {
-        assert!(!MindConfig::default().skills.decay);
-        assert!(!MindConfig::python_parity().skills.decay);
-        let on = MindConfig::from_json(r#"{"skills":{"decay":true}}"#).unwrap();
-        assert!(on.skills.decay);
-    }
 
     #[test]
     fn serde_roundtrip_and_partial() {
@@ -397,7 +354,6 @@ mod tests {
             r#"{"work":{"renting_permille":1001}}"#,
             r#"{"agency":{"tries":0}}"#,
             r#"{"agency":{"quarrel_per_h":1.5}}"#,
-            r#"{"skills":{"decay_half_years":-1}}"#,
             r#"{"nonsense":1}"#,
             "not json",
         ] {

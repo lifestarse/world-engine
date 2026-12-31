@@ -132,7 +132,7 @@ fn failed_rollback_commit(cfg: &EngineConfig) -> Engine<FailsLater> {
 #[test]
 fn the_retry_of_a_failed_rollback_commit_stores_the_config_of_the_engine() {
     let mut cfg = EngineConfig::bare();
-    cfg.sim.foul_days_per_year = 0.0;
+    cfg.sim.war_loss_per_day = 0.0;
     let mut e = failed_rollback_commit(&cfg);
 
     // The store works again: the next input commits the kept row first, then runs.

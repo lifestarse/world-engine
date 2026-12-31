@@ -163,12 +163,9 @@ fn a_refused_skill_sheet_is_told_for_the_cast_and_the_admitted() {
     let place = e.st.whereabouts.bound_for(ActorId::Person(cast)).unwrap();
     let odd = SkillId(40);
     for who in [cast, admitted] {
-        e.st.people
-            .get_mut(who)
-            .unwrap()
-            .mind
-            .learned
-            .insert(odd, 5);
+        let now = e.st.now.minute().0;
+        let mind = &mut e.st.people.get_mut(who).unwrap().mind;
+        mind.set_level(odd, 5, now);
     }
     let refused = |r: Result<(), SceneError>, who: PersonId| {
         let why = we_mind::MindError::UnknownSkill(odd);
@@ -180,7 +177,7 @@ fn a_refused_skill_sheet_is_told_for_the_cast_and_the_admitted() {
     };
     let spec = daily(&mut e, place, &[(cast, CastTier::Lead)], 60);
     refused(e.open_scene(spec).map(|_| ()), cast);
-    e.st.people.get_mut(cast).unwrap().mind.learned.remove(&odd);
+    e.st.people.get_mut(cast).unwrap().mind.hours.remove(&odd);
     let spec = daily(&mut e, place, &[(cast, CastTier::Lead)], 60);
     let id = e.open_scene(spec).unwrap();
     refused(e.admit(id, admitted), admitted);
@@ -350,11 +347,7 @@ fn on_shift(e: &mut Engine<MemStore>, who: PersonId) {
         "occupation": "clerk",
         "hirer": serde_json::to_value(we_contracts::effect::Party::World).unwrap(),
         "shift": {"start": 0, "end": lt.day_minutes - 1},
-        "workdays": 127,
         "wage": 0,
-        "food": 0,
-        "period_days": 7,
-        "paid_to": 0,
         "state": "employed"
     }))
     .unwrap();

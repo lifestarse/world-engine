@@ -33,10 +33,6 @@ use we_sim::hazards::RoomBurn;
 
 /// Piece of time in which a room that burns already is brought up to the opening of a scene, s.
 const ROOM_STEP_S: f64 = 10.0;
-/// Meal window half-width, min (schedule MEAL_MIN).
-pub const MEAL_MIN: f64 = 60.0;
-/// Meal times of the free schedule, local min (WAKE_FREE, LUNCH_FREE, SUPPER_FREE) // [unverified]
-pub const MEALS_MIN: [f64; 3] = [7.0 * 60.0, 13.0 * 60.0, 19.0 * 60.0];
 /// Heating base temperature, C (CIBSE TM41).
 pub const HEATING_BASE_C: f64 = 15.5;
 /// Civil twilight, deg (Astronomical Almanac).
@@ -227,9 +223,7 @@ pub fn place_fires_from_world(s: &mut Scene) {
         is_kitchen,
         s.dwelling_kitchen,
     );
-    let cook = s
-        .local_min
-        .is_some_and(|m| MEALS_MIN.iter().any(|t| (m - t).abs() <= MEAL_MIN));
+    let cook = s.meal_time;
     let t_out = s.outside.as_ref().or(s.env.as_ref()).map(|e| e.air_c);
     let Some(t_out) = t_out else {
         if role.is_some() {

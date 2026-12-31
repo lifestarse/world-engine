@@ -9,7 +9,12 @@
 //! 'status', 'sides', 'law', 'muster', 'command', 'engagement', 'address', 'scene') are pure functions.
 #![forbid(unsafe_code)]
 // NaN-rejecting '!(x > 0.0)' checks, table constructors and small tuple types are deliberate.
-#![allow(clippy::too_many_arguments, clippy::type_complexity, clippy::neg_cmp_op_on_partial_ord, clippy::needless_range_loop)]
+#![allow(
+    clippy::too_many_arguments,
+    clippy::type_complexity,
+    clippy::neg_cmp_op_on_partial_ord,
+    clippy::needless_range_loop
+)]
 
 pub mod address;
 pub mod alloc;
@@ -27,6 +32,8 @@ pub mod household;
 pub mod kin;
 pub mod law;
 pub mod muster;
+pub mod people;
+pub mod plague;
 pub mod polity;
 pub mod rngx;
 pub mod scene;
@@ -41,8 +48,8 @@ pub use engine::{polity_seed, MapLore, SocietyEngine, SocietyError, StateLore};
 pub use geo::PolityGeo;
 pub use hist::{Hist, HistInput};
 pub use polity::{PolitySim, SimConfig};
-pub use world::{PlaceRef, PolityError, PolityWorld};
 pub use surface::Surface;
+pub use world::{PlaceRef, PolityError, PolityWorld};
 
 use we_core::id::WorldSeed;
 use we_core::rng::{Domain, Stream};
@@ -63,12 +70,21 @@ pub const DOM_LAW: Domain = Domain("society.law");
 /// Every RNG domain of this crate (unique across the workspace by the "society." prefix). The names are part
 /// of the save format: ARCHITECTURE.md 10.2 says which format number rises when one is added, renamed or dropped.
 pub const DOMAINS: &[Domain] = &[
-    DOM_SEED, DOM_SITE, DOM_CULTURE, DOM_HIST, DOM_POLITY, DOM_CIV, DOM_CIV_STEP, DOM_MUSTER, DOM_ORDER, DOM_HOME,
-    DOM_PLACE, DOM_LAW,
+    DOM_SEED,
+    DOM_SITE,
+    DOM_CULTURE,
+    DOM_HIST,
+    DOM_POLITY,
+    DOM_CIV,
+    DOM_CIV_STEP,
+    DOM_MUSTER,
+    DOM_ORDER,
+    DOM_HOME,
+    DOM_PLACE,
+    DOM_LAW,
 ];
 /// Event kinds this crate defines, with their audiences (ARCHITECTURE.md 11 item 10). It emits none of its own (we-sim logs polity rows).
 pub const KIND_AUDIENCES: &[(&str, we_core::event::Audience)] = &[];
-
 
 /// The stream of a domain for a world seed.
 pub fn stream(seed: u64, domain: Domain) -> Stream {

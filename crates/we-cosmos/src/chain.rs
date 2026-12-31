@@ -32,6 +32,7 @@ use we_core::rng::{Domain, Stream};
 use we_planet::{
     describe, generate, FarCard, Gas, PlanetError, PlanetOverrides, StarMatter, Step, WaterState,
 };
+use we_sky::calendar::{FAST_DAY_MAX_H, MIN_CALENDAR_DAY_H};
 use we_sky::consts::DEFAULT_REFRACTION_DEG;
 use we_sky::system::{CompanionSpec, LockMode, MoonSpec as SkyMoon, PlanetSpec, StarSpec};
 use we_sky::{build_system, earth_spec, PlanetSystem, SystemSpec};
@@ -47,13 +48,15 @@ pub const CHART_DOMAIN: Domain = Domain("cosmos.chart");
 pub const YOUNGEST_GYR: f64 = 0.1;
 /// Part of its main sequence a star may have behind it to be told with its planets.
 const STILL_CALM: f64 = 0.9;
-/// \[A\] Light on a charted world against that on the Earth, its mass in Earth masses, and its day in hours: outside of
-/// these the search does not ask further.
+/// \[A\] Light on a charted world against that on the Earth, and its mass in Earth masses: outside of these the search does
+/// not ask further.
 const CHART_LIGHT: (f64, f64) = (0.30, 1.107);
 const CHART_MASS: (f64, f64) = (0.3, 3.0);
 /// Pull on the ground a charted world may have, against the Earth.
 const CHART_GRAVITY: std::ops::RangeInclusive<f64> = 0.7..=1.4;
-pub const CHART_DAY_H: (f64, f64) = (12.0, 48.0);
+/// Length of its day, h: one turn of the calendar is one day, and the ground does not freeze and scorch between noon and
+/// midnight. A planet no moon has braked turns fast; its people live by that day like others by theirs.
+pub const CHART_DAY_H: (f64, f64) = (MIN_CALENDAR_DAY_H, FAST_DAY_MAX_H);
 /// Attempts of the search for a habitable charted world before it is refused.
 pub const MAX_CHART_ATTEMPTS: u32 = 16_384;
 /// Histories of life tried on a planet that has all a charted world needs but somebody who thinks.
@@ -1108,6 +1111,9 @@ pub fn genesis_slots(seed: WorldSeed, genesis: &Resolved) -> Vec<(u64, Option<us
     }
 }
 
+/// \[A\] Rocks knocked off a planet come to those whose orbit is no wider and no narrower than this against its own.
+const ROCKS_REACH: f64 = 2.5;
+
 /// [NEW] Resolve another planet of the genesis system: the genesis star's overrides (copied, so both see the very same
 /// star) and the body its slot holds.
 pub fn resolve_sibling(
@@ -1126,9 +1132,17 @@ pub fn resolve_sibling(
         });
     };
     let mut sys = sys.clone();
-    let name = sys.planets[i].name.clone();
+    let there = &sys.planets[i];
+    let ways = there.a_au / genesis.far.body.a_au;
+    let near = ways.max(1.0 / ways) <= ROCKS_REACH;
+    let name = there.name.clone();
+    // Life of the first world may have come here with its rocks; the other way nobody looks, for that world is told first.
+    let part = PlanetOverrides {
+        neighbour_life_gyr: (genesis.far.atmosphere.dawn.at(Step::Cells)).filter(|_| near),
+        ..star_overrides(&genesis.star)
+    };
     sys.settle_on(&name)?;
-    resolve_home(seed, pid, Origin::Sibling, genesis.star.clone(), None, sys)
+    resolve_home(seed, pid, Origin::Sibling, genesis.star.clone(), Some(part), sys)
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::effect::{Effect, Party};
 use we_contracts::items::{Item, ItemAt};
 use we_contracts::keys::SpecKey;
+use we_contracts::larder::market;
 use we_contracts::lump::{Lump, Shape, Sink, Stuff};
 use we_contracts::makeup;
 use we_contracts::scales::{ItemKind, ItemSize, ItemState, PlaceSlot};
@@ -22,7 +23,7 @@ use we_core::units::Money;
 use we_environ::dwelling::{build_dwelling, Build, DwellingClimate, HousingClass};
 use we_environ::hearth_house::{firewood_for_heat_kg, heat_need_j};
 use we_environ::stock::{cook_eff, hearth_kind, household_stock, COOK_J_PERSON_DAY, NEEDS_DAY_S};
-use we_mind::person::money::{good, goods};
+use we_mind::person::money::{good, goods, SitePrices};
 use we_mind::person::trades;
 
 pub const FIREWOOD: &str = "firewood";
@@ -462,6 +463,11 @@ pub fn furnish_new(st: &mut WorldState, or: &WorldOracles, at: Instant) {
             for row in stock.into_iter().flatten() {
                 let had = have.get(&(*home, row.spec.clone())).copied().unwrap_or(0);
                 for _ in had..row.count {
+                    // What the country has no wood or fuel for the home does without.
+                    let won = crate::raw::win(st, site, &row.spec, row.mass_kg, true, at);
+                    if won < 0.5 * row.mass_kg {
+                        break;
+                    }
                     let as_made = (row.kind, row.mass_kg, row.size);
                     let id = lay(st, *home, &row.spec, as_made, owner, at);
                     if let Some(l) = row.water_l.filter(|l| *l > 0.0) {
@@ -633,7 +639,22 @@ fn lay_in_wood(
     }
 }
 
-/// A household buys up to so many pieces of a ware, as far as the shop and half its cash go; the things come home.
+/// The worker of a household who is paid in kind and is owed the most work.
+fn owed_in_kind(st: &WorldState, payer: PersonId) -> Option<(PersonId, f64)> {
+    let home = crate::larder::holder(st, payer);
+    let owed = |(id, p): (PersonId, &crate::state::Person)| {
+        let job = p.econ.job.as_ref().filter(|j| j.wage.0 <= 0)?;
+        (job.owed_s > 0.0).then_some((id, job.owed_s))
+    };
+    let ours = st
+        .people
+        .iter()
+        .filter(|(id, p)| p.core.alive && (*id == home || p.core.head == Some(home)));
+    ours.filter_map(owed).max_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// A household buys up to so many pieces of a ware, as far as the shop and half its cash go; where there is no coin, as far
+/// as the work goes that one of it is not paid for yet. The things come home.
 fn buy(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -648,7 +669,21 @@ fn buy(
     let Some(prices) = crate::prices::site_prices(st, or, site, at).filter(|_| there > 0) else {
         return;
     };
-    let cash = pooled_econ(st, payer).map_or(0, |e| e.wallet.cash.0.max(0)) / 2;
+    let coinless = prices.ref_income.0 <= 0;
+    let worker = Some(payer)
+        .filter(|_| coinless)
+        .and_then(|p| owed_in_kind(st, p));
+    // Without coin a price is the seconds of work in the thing.
+    let prices = if coinless {
+        SitePrices::normal(Money(market().month_work_s as i64))
+    } else {
+        prices
+    };
+    let cash = match worker {
+        Some((_, seconds)) => seconds as i64,
+        None if coinless => 0,
+        None => pooled_econ(st, payer).map_or(0, |e| e.wallet.cash.0.max(0)) / 2,
+    };
     let price = |n: u32| trades::ware_price(spec, n, prices).map_or(i64::MAX, |m| m.0);
     // The price goes up with the count: the most he can pay for.
     let (mut low, mut high) = (0u32, there);
@@ -664,11 +699,14 @@ fn buy(
         return;
     }
     let me = Party::Person(payer);
-    let mut fx = vec![Effect::Money {
-        from: me,
-        to: Party::World,
-        amount: Money(price(low)),
-    }];
+    let mut fx = Vec::new();
+    if worker.is_none() {
+        fx.push(Effect::Money {
+            from: me,
+            to: crate::prices::till(st, site),
+            amount: Money(price(low)),
+        });
+    }
     let at_home = trades::ware(spec).is_some_and(|w| w.at_home);
     if !at_home {
         fx.push(Effect::Thing {
@@ -682,6 +720,10 @@ fn buy(
     match apply_effects(st, or, &fx, None, at) {
         Ok(ev) => {
             out.extend(ev);
+            let paid = worker.and_then(|(w, _)| st.people.get_mut(w)?.econ.job.as_mut());
+            if let Some(job) = paid {
+                job.owed_s = (job.owed_s - price(low) as f64).max(0.0);
+            }
             wares::take(st, site, spec, low);
             if at_home {
                 bring_home(st, payer, spec, low, false, at);

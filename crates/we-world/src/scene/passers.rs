@@ -6,7 +6,7 @@ use super::*;
 use crate::genesis;
 use we_contracts::scales::{FearState, PlaceKind, SightLevel};
 use we_contracts::space::Place;
-use we_mind::mind::traits::{traits_of, Trait};
+use we_mind::mind::traits::Trait;
 use we_space::whereabouts::Spot;
 
 /// Most people one fight brings out of the unnamed: each comes with his household and is followed from then on. A
@@ -500,7 +500,7 @@ impl<S: EventStore> Engine<S> {
                 .get(&b)
                 .map_or(0.0, |t| (f64::from(t.0) / 100.0).max(0.0))
         };
-        let nature = traits_of(self.seed, pid);
+        let nature = self.st.traits(pid);
         // For whom he can step in: who was attacked before his eyes, or is known to him by either of the two. The one who
         // attacked he helps by nothing, however close to him: him too he parts from the other. So those who are close
         // to both never come to stand against each other. Against whom his hands can do nothing he does not go.

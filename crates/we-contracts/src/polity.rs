@@ -508,6 +508,16 @@ pub struct PeopleFactor {
     pub lost: f64,
 }
 
+/// \[NEW\] The one count of the people of a settlement.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SitePeople {
+    pub people: u64,
+    /// Those of them who live in its town.
+    pub urban: u64,
+    /// The share its land has kept after the dead of cataclysm nodes, who are missing in `people`.
+    pub kept: f64,
+}
+
 /// \[NEW\] What one polity year brings to a province from outside the simulator.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProvinceInput {
@@ -585,6 +595,8 @@ pub trait PolityQuery: Send {
     /// \[NEW\] How far the people of one settlement are now from the count of the map history.
     /// UnknownSettlement for a site this world does not have.
     fn people_factor(&self, site: SiteId) -> Result<PeopleFactor, SocietyFault>;
+    /// \[NEW\] Who lives in one settlement now. UnknownSettlement for a site this world does not have.
+    fn settlement_people(&self, site: SiteId) -> Result<SitePeople, SocietyFault>;
     /// \[NEW\] The input of the year that the next step simulates. Replaces one fed before.
     fn feed(&mut self, input: PolityYearInput);
     /// \[NEW\] All provinces with a settlement, ascending.

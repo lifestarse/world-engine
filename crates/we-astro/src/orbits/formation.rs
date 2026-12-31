@@ -3,8 +3,9 @@
 //! The disk has a mass, a size and a life; these three are drawn, for clouds turn differently. All else follows: dust
 //! gathers into embryos, ice lies beyond the snow line, cores there catch what drifts in and draw gas while there is gas,
 //! then the embryos near the star hit each other until their orbits no longer cross. Hits are judged by
-//! [`collision_outcome`], the same rule as for a hit today: they strip rock, make moons and set the spin. Leftovers from
-//! beyond the snow line that the giants throw inwards bring water, carbon and nitrogen.
+//! [`collision_outcome`], the same rule as for a hit today: they strip rock, make moons and set the spin. Water, carbon and
+//! nitrogen come two ways: a little is bound in the rock itself, and leftovers from beyond the snow line that the giants
+//! throw inwards bring more.
 //!
 //! While there is gas all of them drift: the gas takes their turning and they sink towards the star, as far as the gas
 //! reaches. One that catches up with another goes on with it in step. Without gas, orbits that come too near to each other
@@ -102,8 +103,11 @@ const LASTS: f64 = 0.5;
 /// \[A\] Part of what is thrown inwards that a planet like the Earth at 1 AU catches, and spread in dex: few bodies bring
 /// most of it. Without a gas giant half as much is thrown.
 const CAUGHT: (f64, f64) = (3.0e-5, 0.4);
-/// \[A\] Water bound in rock that formed inside the snow line, against the rock.
-const BOUND_WATER: f64 = 5.0e-5;
+/// \[A\] Water bound in rock that formed inside the snow line, against the rock: seven tenths of what the Earth has, for
+/// the hydrogen of its sea is that of the rock near the Sun (Piani et al. 2020). Carbon and nitrogen are in the rock with
+/// it, as much of each as the disk has for its water. And how far the heat of fresh aluminium dried the rock of this
+/// system, which goes by how soon the first bodies gathered: spread in dex.
+const BOUND_WATER: (f64, f64) = (1.6e-4, 0.2);
 /// Water of the Earth against its mass, with the disk of the Sun: the air of the Earth came with so much.
 const EARTH_WATER: f64 = 2.3e-4;
 /// \[A\] Mass of the moons of a giant against it (Canup & Ward 2006).
@@ -614,6 +618,7 @@ pub fn form(
     // The snow line as far as the disk has one.
     let frost = snow.clamp(inner, outer);
     let friction = dex(r, FRICTION);
+    let wet_rock = dex(r, BOUND_WATER);
     // Solids lie as a^-1.5: gas as a^-1, and dust drifts inwards in it.
     let root = |a: f64| math::sqrt(a);
     let rock_all = disk * stuff.rock;
@@ -933,8 +938,8 @@ pub fn form(
             math::powi(radius / 6.371e6, 2) * (1.0 + escape / 4.0e8) / (1.0 + 1.251e8 / 4.0e8);
         let caught = (dex(r, CAUGHT) * target / b.a * falls).min(0.1 * rest_ice);
         rest_ice -= caught;
-        let bound = BOUND_WATER * rock * (stuff.ice / stuff.rock)
-            / (DiskStuff::SUN.ice / DiskStuff::SUN.rock);
+        let bound =
+            wet_rock * rock * (stuff.ice / stuff.rock) / (DiskStuff::SUN.ice / DiskStuff::SUN.rock);
         let bound = bound.min(account.gone.max(0.0));
         account.gone -= bound;
         let water = caught + bound;

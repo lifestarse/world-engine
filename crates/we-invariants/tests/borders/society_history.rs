@@ -2,15 +2,12 @@
 use we_core::canon::to_canon_string;
 use we_invariants::{none, within};
 use we_society::hist::fixtures::{grid, ring};
-use we_society::hist::{Fill, Hist};
+use we_society::hist::Hist;
 
 #[test]
 fn a_century_neither_empties_nor_bursts_a_country() {
     for seed in 1..=6 {
-        for input in [
-            ring(8, seed, Fill::Emergent),
-            grid(4, 3, seed, Fill::Emergent),
-        ] {
+        for input in [ring(8, seed), grid(4, 3, seed)] {
             within("a century of history", 180, move || {
                 let mut h = Hist::new(input);
                 // The first years only settle the land.
@@ -43,7 +40,7 @@ fn a_century_neither_empties_nor_bursts_a_country() {
 #[test]
 fn one_seed_has_one_history() {
     let run = |seed: u64| {
-        let mut h = Hist::new(grid(4, 3, seed, Fill::Emergent));
+        let mut h = Hist::new(grid(4, 3, seed));
         h.run_to(120);
         (h.print, to_canon_string(&h.snapshot().prov).unwrap())
     };

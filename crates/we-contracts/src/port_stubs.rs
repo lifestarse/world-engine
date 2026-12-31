@@ -238,6 +238,7 @@ impl PlanetCosmos for ToyCosmos {
             green_land_from: life.then_some(CosmicYear(3.5e9)),
             minds_from: life.then_some(CosmicYear(4.0e9)),
             life_until: life.then_some(CosmicYear(5.5e9)),
+            dyings: 1.0,
             fingerprint: card.fingerprint,
             // The air and the calendar of a toy Earth: this stub is a named fixture.
             air_gas_constant: 287.05,
@@ -345,6 +346,7 @@ fn human() -> SpeciesProfile {
         run: true,
         swim: true,
         dig: true,
+        mind: MindCard::default(),
     }
 }
 
@@ -695,6 +697,16 @@ impl PolityQuery for ToyPolity {
         self.settlement_guard(site).map(|_| PeopleFactor {
             moved: 1.0,
             lost: 1.0,
+        })
+    }
+    /// They share the toy's count alike, half of them in towns.
+    fn settlement_people(&self, site: SiteId) -> Result<crate::polity::SitePeople, SocietyFault> {
+        self.settlement_guard(site)?;
+        let people = self.population / self.cells.len() as u64;
+        Ok(crate::polity::SitePeople {
+            people,
+            urban: people / 2,
+            kept: 1.0,
         })
     }
     /// The toy has no harvest and no wars: nothing of the input changes it.

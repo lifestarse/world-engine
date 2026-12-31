@@ -1,0 +1,24 @@
+{
+  "about": "[A] Skill is hours. hours: what makes a man half a master of it (level 50); level = 100 h / (h + hours). daily: the part of the waking day in which plain living asks for it; by: hunt = the more the kind lives by the hunt, company = the more of its own it lives among. half_years: half of the hours is gone after so many years without use. letters: hours of lessons after which one spells, reads, writes. Check only, not an input: a grown man without a trade comes to the untrained levels of the old table (20 5 20 25 25 10 20 20 20 1 1 5 25 10 5 10 20), the first skill of a tradesman of ten years to 70-80.",
+  "half_years": 5.0,
+  "letters": [100.0, 300.0, 700.0],
+  "skills": [
+    {"name": "melee", "hours": 2000.0, "daily": 0.012, "by": "hunt"},
+    {"name": "archery", "hours": 2500.0, "daily": 0.0032, "by": "hunt"},
+    {"name": "firearms", "hours": 1000.0, "daily": 0.006},
+    {"name": "wrestling", "hours": 1500.0, "daily": 0.012},
+    {"name": "dodge", "hours": 1500.0, "daily": 0.012},
+    {"name": "parry", "hours": 2000.0, "daily": 0.0054},
+    {"name": "stealth", "hours": 2000.0, "daily": 0.012, "by": "hunt"},
+    {"name": "athletics", "hours": 3000.0, "daily": 0.018},
+    {"name": "climbing", "hours": 1500.0, "daily": 0.009},
+    {"name": "lockpicking", "hours": 1500.0, "daily": 0.0004},
+    {"name": "surgery", "hours": 5000.0, "daily": 0.0012},
+    {"name": "craft", "hours": 2500.0, "daily": 0.0032},
+    {"name": "attention", "hours": 5000.0, "daily": 0.04},
+    {"name": "insight", "hours": 6000.0, "daily": 0.016, "by": "company"},
+    {"name": "deception", "hours": 4000.0, "daily": 0.005, "by": "company"},
+    {"name": "persuasion", "hours": 5000.0, "daily": 0.0134, "by": "company"},
+    {"name": "composure", "hours": 4000.0, "daily": 0.024}
+  ]
+}

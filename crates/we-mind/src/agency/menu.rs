@@ -29,7 +29,7 @@ pub fn action_menu(
     verbs: &BTreeMap<VerbKey, Role>,
     econ: Option<&Econ>,
     exhausted: u8,
-    ctx: &OpenCtx<'_>,
+    ctx: &OpenCtx,
 ) -> Vec<MenuEntry> {
     let mut rows = Vec::new();
     for (verb, role) in verbs {
@@ -91,9 +91,9 @@ pub fn available(menu: &[MenuEntry]) -> Vec<&MenuEntry> {
 mod tests {
     use super::*;
     use crate::agency::queue::default_verbs;
+    use crate::agency::schedule::EVEN_LIGHT;
     use crate::person::fixtures::{larder, SITE};
     use crate::person::money::{SitePrices, Wallet};
-    use crate::person::work::WeekCalendar;
     use we_body::needs::plate_kcal;
     use we_core::id::PersonId;
     use we_core::time::LocalDay;
@@ -101,7 +101,6 @@ mod tests {
 
     #[test]
     fn menu_rows() {
-        let cal = WeekCalendar { offset: 0 };
         let e = Econ {
             wallet: Wallet { cash: Money(500) },
             larder: larder(&[("groceries", 4200.0), ("portion", 1400.0)]),
@@ -113,7 +112,8 @@ mod tests {
             minute: 600,
             day_minutes: 1440,
             day: LocalDay(0),
-            cal: &cal,
+            light: EVEN_LIGHT,
+            raw: false,
             prices: SitePrices::normal(Money(9000)),
             meal_kcal: plate_kcal(),
         };

@@ -672,7 +672,11 @@ fn a_save_in_which_the_visitor_upkeep_admitted_someone_reopens_identical() {
     // Where the exit leads: a dry run of the same world.
     let (mut dry, c, go) = at_the_first_exit(seed);
     let who = dry.info().head.unwrap();
-    let from = dry.god().state().whereabouts.bound_for(ActorId::Person(who));
+    let from = dry
+        .god()
+        .state()
+        .whereabouts
+        .bound_for(ActorId::Person(who));
     dry.submit(c, Intent::pick(go)).unwrap();
     dry.run_until_decision(Span::minutes(1)).unwrap();
     let dest = dry
@@ -868,13 +872,13 @@ fn a_logged_run_that_the_replay_cannot_finish_fails_the_open() {
 }
 
 /// The bare configuration with another daily rule (no genesis-defining key).
-fn clean_water_cfg() -> EngineConfig {
+fn bloodless_cfg() -> EngineConfig {
     let mut cfg = EngineConfig::bare();
     assert!(
-        cfg.sim.foul_days_per_year > 0.0,
-        "the water of the bare configuration is foul on some days"
+        cfg.sim.war_loss_per_day > 0.0,
+        "a war of the bare configuration kills"
     );
-    cfg.sim.foul_days_per_year = 0.0;
+    cfg.sim.war_loss_per_day = 0.0;
     cfg
 }
 
@@ -892,7 +896,7 @@ fn assert_reopens_under_its_own_config(e: Engine<MemStore>, want: &EngineConfig)
 fn a_changed_config_is_stored_when_the_save_is_opened_with_it() {
     let mut e = bare(85, 4);
     e.close().unwrap();
-    let cfg = clean_water_cfg();
+    let cfg = bloodless_cfg();
     let mut e = Engine::open(e.into_store(), Some(cfg.clone())).unwrap();
     e.advance(Span::hours(72)).unwrap();
     assert_reopens_under_its_own_config(e, &cfg);
@@ -903,7 +907,7 @@ fn a_rollback_to_a_save_point_of_another_config_stores_the_config_of_the_engine(
     let mut e = bare(86, 4);
     let sp = e.save_point().unwrap();
     e.close().unwrap();
-    let cfg = clean_water_cfg();
+    let cfg = bloodless_cfg();
     let mut e = Engine::open(e.into_store(), Some(cfg.clone())).unwrap();
     e.rollback(sp).unwrap();
     e.advance(Span::hours(72)).unwrap();

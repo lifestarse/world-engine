@@ -324,37 +324,28 @@ fn a_fault_of_the_society_is_named_by_the_polity_gap() {
     }
 }
 
-/// goldens:G6: the facts of a year read from the counts are those of the full, named map of that year,
-/// made by a society engine of its own. Under the usual rain and without disasters nobody is driven out or starves, so
-/// the people are those of the map.
+/// goldens:G6: the owner of a place in a year is that of the full, named map of the year, made by a second reader of the same
+/// history; the people are the one count of the simulator: a country has those of its settlements, and no question
+/// changes the answer.
 #[test]
-fn facts_of_later_years_are_those_of_the_full_map() {
+fn facts_of_later_years_are_those_of_one_count() {
     let cfg = EngineConfig {
         cosmos_subdiv: 2,
         ..EngineConfig::default()
     };
     let spec: GenesisSpec = serde_json::from_str("{}").unwrap();
     let d = derive(WorldSeed(1), &spec, &cfg).unwrap();
-    let model = d.model.clone().unwrap();
     let calm = || Surroundings {
         weather: Arc::new(RainBut(None)),
         ..around(&d)
     };
     let polity = polity_of(&d, &cfg, d.counts.clone(), calm());
-    let mapping = Arc::new(SocietyEngine::new(d.names.clone()));
-    let reference = MapPolity::new(
-        mapping.clone(),
-        model.clone(),
-        d.world_spec.clone(),
-        cfg.tech.clone(),
-        d.year,
-        None,
-        calm(),
-    );
-    let world = reference.world().unwrap();
+    let other = polity_of(&d, &cfg, None, calm());
+    let world = other.world().unwrap();
+    let mapping = d.society.clone().unwrap();
     for later in [1, 2, 10, 50] {
         let year = d.year.floor() as i64 + later;
-        let (map, lore) = mapping
+        let (map, _) = mapping
             .genesis_map(
                 &world,
                 &d.world_spec,
@@ -362,41 +353,37 @@ fn facts_of_later_years_are_those_of_the_full_map() {
                 CosmicYear(year as f64),
             )
             .unwrap();
-        let counts = GenesisCounts::of(&map, &lore);
-        assert_eq!(counts.countries.len(), map.countries.len());
+        let mut lives: BTreeMap<PolityId, u64> = BTreeMap::new();
+        for s in &map.settlements {
+            let site = s.settlement_id;
+            assert_eq!(
+                polity.site_polity(site, year),
+                Ok(s.country_id),
+                "{site:?} +{later}"
+            );
+            let n = polity.count_of(site, year).unwrap();
+            assert_eq!(Ok(n), other.count_of(site, year), "{site:?} +{later}");
+            assert!(n.urban <= n.people, "{site:?} +{later}: {n:?}");
+            let whole = polity.site_people(site, year).unwrap().unwrap();
+            assert!(whole >= n.people, "{site:?} +{later}: {n:?} of {whole}");
+            if let Some(id) = s.country_id {
+                *lives.entry(id).or_default() += n.people;
+            }
+        }
         let mut known = 0;
         for c in &map.countries {
             let got = polity.facts(c.country_id, year);
-            assert_eq!(
-                got,
-                reference.facts_from_sim(&counts, c.country_id, year),
-                "{:?} +{later}",
-                c.country_id
-            );
+            assert_eq!(got, other.facts(c.country_id, year), "+{later}");
             if let Ok(f) = got {
                 assert_eq!(
                     (f.polity, f.population),
-                    (c.country_id, c.population),
+                    (c.country_id, lives[&c.country_id]),
                     "+{later}"
                 );
                 known += 1;
             }
         }
         assert!(known > 0, "+{later}");
-        for s in &map.settlements {
-            assert_eq!(
-                polity.site_polity(s.settlement_id, year),
-                Ok(s.country_id),
-                "{:?} +{later}",
-                s.settlement_id
-            );
-            assert_eq!(
-                polity.site_people(s.settlement_id, year),
-                Ok(Some(s.population)),
-                "{:?} +{later}",
-                s.settlement_id
-            );
-        }
     }
 }
 
@@ -450,8 +437,8 @@ fn the_town_pays_the_grain_price_of_its_card() {
     );
 }
 
-/// country-facts 17 and 20: the army of a country is that of the simulator, scaled to the people of the map, and the country
-/// has one name on the map and in its facts.
+/// country-facts 17 and 20: the army of a country is that of the simulator, which counts the people too, and the country has
+/// one name on the map and in its facts.
 #[test]
 fn the_army_and_the_name_are_those_of_the_country_on_the_map() {
     let cfg = small_cfg();
@@ -470,7 +457,7 @@ fn the_army_and_the_name_are_those_of_the_country_on_the_map() {
                 Ok(w.state_card(w.state_of(c.capital).expect("a state"))?)
             })
             .unwrap();
-        let want = card.army * f.population as f64 / card.population as f64;
+        let want = card.army;
         assert!(
             (f.army as f64 - want).abs() <= 1.0,
             "{:?}: {} for {want}",

@@ -6,7 +6,8 @@ use crate::home_goods::FIREWOOD;
 use crate::oracles::WorldOracles;
 use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use we_contracts::effect::Party;
 use we_contracts::keys::SpecKey;
 use we_contracts::makeup;
 use we_core::air::open_fire_lives;
@@ -27,7 +28,7 @@ const SURPLUS: f64 = 2.0;
 pub struct Wares {
     /// Grams by ware.
     pub stock: BTreeMap<SpecKey, u64>,
-    /// Seconds worked in the fields and not yet spent on a plot, by trade.
+    /// Seconds worked in the fields and with the beasts and not yet spent on them, by trade.
     pub field_s: BTreeMap<String, f64>,
     /// The last local day whose use the country made good (`fill`).
     pub filled: Option<LocalDay>,
@@ -36,7 +37,7 @@ pub struct Wares {
 }
 
 /// Level of a ware the store is kept at for so many people, g.
-fn level_g(row: &Ware, people: usize) -> f64 {
+pub(crate) fn level_g(row: &Ware, people: usize) -> f64 {
     let use_kg = row.use_kg_day() * people as f64 * trades::store_days();
     use_kg.max(LEAST_PIECES * row.unit_kg) * G_PER_KG
 }
@@ -49,7 +50,7 @@ pub(crate) fn fire_burns(st: &WorldState, or: &WorldOracles, site: SiteId, at: I
         .is_some_and(|p| open_fire_lives(p.o2_bar, p.pressure_bar))
 }
 
-fn held_g(st: &WorldState, site: SiteId, spec: &SpecKey) -> u64 {
+pub(crate) fn held_g(st: &WorldState, site: SiteId, spec: &SpecKey) -> u64 {
     st.sites
         .get(site)
         .and_then(|s| s.wares.stock.get(spec).copied())
@@ -100,15 +101,16 @@ pub(crate) fn take_kg(st: &mut WorldState, site: SiteId, spec: &SpecKey, kg: f64
     gone as f64 / G_PER_KG
 }
 
-fn put_kg(st: &mut WorldState, site: SiteId, spec: &SpecKey, kg: f64) {
+/// Lays so many kg of a ware into the store.
+pub fn put_kg(st: &mut WorldState, site: SiteId, spec: &SpecKey, kg: f64) {
     let g = (kg.max(0.0) * G_PER_KG).round() as u64;
     if let Some(s) = st.sites.get_mut(site).filter(|_| g > 0) {
         *s.wares.stock.entry(spec.clone()).or_default() += g;
     }
 }
 
-/// What a shift of so many seconds brings forth: of the works of his trade the one whose ware is shortest first, as far as
-/// what it takes is in store. Work in the fields waits for the plots (`field_seconds`). Food comes on the stall.
+/// What a shift of so many seconds brings forth, and what its hirer owes for it (`Job::owed_s`): of the works of his trade the one whose ware is shortest first, as far as
+/// what it takes is in store. Work in the fields and with the beasts waits for them (`field_seconds`). Food comes on the stall.
 pub fn shift_done(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -131,7 +133,12 @@ pub fn shift_done(
     let Some(trade) = trade.filter(|_| seconds > 0.0) else {
         return out;
     };
-    if trades::in_fields(&trade) {
+    // His own master pays himself with what he makes of it.
+    let job = st.people.get_mut(who).and_then(|p| p.econ.job.as_mut());
+    if let Some(job) = job.filter(|j| j.hirer != Party::Person(who)) {
+        job.owed_s += seconds;
+    }
+    if trades::in_fields(&trade) || trades::in_herds(&trade) {
         if let Some(s) = st.sites.get_mut(site) {
             *s.wares.field_s.entry(trade).or_default() += seconds;
         }
@@ -166,8 +173,9 @@ pub fn shift_done(
             // Nobody fells what the store has no room for.
             let room = trades::ware(FIREWOOD).map_or(0.0, |r| level_g(r, people) * SURPLUS);
             let room = (room - held_g(st, site, &w.makes) as f64) / G_PER_KG;
-            kg = crate::woods::fell(st, site, kg.min(room));
+            kg = kg.min(room);
         }
+        kg = crate::raw::win(st, site, &w.makes, kg, false, at);
         if !(kg * G_PER_KG >= 1.0) {
             continue;
         }
@@ -197,7 +205,7 @@ pub fn shift_done(
 }
 
 /// The store on the day `ended`: the country brings what is missing up to the level, a day no more than the people use up
-/// in it; a new store is full. Wood comes out of the woods around (`woods`). What lies far beyond the level is carried off. Once a day, whatever way the days go by:
+/// in it, and nothing that somebody here makes for a living; a new store is full. Wood comes out of the woods around (`woods`). What lies far beyond the level is carried off. Once a day, whatever way the days go by:
 /// the days since the last call count, those of a Statistical stretch too.
 pub(crate) fn fill(
     st: &mut WorldState,
@@ -218,16 +226,20 @@ pub(crate) fn fill(
     crate::woods::grow(st, site, at);
     let people = st.residents(site).len();
     let fire = fire_burns(st, or, site, at);
+    let trades_here = crate::work::trades_of(st, &st.residents(site));
+    let made: BTreeSet<&SpecKey> = trades_here
+        .keys()
+        .flat_map(|t| trades::works(t))
+        .map(|w| &w.makes)
+        .collect();
     for (spec, row) in trades::wares() {
         let (level, held) = (level_g(row, people), held_g(st, site, spec) as f64);
         if held > level * SURPLUS {
             take_kg(st, site, spec, (held - level * SURPLUS) / G_PER_KG);
-        } else if held < level && (fire || !row.fired) {
+        } else if held < level && (fire || !row.fired) && (new || !made.contains(spec)) {
             let used = row.use_kg_day() * people as f64 * days * G_PER_KG;
             let mut more = if new { level } else { used.min(level - held) } / G_PER_KG;
-            if spec.as_str() == FIREWOOD {
-                more = crate::woods::fell(st, site, more);
-            }
+            more = crate::raw::win(st, site, spec, more, true, at);
             put_kg(st, site, spec, more);
         }
     }

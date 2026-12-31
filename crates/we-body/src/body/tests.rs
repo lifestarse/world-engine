@@ -793,7 +793,7 @@ fn strike_and_illness() {
             assert!(out
                 .iter()
                 .any(|e| matches!(e.kind, BodyEventKind::Recovered { .. })));
-            assert!(!b.expose(cold, 10, 1.0, &p), "immune after recovery");
+            assert!(!b.expose(cold, 0.1, &p), "safe after recovery");
         }
     }
     assert!(sick > 0);
@@ -1752,6 +1752,26 @@ fn immunity_runs_while_a_body_rests() {
         "lifelong immunity stays"
     );
     assert_eq!(b.now_min(), now);
+}
+
+/// The safety runs out day by day: just after the illness nobody catches it again, half a year later some do.
+#[test]
+fn the_safety_of_a_body_wears_off() {
+    let p = BodyParams::default();
+    let cold = IllnessId::named("common_cold");
+    let caught = |left_days: f64| {
+        (0..300u64)
+            .filter(|s| {
+                let mut b = body(1000 + s);
+                let until = b.now_min() + left_days * 1440.0;
+                b.immune.insert(cold, Some(until));
+                b.expose(cold, 10.0, &p)
+            })
+            .count()
+    };
+    let (fresh, half, old) = (caught(365.0), caught(182.5), caught(0.0));
+    assert_eq!(fresh, 0);
+    assert!(0 < half && half < old, "{half} {old}");
 }
 
 #[test]

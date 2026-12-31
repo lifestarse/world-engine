@@ -66,19 +66,20 @@ fn tier_rates_match_reference() {
             .unwrap()
     };
     let close = |a: f64, b: f64| (a - b).abs() / b < 0.02;
-    assert!(close(rate("eq0"), 45.13), "{}", rate("eq0"));
-    assert!(close(rate("eq1"), 4.564));
-    assert!(close(rate("eq2"), 0.4195));
-    assert!(close(rate("vo0"), 0.08));
-    assert!(close(rate("vo4"), 1.9e-5));
+    // Quakes and eruptions spend what the borders and the melt of this planet give; the numbers are those of its law.
+    assert!(close(rate("eq0"), 25.8), "{}", rate("eq0"));
+    assert!(close(rate("eq1"), 2.179), "{}", rate("eq1"));
+    assert!(close(rate("eq2"), 0.1846), "{}", rate("eq2"));
+    assert!(close(rate("vo0"), 0.1797), "{}", rate("vo0"));
+    assert!(close(rate("vo4"), 3.59e-5), "{}", rate("vo4"));
     assert!(close(rate("im0"), 6.10e-3));
     assert!(close(rate("im4"), 1.51e-8));
     assert!(close(rate("fl0"), 9e-3));
     assert!(close(rate("sn2"), 8.39e-9));
-    assert!(close(rate("dr0"), 1.297));
-    assert!(close(rate("bl0"), 0.4377));
-    assert!(close(rate("gh0"), 2.85e-8));
-    assert!(close(rate("pa0"), 0.0225));
+    assert!(close(rate("gh0"), 3.41e-8), "{}", rate("gh0"));
+    // Drought, blight and plague come out of the weather, the fields and the towns, not out of the schedule.
+    let drawn = |k: Kind| w.tiers().iter().any(|t| t.kind == k);
+    assert!(!drawn(Kind::Drought) && !drawn(Kind::CropBlight) && !drawn(Kind::Pandemic));
     assert!(close(rate("nuar0_t0.0"), 0.014));
     assert!(close(rate("rent0_t0.0"), 0.072));
     assert!(close(rate("enic1_t0.0"), 3e-4));
@@ -91,7 +92,7 @@ fn tier_rates_match_reference() {
     assert_eq!(t.bucket_years, 1e5);
     assert_eq!(t.lookback, 3000.0);
     let total: f64 = w.tiers().iter().map(|t| t.rate).sum();
-    assert!((total - 52.4).abs() < 1.0, "{total}");
+    assert!((total - 28.5).abs() < 1.0, "{total}");
 }
 
 #[test]
@@ -176,7 +177,7 @@ fn state_round_trip() {
     );
     // a state of the version before the planet's air is refused, not filled with the Earth's
     let mut old = w.state();
-    old.version = 1;
+    old.version = STATE_VERSION - 1;
     assert_eq!(
         CataclysmWorld::from_state(old).unwrap_err().field,
         "version"
@@ -189,6 +190,67 @@ fn state_round_trip() {
     let mut c = (*w.chain(&id).unwrap()).clone();
     c.nodes[0].losses.deaths = 99.0;
     assert_ne!(w.chain(&id).unwrap().nodes[0].losses.deaths, 99.0);
+}
+
+/// What the borders gather goes out again in quakes: over a long time the moment let go is the moment stored.
+#[test]
+fn quakes_spend_what_the_plates_store() {
+    let p = planet(3).validated().unwrap();
+    let w = world(3, &p, vec![], vec![]);
+    let years = 20_000.0;
+    let quakes = EventFilter {
+        min_scale: 1,
+        kinds: kinds(&[Kind::Earthquake]),
+        limit: 2e6,
+    };
+    let let_go: f64 = w
+        .events(0.0, years, quakes)
+        .unwrap()
+        .iter()
+        .map(|e| match e.params {
+            EventParams::Earthquake { mw, .. } => physics::moment_from_mw(mw),
+            _ => 0.0,
+        })
+        .sum();
+    let stored: f64 = p.boundaries.iter().map(|b| b.stores_nm_yr).sum();
+    let share = let_go / (stored * years);
+    // The small shocks below the schedule spend the rest.
+    assert!((0.7..1.0).contains(&share), "{share}");
+}
+
+/// Two great breaks of one stretch of border lie apart by the years that store the second.
+#[test]
+fn a_stretch_that_broke_must_gather_again() {
+    let w = world(3, &planet(3), vec![], vec![]);
+    let great = EventFilter {
+        min_scale: 3,
+        kinds: kinds(&[Kind::Earthquake]),
+        limit: 2e6,
+    };
+    let evs = w.events(0.0, 5000.0, great).unwrap();
+    let mut pairs = 0;
+    for s in w.stores() {
+        let super::stock::Place::Fault(run) = &s.place else {
+            continue;
+        };
+        let ids: Vec<&str> = run
+            .iter()
+            .map(|i| w.planet().boundaries[*i].id.as_str())
+            .collect();
+        let here: Vec<&Event> = evs
+            .iter()
+            .filter(|e| ids.contains(&e.source.as_str()))
+            .collect();
+        for two in here.windows(2) {
+            let EventParams::Earthquake { mw, .. } = two[1].params else {
+                panic!()
+            };
+            let gathered = (two[1].t - two[0].t) * s.law.fills;
+            assert!(gathered > 0.75 * physics::moment_from_mw(mw), "{mw}");
+            pairs += 1;
+        }
+    }
+    assert!(pairs > 0);
 }
 
 #[test]
@@ -206,7 +268,14 @@ fn quake_rate_matches_law() {
         )
         .unwrap()
         .len() as f64;
-    let expected = (physics::quake_rate_above(7.5) - physics::quake_rate_above(9.6)) * 2000.0;
+    let expected = w.expected_count(0.0, 2000.0, 2) - {
+        let other = |t: &&Tier| t.scale >= 2 && t.kind != Kind::Earthquake;
+        w.tiers()
+            .iter()
+            .filter(other)
+            .map(|t| t.expected(0.0, 2000.0))
+            .sum::<f64>()
+    };
     assert!((n - expected).abs() / expected < 0.2, "{n} vs {expected}");
 }
 
@@ -249,8 +318,6 @@ fn all_kinds_appear() {
         Kind::Earthquake,
         Kind::Volcano,
         Kind::Impact,
-        Kind::Drought,
-        Kind::CropBlight,
         Kind::ReactorAccident,
         Kind::StationFall,
     ];
@@ -726,41 +793,6 @@ fn supernova_closer_is_worse() {
 }
 
 #[test]
-fn background_famine_small_and_grid_free() {
-    let mut rows = Vec::new();
-    for n in [12, 48, 192] {
-        let w = CataclysmWorld::new(21, example_planet(21, 8e9, n), vec![], vec![]).unwrap();
-        let (mut dead, mut wars) = (0.0, 0.0);
-        for e in w
-            .events(
-                0.0,
-                30.0,
-                EventFilter {
-                    min_scale: 1,
-                    kinds: kinds(&[Kind::Drought, Kind::CropBlight]),
-                    limit: 2e6,
-                },
-            )
-            .unwrap()
-        {
-            let c = w.chain(&e.id).unwrap();
-            dead += c.world_losses.deaths;
-            if c.stages.contains(&NodeKind::War) {
-                wars += 1.0;
-            }
-        }
-        rows.push((dead / 30.0, wars / 30.0));
-    }
-    for (d, w) in &rows {
-        assert!(*d < 1e-3, "{d}");
-        assert!(*w < 0.3, "{w}");
-    }
-    let mx = rows.iter().map(|r| r.0).fold(0.0, f64::max);
-    let mn = rows.iter().map(|r| r.0).fold(f64::INFINITY, f64::min);
-    assert!(mx < 4.0 * mn.max(1e-6), "{rows:?}");
-}
-
-#[test]
 fn no_tsunami_on_dry_planet() {
     let mut p = planet(21);
     p.ocean_fraction = 0.0;
@@ -1000,7 +1032,7 @@ fn ozone_and_greenhouse_need_their_gases() {
 }
 
 #[test]
-fn volcanism_sets_the_eruptions_and_an_unknown_orbit_has_no_ice_ages() {
+fn volcanism_sets_the_eruptions_and_a_planet_without_cool_land_has_no_ice_ages() {
     let earth = planet(3);
     let rate = |p: &PlanetInput| {
         world(3, p, vec![], vec![])
@@ -1014,24 +1046,12 @@ fn volcanism_sets_the_eruptions_and_an_unknown_orbit_has_no_ice_ages() {
         ..earth.clone()
     };
     assert!((rate(&hot) / rate(&earth) - 2.5).abs() < 1e-12);
-    // The same volcanism on a quarter of the surface: a quarter of the eruptions, also with an injected factor.
+    // The same volcanism on a quarter of the surface: a quarter of the eruptions.
     let small = PlanetInput {
         radius_km: 0.5 * earth.radius_km,
         ..earth.clone()
     };
     assert!((rate(&small) / rate(&earth) - 0.25).abs() < 1e-12);
-    let injected = |p: &PlanetInput| {
-        let r = RateInjection {
-            volcano_factor: Some(2.0),
-            ..RateInjection::default()
-        };
-        let tiers = super::tiers::build_tiers(&p.clone().validated().unwrap(), &[], &r);
-        tiers
-            .iter()
-            .find(|t| t.key.to_string() == "vo0")
-            .map_or(0.0, |t| t.rate)
-    };
-    assert!((injected(&small) / injected(&earth) - 0.25).abs() < 1e-12);
     let alien = PlanetInput {
         glacial_sensitivity: 0.0,
         ..earth

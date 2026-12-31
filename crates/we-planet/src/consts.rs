@@ -18,8 +18,9 @@
 /// that of the history of life. 10: carbon, radioactive heat and still lids out of one count; giants scatter each other;
 /// galaxies merge; bodies and minds out of the tree of life. 11: the tree pays for speed, guts and the use of a brain, and the
 /// animals come out of it. 12: the plants come out of it too and the animals eat them; bodies, homes and the laws of matter are
-/// worked out anew (DECISIONS.md 142 to 145).
-pub const MODEL_VERSION: u32 = 12;
+/// worked out anew (DECISIONS.md 142 to 145). 13: rock brings water and carbon, disasters spend what was stored, food decides how many
+/// people live, and minds, trades and prices follow from the kind and its work (DECISIONS.md 148 to 155).
+pub const MODEL_VERSION: u32 = 13;
 /// Gravitational constant, m3 kg-1 s-2 (model value, s03 2.1).
 pub const G: f64 = 6.674e-11;
 /// Stefan-Boltzmann constant, W m-2 K-4.

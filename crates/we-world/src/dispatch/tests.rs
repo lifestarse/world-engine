@@ -192,12 +192,9 @@ fn poor_eye(
     Frame,
 ) {
     let (mut e, c, who, _, bread, _) = bread_and_knife(seed);
-    e.st.people
-        .get_mut(who)
-        .unwrap()
-        .mind
-        .learned
-        .insert(we_core::scale::SkillId::ATTENTION, 5);
+    let now = e.st.now.minute().0;
+    let mind = &mut e.st.people.get_mut(who).unwrap().mind;
+    mind.set_level(we_core::scale::SkillId::ATTENTION, 5, now);
     (
         e,
         c,
@@ -522,9 +519,7 @@ fn a_free_act_without_a_sheet_is_a_gap() {
         "person": who,
         "occupation": "clerk",
         "hirer": we_contracts::effect::Party::World,
-        "wage": 0, "food": 0,
-        "period_days": 7,
-        "paid_to": 0,
+        "wage": 0,
         "state": "employed",
         "years": -1.0
     }))

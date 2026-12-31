@@ -52,9 +52,11 @@ fn tie(s: &Scene, a: ActorId, b: ActorId) -> Option<Tie> {
 /// talkativeness trait share (s08 3.8 `talk = mind.talk_share(traits_a)`, bug B5: the mind's value);
 /// a creature has no traits (None = 0.5).
 pub fn pair_info(s: &Scene, a: ActorId, b: ActorId) -> Option<PairInfo> {
-    let share = a.person().map(|p| {
-        we_mind::mind::traits::traits_of(s.seed, p).share(we_mind::mind::traits::Trait::Talk)
-    });
+    let traits = a
+        .person()
+        .and_then(|_| s.actor(a))
+        .map(|x| x.traits.unwrap_or_default());
+    let share = traits.map(|t| t.share(we_mind::mind::traits::Trait::Talk));
     Some(PairInfo {
         teller_ref: PersonRef::actor(a),
         hearer_ref: PersonRef::actor(b),

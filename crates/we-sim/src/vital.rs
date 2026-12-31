@@ -602,6 +602,8 @@ fn conceptions(
         if !fertile(p, &kind, at) {
             continue;
         }
+        // A body that saves what it can does not conceive.
+        let spare = (p.body.as_ref()).map_or(1.0, |b| b.needs.reserves.heals());
         let Some(chance) = conception_chance(tech, &kind, day_min) else {
             out.extend(st.gap("sim.vital.birth_rate", format!("{site:?}")));
             continue;
@@ -610,7 +612,7 @@ fn conceptions(
             .sub(pid)
             .sub(day.0)
             .unit("conceive")
-            >= chance
+            >= chance * spare
         {
             continue;
         }
@@ -791,12 +793,7 @@ pub(crate) fn suckle(st: &mut WorldState, child: PersonId, kcal: f64) -> Meal {
 }
 
 /// \[NEW\] `suckle` over minutes nobody looked at: the milk, kcal, and what its mother ate for it.
-pub(crate) fn suckled(
-    st: &mut WorldState,
-    child: PersonId,
-    kcal: f64,
-    minutes: f64,
-) -> (f64, f64) {
+pub(crate) fn suckled(st: &mut WorldState, child: PersonId, kcal: f64, minutes: f64) -> (f64, f64) {
     nurse_of(st, child)
         .and_then(|m| st.people.get_mut(m)?.body.as_mut())
         .map_or((0.0, 0.0), |b| {
@@ -1113,10 +1110,9 @@ fn delivery(
         let born = b.bears(&or.body)?;
         Some((born, b.needs.reserves.first_milk(hungry)))
     });
-    if let (Some((born, milk)), Some(b)) = (
-        born,
-        st.people.get_mut(child).and_then(|c| c.body.as_mut()),
-    ) {
+    if let (Some((born, milk)), Some(b)) =
+        (born, st.people.get_mut(child).and_then(|c| c.body.as_mut()))
+    {
         b.born_of(born);
         b.eat_meal(milk);
     }
@@ -1268,10 +1264,7 @@ fn come_of_age(
                     None
                 }
             })
-            .or_else(|| {
-                let demand = crate::work::trades_of(st, ids);
-                we_mind::person::work::pick_occupation(st.seed, pid, &demand).map(str::to_string)
-            });
+            .or_else(|| crate::lacks::lacking_trade(st, or, pid, ids, site, at));
         match &trade {
             Some(t) => {
                 // He works where the others of his trade do.

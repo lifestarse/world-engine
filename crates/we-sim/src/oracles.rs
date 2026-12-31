@@ -583,9 +583,6 @@ pub struct SimConfig {
     /// is refused by the engine configuration (we-world). Without that check no local hazard of any site
     /// is stepped, with the gap `sim.hazards.config`, reported once for the world.
     pub hazards: we_contracts::config::HazardsConfig,
-    /// \[NEW\] Days a standard year on which the common water of a settlement of 1000 is foul at the peak of the warm
-    /// season \[unverified\]. 0 switches it off.
-    pub foul_days_per_year: f64,
     /// \[NEW\] Rumour numbers of every meeting, the daily talk and the end of a scene (s08 8.6). Left out of a save
     /// when default.
     #[serde(skip_serializing_if = "we_contracts::validate::is_default")]
@@ -605,7 +602,6 @@ impl Default for SimConfig {
             war_loss_per_day: 0.0005,
             mud_rain_mm: None,
             hazards: Default::default(),
-            foul_days_per_year: 0.5,
             rumor: Default::default(),
         }
     }
@@ -1731,7 +1727,6 @@ mod graph_tests {
             v["hazards"],
             serde_json::json!({ "grain_demand_elasticity": null })
         );
-        assert_eq!(v["foul_days_per_year"], serde_json::json!(0.5));
         assert!(
             v.get("rumor").is_none(),
             "the default rumour numbers are left out"

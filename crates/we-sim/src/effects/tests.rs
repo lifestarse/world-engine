@@ -252,7 +252,7 @@ fn stop(st: &mut WorldState, or: &WorldOracles, id: ProcessId) -> Vec<Effect> {
 fn marked(st: &WorldState, who: PersonId) -> bool {
     st.people
         .get(who)
-        .is_some_and(|p| p.mind.marks.contains(&SkillId::CRAFT))
+        .is_some_and(|p| p.mind.today.contains_key(&SkillId::CRAFT))
 }
 
 #[test]
@@ -765,13 +765,20 @@ fn worn_is_the_slot_of_the_item() {
 fn a_foul_well() {
     use we_contracts::genesis::TechTier;
     let mut or = crate::tests::oracles(true);
-    let mut fallen = |foul: f64, tech: TechTier| {
-        or.cfg.foul_days_per_year = foul;
+    or.body
+        .illnesses
+        .values_mut()
+        .for_each(|s| s.herd_leap = 1.0);
+    let fallen = |beasts: f64, tech: TechTier| {
         let mut n = 0;
         for seed in 1..=5 {
             let (mut st, ids) = crate::tests::world(seed, &or);
             for s in [crate::tests::site_a(), crate::tests::site_b()] {
-                st.sites.get_mut(s).expect("site").tech = tech;
+                let site = st.sites.get_mut(s).expect("site");
+                (site.tech, site.sick.beasts) = (tech, beasts);
+                let at = site.clock(st.epoch).local(st.now).day;
+                let at = st.site(s).expect("site").clock(st.epoch).day_start(at);
+                crate::illness::take_ill(&mut st, &or, s, at, false, &mut Vec::new());
             }
             let at = st.now;
             for who in ids {
@@ -792,11 +799,11 @@ fn a_foul_well() {
         }
         n
     };
-    let ill = fallen(1e6, TechTier::DEFAULT);
+    let ill = fallen(1e4, TechTier::DEFAULT);
     assert!(ill > 0 && ill < 40, "{ill}");
     assert_eq!(
         (
-            fallen(1e6, TechTier::Modern),
+            fallen(1e4, TechTier::Modern),
             fallen(0.0, TechTier::DEFAULT)
         ),
         (0, 0)

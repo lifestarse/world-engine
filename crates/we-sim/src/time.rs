@@ -1,6 +1,5 @@
 //! Local time per site (w1 3.1, 8.8): one `DayClock` per settlement longitude, one `LocalDay`.
 use serde::{Deserialize, Serialize};
-use we_core::id::WorldSeed;
 use we_core::time::{DayClock, Epoch, Span};
 use we_sky::calendar::Calendar;
 use we_sky::error::SkyResult;
@@ -45,11 +44,6 @@ impl SiteDay {
     }
 }
 
-/// Week offset of a world (w1 3.1 `week_of`), shared with we-mind's calendar.
-pub fn week_calendar(seed: WorldSeed) -> we_mind::person::work::WeekCalendar {
-    we_mind::person::work::WeekCalendar::of_seed(seed)
-}
-
 /// Shift moved earlier by the commute (w1 3.14, test 28). `shift` is in standard minutes
 /// (1440 per day), `road` in local minutes.
 pub fn shift_with_road(
@@ -72,6 +66,7 @@ pub fn shift_with_road(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use we_core::id::WorldSeed;
     use we_core::time::Instant;
 
     #[test]

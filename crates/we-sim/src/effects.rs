@@ -1087,17 +1087,8 @@ pub fn apply_effects(
                 ties: &mut st.ties,
                 obligations: &mut st.obligations,
             };
-            we_mind::apply_action_effects(
-                effects,
-                src,
-                &mut stores,
-                now,
-                st.seed,
-                &bases,
-                day_min,
-                &or.mind,
-            )
-            .map_err(SimError::Mind)?
+            we_mind::apply_action_effects(effects, src, &mut stores, now, &bases, day_min, &or.mind)
+                .map_err(SimError::Mind)?
         };
         for (id, m) in minds {
             if let Some(p) = st.people.get_mut(id) {
@@ -1150,7 +1141,7 @@ pub fn apply_effects(
                     st.people
                         .get(*who)
                         .map(|p| p.core.site)
-                        .and_then(|s| crate::illness::water_fouled(st, or, s, at))
+                        .and_then(|s| crate::illness::water_fouled(st, s, at))
                 } else {
                     None
                 };
@@ -1897,10 +1888,10 @@ pub fn feel_event(
                 .collect()
         }
     };
-    let temper = we_mind::mind::mood::temper(st.seed, who);
     let Some(p) = st.people.get_mut(who).filter(|p| p.core.alive) else {
         return Vec::new();
     };
+    let temper = we_mind::mind::mood::temper(&p.mind.nature);
     match p
         .mind
         .feel_emotion(temper, now, key, by, emotion, strength, &or.mind.mood)

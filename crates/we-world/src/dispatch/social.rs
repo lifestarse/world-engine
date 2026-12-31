@@ -2178,7 +2178,7 @@ impl<S: EventStore> Engine<S> {
             Ask::Job(post) => {
                 let taken = me
                     .person()
-                    .is_some_and(|p| we_sim::work::take_post(&mut self.st, p, &post, at));
+                    .is_some_and(|p| we_sim::work::take_post(&mut self.st, p, &post));
                 SocialEnd {
                     ok: taken,
                     refusal: (!taken).then_some(RefuseReason::Already),

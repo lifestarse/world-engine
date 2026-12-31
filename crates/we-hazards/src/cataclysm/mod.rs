@@ -8,6 +8,7 @@ pub mod chain;
 pub mod fill;
 pub mod glacial;
 pub mod input;
+pub mod stock;
 pub mod tiers;
 pub mod types;
 pub mod world;

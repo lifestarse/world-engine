@@ -1,12 +1,12 @@
 //! Wallet, prices, stock counters, rent and dues, and the double-entry books (s07 3.5, 8.7; Py person/money.py,
 //! things.py).
 //!
-//! All money is integer `Money` in minor units. Spending shares after the BLS Consumer Expenditure Survey
-//! [UNVERIFIED]: food about 13 % of income, housing about 33 %. Prices are shares of the settlement
-//! reference income (median wage) [NEW, fixes s07 7.6], not of one character's income. Food also follows the price of
-//! grain at the settlement (`SitePrices`).
+//! All money is integer `Money` in minor units: metal by weight (`market().coin`). A price is the work in a thing
+//! (`trades::work_in_kg`) against the work a month's pay buys, whoever pays it; food is dearer by as much as it lacks
+//! at the place (`SitePrices`).
 
 use crate::error::{bad, MindError, MindResult};
+use crate::person::trades::{ware_price, work_in_kg, work_price};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_body::needs::plate_kcal;
@@ -18,28 +18,16 @@ use we_core::id::PersonId;
 use we_core::time::LocalDay;
 use we_core::units::Money;
 
-/// FOOD_PERMILLE = 130.
-pub const FOOD_PERMILLE: i64 = 130;
-/// MEALS_PER_MONTH = 90.
-pub const MEALS_PER_MONTH: i64 = 90;
-/// OUTSIDE_TIMES = 3: eating out costs three home meals.
-pub const OUTSIDE_TIMES: i64 = 3;
-/// Rent share of income, permille (housing about 33 %).
-pub const RENT_PERMILLE: i64 = 330;
 /// MONTH_DAYS = 30 local days (accounting month).
 pub const MONTH_DAYS: i64 = 30;
-
-/// \[NEW\] \[unverified\] The part of the price of food that follows the price of grain; the rest is work, fuel and other
-/// food.
-pub const FOOD_GRAIN_SHARE: f64 = 0.4;
 
 /// \[NEW\] What prices at a settlement are made of.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SitePrices {
-    /// Median wage of a month.
+    /// What a month of work brings.
     pub ref_income: Money,
-    /// Price of grain relative to a normal year (1 = normal).
-    pub grain: f64,
+    /// Price of food against the work in it: 1 = everybody gets what he needs, more = it lacks.
+    pub food: f64,
 }
 
 impl SitePrices {
@@ -47,15 +35,8 @@ impl SitePrices {
     pub fn normal(ref_income: Money) -> SitePrices {
         SitePrices {
             ref_income,
-            grain: 1.0,
+            food: 1.0,
         }
-    }
-    /// Price of food relative to a normal year. Error when the price of grain is none.
-    pub fn food_factor(self) -> MindResult<f64> {
-        if !self.grain.is_finite() || self.grain <= 0.0 {
-            return Err(bad("grain", "not a price"));
-        }
-        Ok(1.0 + FOOD_GRAIN_SHARE * (self.grain - 1.0))
     }
 }
 
@@ -67,30 +48,29 @@ pub mod goods {
     pub const TOURNIQUET: &str = "tourniquet";
 }
 
+/// \[A\] A piece of soap and a jug of water as they are sold.
+const SOAP_KG: f64 = 0.1;
+const WATER_KG: f64 = 1.0;
+
 /// A good id from a static key.
 pub fn good(s: &str) -> GoodId {
     GoodId::new(s).expect("static good key")
 }
 
-/// share(income, permille) = permille == 0 ? 0 : max(1, income * permille // 1000). Negative income is an error.
-pub fn share(income: Money, permille: i64) -> MindResult<Money> {
-    if income.0 < 0 || permille < 0 {
+/// \[NEW\] The rent of a month for this part of a dwelling: the work that wears off it in that time, whoever lives there.
+pub fn home_rent(month: Money, part: f64) -> MindResult<Money> {
+    if month.0 < 0 {
         return Err(bad("income", "negative"));
     }
-    if permille == 0 {
-        return Ok(Money::ZERO);
-    }
-    Ok(Money((income.0 * permille / 1000).max(1)))
+    let worn = month.0 as f64 * market().house_share(MONTH_DAYS as f64) * part;
+    Ok(round_down_10(Money(worn as i64)))
 }
 
-/// meal_price = max(1, floor(income * 130 * food factor / (1000 * 90))).
+/// The price of a served plate (`plate_kcal`): the food, the fire and the hands of the cook.
 pub fn meal_price(p: SitePrices) -> MindResult<Money> {
-    if p.ref_income.0 < 0 {
-        return Err(bad("income", "negative"));
-    }
-    let price = (p.ref_income.0 * FOOD_PERMILLE) as f64 * p.food_factor()?
-        / (1000 * MEALS_PER_MONTH) as f64;
-    Ok(Money((price as i64).max(1)))
+    let dish = &market().cookshop;
+    let grams = grams_for(dish, plate_kcal()).ok_or_else(|| bad("cookshop", "feeds nobody"))?;
+    food_price(dish, grams, p)
 }
 
 /// \[NEW\] Grams of fresh food of this spec that hold so many kcal. None when it is no food or feeds nobody.
@@ -112,30 +92,42 @@ pub fn main_ware() -> Option<&'static SpecKey> {
         .map(|(spec, _)| spec)
 }
 
-/// \[NEW\] Price of so many grams on the market: a meal costs `meal_price`, whatever it is made of, times the factor of
-/// the ware. Rounded up, at least 1. Error for what the market does not sell.
+/// \[NEW\] Price of so many grams of any food: the work in them, and the more the less food there is. Rounded up, at
+/// least 1. Error for what nobody eats.
 pub fn food_price(spec: &SpecKey, grams: u32, p: SitePrices) -> MindResult<Money> {
-    let data = market();
-    let ware = data.sells.get(spec).ok_or_else(|| MindError::UnknownKey {
+    let unknown = || MindError::UnknownKey {
         scale: "Ware",
         key: spec.to_string(),
-    })?;
+    };
     if grams == 0 {
         return Err(MindError::NonPositive);
     }
-    let meals = makeup::kcal_per_kg(spec.as_str()) * f64::from(grams) / 1000.0 / plate_kcal();
-    let price = meal_price(p)?.0 as f64 * meals * ware.price_x;
-    Ok(Money((price.ceil() as i64).max(1)))
+    if p.ref_income.0 < 0 {
+        return Err(bad("income", "negative"));
+    }
+    if !p.food.is_finite() || p.food <= 0.0 {
+        return Err(bad("food", "not a price"));
+    }
+    let eaten = Some(spec).filter(|s| makeup::is_food(s.as_str()));
+    let work = eaten.and_then(work_in_kg).ok_or_else(unknown)?;
+    let seconds = work * f64::from(grams) / 1000.0;
+    Ok(work_price(seconds * p.food, p.ref_income))
 }
 
-/// Unit price of a household good at the prices of a settlement: soap 2 permille, water 1 permille, a ware the
-/// work in it (`trades::ware_price`). Unknown goods have no household price; food has `food_price`.
+/// Unit price of a household good at the prices of a settlement: the work in it. A ware goes by the piece, soap and
+/// water by the kg of the table of make-ups. Unknown goods have no household price; food has `food_price`.
 pub fn unit_price(g: &GoodId, p: SitePrices) -> MindResult<Money> {
-    match g.as_str() {
-        goods::SOAP => share(p.ref_income, 2),
-        goods::WATER => share(p.ref_income, 1),
-        other => crate::person::trades::ware_price(other, 1, p),
-    }
+    let kg = match g.as_str() {
+        goods::SOAP => SOAP_KG,
+        goods::WATER => WATER_KG,
+        other => return ware_price(other, 1, p),
+    };
+    let work = SpecKey::new(g.as_str()).ok().as_ref().and_then(work_in_kg);
+    let work = work.ok_or_else(|| MindError::UnknownKey {
+        scale: "Good",
+        key: g.to_string(),
+    })?;
+    Ok(work_price(work * kg, p.ref_income))
 }
 
 /// Round down to a multiple of 10 (at least 10 when positive).
@@ -393,18 +385,28 @@ mod tests {
     #[test]
     fn prices() {
         let normal = |m: i64| SitePrices::normal(Money(m));
-        assert_eq!(meal_price(normal(9000)).unwrap(), Money(13));
         assert_eq!(meal_price(normal(10)).unwrap(), Money(1));
         assert!(meal_price(normal(-1)).is_err());
-        assert_eq!(share(Money(1000), 330).unwrap(), Money(330));
-        assert_eq!(share(Money(1000), 0).unwrap(), Money(0));
-        assert!(share(Money(-1), 10).is_err());
-        // Three meals, and what the weight is rounded up by.
-        let three = grams_for(&spec("groceries"), 3.0 * plate_kcal()).unwrap();
-        let price = food_price(&spec("groceries"), three, normal(9000)).unwrap();
-        assert!((39..=40).contains(&price.0), "{price:?}");
+        // The whole pay of a month buys the work of a month.
+        let month = market().month_pay();
+        let kg = market().month_work_s / work_in_kg(&spec("groceries")).unwrap();
+        let price = food_price(&spec("groceries"), (kg * 1000.0) as u32, normal(month.0)).unwrap();
+        assert!((price.0 - month.0).abs() <= 1, "{price:?} of {month:?}");
+        // A plate at home is cheaper than the same plate served.
+        let plate = grams_for(&spec("groceries"), plate_kcal()).unwrap();
+        let home = food_price(&spec("groceries"), plate, normal(month.0)).unwrap();
+        assert!(home < meal_price(normal(month.0)).unwrap());
+        // Whatever is eaten has a price.
+        for ware in [
+            "peas", "turnip", "nuts", "berries", "meat", "milk", "portion",
+        ] {
+            assert!(
+                food_price(&spec(ware), 1000, normal(month.0)).unwrap().0 > 1,
+                "{ware}"
+            );
+        }
         assert!(food_price(&spec("groceries"), 0, normal(9000)).is_err());
-        assert!(food_price(&spec("portion"), three, normal(9000)).is_err());
+        assert!(food_price(&spec("firewood"), 100, normal(9000)).is_err());
         assert!(unit_price(&good("groceries"), normal(9000)).is_err());
         assert!(unit_price(&good("gold"), normal(9000)).is_err());
         assert_eq!(round_down_10(Money(2979)), Money(2970));
@@ -412,35 +414,34 @@ mod tests {
     }
 
     #[test]
-    fn food_follows_a_part_of_the_grain_price() {
-        let at = |grain: f64| SitePrices {
-            ref_income: Money(9000),
-            grain,
+    fn food_that_lacks_is_dear_and_soap_is_not() {
+        let at = |food: f64| SitePrices {
+            ref_income: Money(90_000),
+            food,
         };
-        for (grain, meal) in [
-            (1.0, 13),
-            (0.7, 11),
-            (1.88, 17),
-            (3.1748, 24),
-            (10.0794, 60),
-        ] {
-            assert_eq!(meal_price(at(grain)).unwrap(), Money(meal), "grain {grain}");
-            let ware = spec("groceries");
-            let one = grams_for(&ware, plate_kcal()).unwrap();
-            let price = food_price(&ware, one, at(grain)).unwrap().0;
-            assert!((meal..=meal + 1).contains(&price), "grain {grain}: {price}");
-            assert_eq!(
-                unit_price(&good(goods::SOAP), at(grain)).unwrap(),
-                Money(18),
-                "soap is not made of grain"
-            );
+        let price = |food: f64| food_price(&spec("groceries"), 10_000, at(food)).unwrap().0;
+        for food in [0.7, 1.9, 3.0, 40.0] {
+            let want = price(1.0) as f64 * food;
+            assert!((price(food) as f64 - want).abs() <= food + 1.0, "{food}");
+            let soap = |p: SitePrices| unit_price(&good(goods::SOAP), p).unwrap();
+            assert_eq!(soap(at(food)), soap(at(1.0)));
         }
-        for grain in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-            assert!(
-                food_price(&spec("groceries"), 100, at(grain)).is_err(),
-                "grain {grain}"
-            );
+        for food in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(food_price(&spec("groceries"), 100, at(food)).is_err());
         }
+    }
+
+    #[test]
+    fn a_rent_is_the_work_that_wears_off_a_house() {
+        let month = market().month_pay();
+        let whole = home_rent(month, 1.0).unwrap();
+        assert!(
+            whole.0 > 0 && whole.0 * 10 < month.0,
+            "{whole:?} of {month:?}"
+        );
+        assert!(home_rent(month, 0.25).unwrap().0 * 3 < whole.0);
+        assert_eq!(home_rent(Money::ZERO, 1.0).unwrap(), Money::ZERO);
+        assert!(home_rent(Money(-1), 1.0).is_err());
     }
 
     #[test]

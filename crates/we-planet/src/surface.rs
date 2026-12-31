@@ -3,41 +3,46 @@
 
 use crate::dawn::{Dawn, Step, Waters, UNDER_ICE};
 use crate::grid::Grid;
+use crate::ground_water::GroundWater;
 use crate::hydrology::{components, Hydrology};
 use crate::noise::Noise;
+use crate::ores::Matter;
 use crate::records::*;
 use crate::relief::Relief;
 use serde::{Deserialize, Serialize};
 use we_core::math::{self, clamp};
 
-/// Ice and wetland masks (s03 3.16). The summer is the warmest of both solstices and the twelve
-/// [NEW] monthly means (s03 8.5 "warmest month"), K, so a glacier never has a month at or above 5 C.
+/// Heat of the air of a year in which ice on the sea lasts through the summer, K.
+const SEA_ICE_STAYS_K: f64 = 266.15;
+
+/// Ice and wetland masks (s03 3.16). \[NEW\] Ice lies on land by [`crate::ice`]: where more snow falls than melts.
 #[allow(clippy::too_many_arguments)]
 pub fn ice_and_wetlands(
-    n: usize,
+    g: &Grid,
     water: WaterState,
     land_plants: bool,
     sea: &[bool],
     tm: &[f64],
-    tn: &[f64],
-    ts: &[f64],
     months: &[[f64; 12]],
+    precip_share: &[[f64; 12]],
     precip: &[f64],
     pet: &[f64],
     hyd: &Hydrology,
 ) -> (Vec<bool>, Vec<bool>) {
+    let n = g.n;
     let mut ice = vec![false; n];
     let mut wetland = vec![false; n];
     if water.is_condensed() {
-        for i in 0..n {
-            let t = tm[i] - 273.15;
-            let warm_month = months[i].iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            let summer_c = tn[i].max(ts[i]).max(warm_month) - 273.15;
-            if sea[i] {
-                ice[i] = t < -7.0;
-            } else if summer_c < 0.0 || (t < -8.0 && summer_c < 5.0) {
-                ice[i] = true;
-            }
+        let months_c: Vec<[f64; 12]> = months.iter().map(|a| a.map(|t| t - 273.15)).collect();
+        let year = crate::ice::Year {
+            months_c: &months_c,
+            share: precip_share,
+            precip_mm: precip,
+            sea,
+        };
+        ice = crate::ice::land_ice(g, &year, crate::ice::Colder::default());
+        for i in (0..n).filter(|&i| sea[i]) {
+            ice[i] = tm[i] < SEA_ICE_STAYS_K;
         }
     }
     if land_plants && water.is_condensed() {
@@ -63,71 +68,67 @@ pub fn ice_and_wetlands(
 
 /// Everything `make_resources` reads.
 pub struct ResourceInputs<'a> {
-    pub relief: &'a Relief,
-    pub atmosphere: &'a Atmosphere,
-    pub interior: &'a Interior,
-    pub star_age_gyr: f64,
-    pub h: &'a [f64],
-    pub sea: &'a [bool],
-    pub tm: &'a [f64],
-    pub precip: &'a [f64],
-    pub pet: &'a [f64],
-    pub runoff: &'a [f64],
-    pub hyd: &'a Hydrology,
-    pub ice: &'a [bool],
-    pub wetland: &'a [bool],
+    /// What the ores are laid down from; its `luck` is drawn here.
+    pub matter: Matter<'a>,
+    pub ground: &'a [Soil],
+    pub hills_m: &'a [f64],
+    pub precip_share: &'a [[f64; 12]],
 }
 
-/// Nine resource fields, 0..=1 (stream "resources" -> one Noise; s03 3.17). Coefficients come from
-/// the embedded table `data/resources.json` (s03 8.4).
-pub fn make_resources(g: &Grid, noise: &Noise, inp: &ResourceInputs<'_>) -> [Vec<f64>; 9] {
+/// The resource fields, 0..=1 (stream "resources" -> one Noise; s03 3.17). \[NEW\] What can be dug comes from [`crate::ores`]; the
+/// coefficients of the rest from the embedded table `data/resources.json` (s03 8.4).
+pub fn make_resources(g: &Grid, noise: &Noise, inp: &ResourceInputs<'_>) -> [Vec<f64>; RESOURCES] {
     let n = g.n;
-    let mut res: [Vec<f64>; 9] = std::array::from_fn(|_| vec![0.0; n]);
-    let tect = inp.interior.plate_tectonics;
-    let atm = inp.atmosphere;
+    let mut res: [Vec<f64>; RESOURCES] = std::array::from_fn(|_| vec![0.0; n]);
+    let m = &inp.matter;
+    let tect = m.interior.plate_tectonics;
+    let atm = m.atmosphere;
     let k = crate::tables::resources();
     let rad = clamp(
-        inp.interior.radiogenic_tw / k.radiogenic_ref_tw,
+        m.interior.radiogenic_tw / k.radiogenic_ref_tw,
         k.radiogenic_min,
         k.radiogenic_max,
     );
     let o2 = atm.partial(Gas::O2);
-    let age = inp.star_age_gyr;
-    let condensed = atm.water_state.is_condensed();
-    let mut salty = vec![false; n];
-    for &t in &inp.hyd.terminal {
-        salty[t as usize] = true;
-    }
-    for lk in &inp.hyd.lakes {
-        if lk.endorheic {
-            for &c in &lk.cells {
-                salty[c as usize] = true;
-            }
-        }
-    }
     let patch = |p: f64| clamp((p - k.patch_lo) * k.patch_gain, 0.0, 1.0);
+    let luck: Vec<[f64; 3]> = g
+        .xyz
+        .iter()
+        .map(|v| {
+            [
+                patch(0.5 + 0.5 * noise.fbm(v[0], v[1], v[2], 3, 5.3, 0.5)),
+                patch(0.5 + 0.5 * noise.fbm(v[0] + 7.7, v[1] - 3.3, v[2] + 1.1, 3, 6.1, 0.5)),
+                patch(0.5 + 0.5 * noise.fbm(v[0] - 2.9, v[1] + 8.8, v[2] - 6.2, 3, 4.7, 0.5)),
+            ]
+        })
+        .collect();
+    let ores = crate::ores::lay_down(&Matter { luck: &luck, ..*m }).rich();
+    let dug = [
+        Resource::Iron,
+        Resource::Copper,
+        Resource::Tin,
+        Resource::Gold,
+        Resource::Salt,
+        Resource::Clay,
+        Resource::Coal,
+        Resource::Peat,
+    ];
+    for (r, rich) in dug.into_iter().zip(ores) {
+        res[r.index()] = rich;
+    }
     for i in 0..n {
-        let v = g.xyz[i];
-        let pa = patch(0.5 + 0.5 * noise.fbm(v[0], v[1], v[2], 3, 5.3, 0.5));
-        let pb = patch(0.5 + 0.5 * noise.fbm(v[0] + 7.7, v[1] - 3.3, v[2] + 1.1, 3, 6.1, 0.5));
-        let pc = patch(0.5 + 0.5 * noise.fbm(v[0] - 2.9, v[1] + 8.8, v[2] - 6.2, 3, 4.7, 0.5));
-        let rel = inp.relief;
+        let [pa, pb, pc] = luck[i];
+        let rel = m.relief;
         let b = if tect { rel.kind[i] } else { Boundary::None };
         let d = if tect { f64::from(rel.dist[i]) } else { 99.0 };
         let s = if tect { rel.strength[i] } else { 0.0 };
         let cont = rel.continental[i];
-        let h = inp.h[i];
-        let sea = inp.sea[i];
-        let precip = inp.precip[i];
-        let pet = inp.pet[i];
+        let h = m.h[i];
+        let sea = m.sea[i];
+        let precip = m.precip[i];
         let volcano = rel.volcano[i];
-        let flow = inp.hyd.flow[i];
+        let flow = m.hyd.flow[i];
         let craton = cont && d >= k.craton_min_dist;
-        let arc = if matches!(b, Boundary::Subduction | Boundary::IslandArc) {
-            s * math::exp(-(d / k.arc_decay_steps) * (d / k.arc_decay_steps))
-        } else {
-            0.0
-        };
         let orogen = if b == Boundary::Collision {
             s * math::exp(-(d / k.orogen_decay_steps) * (d / k.orogen_decay_steps))
         } else {
@@ -137,80 +138,25 @@ pub fn make_resources(g: &Grid, noise: &Noise, inp: &ResourceInputs<'_>) -> [Vec
             && matches!(b, Boundary::Collision | Boundary::Subduction)
             && (k.foreland_min_dist..=k.foreland_max_dist).contains(&d);
         let rift = cont && b == Boundary::Rift && d <= k.rift_max_dist;
-        let low = h > k.lowland_min_m && h < k.lowland_max_m;
         let shelf = sea && h > k.shelf_min_m && cont;
-        let arid = pet > k.arid_pet_ratio * precip && pet > 0.0;
-        // iron: banded iron formations on cratons
-        res[0][i] = if craton {
-            clamp(
-                (k.iron_craton_base
-                    + if atm.photosynthesis && age > k.iron_bif_min_age_gyr {
-                        k.iron_bif_bonus
-                    } else {
-                        0.0
-                    })
-                    * pa,
-                0.0,
-                1.0,
-            )
-        } else if volcano > 0.0 {
-            k.iron_volcanic * volcano * pa
-        } else {
-            0.0
-        };
-        res[1][i] = clamp(
-            (k.copper_arc * arc + k.copper_volcanic * volcano) * pb,
-            0.0,
-            1.0,
-        );
-        res[2][i] = if cont {
-            clamp(k.orogen_metal * orogen * pc, 0.0, 1.0)
-        } else {
-            0.0
-        };
-        res[3][i] = if atm.land_plants
-            && age > k.coal_min_age_gyr
-            && cont
-            && low
-            && (foreland || inp.wetland[i] || (rift && precip > k.coal_rift_min_precip_mm))
+        res[Resource::Oil.index()][i] =
+            if atm.life && m.age_gyr > k.oil_min_age_gyr && (shelf || foreland || rift) {
+                clamp(
+                    if shelf { k.oil_shelf } else { k.oil_basin }
+                        * pb
+                        * if atm.photosynthesis {
+                            1.0
+                        } else {
+                            k.oil_without_photosynthesis
+                        },
+                    0.0,
+                    1.0,
+                )
+            } else {
+                0.0
+            };
+        res[Resource::Uranium.index()][i] = if cont && (craton || orogen > k.radioactive_min_orogen)
         {
-            clamp(
-                (k.coal_base + k.coal_precip_gain * (precip / k.coal_precip_ref_mm).min(1.0)) * pa,
-                0.0,
-                1.0,
-            )
-        } else {
-            0.0
-        };
-        res[4][i] = if atm.life && age > k.oil_min_age_gyr && (shelf || foreland || rift) {
-            clamp(
-                if shelf { k.oil_shelf } else { k.oil_basin }
-                    * pb
-                    * if atm.photosynthesis {
-                        1.0
-                    } else {
-                        k.oil_without_photosynthesis
-                    },
-                0.0,
-                1.0,
-            )
-        } else {
-            0.0
-        };
-        res[5][i] = if condensed && (salty[i] || (arid && (foreland || rift)) || (shelf && arid)) {
-            clamp(
-                if salty[i] {
-                    k.salt_terminal
-                } else {
-                    k.salt_arid
-                } * (k.salt_base + k.salt_noise * pc),
-                0.0,
-                1.0,
-            )
-        } else {
-            0.0
-        };
-        res[6][i] = if cont && (craton || orogen > k.radioactive_min_orogen) {
             clamp(
                 (k.radioactive_base
                     + if o2 > k.radioactive_min_o2_bar {
@@ -228,46 +174,45 @@ pub fn make_resources(g: &Grid, noise: &Noise, inp: &ResourceInputs<'_>) -> [Vec
         } else {
             0.0
         };
-        let t_c = inp.tm[i] - 273.15;
-        let is_lake = inp.hyd.lake[i] >= 0;
-        res[7][i] = if !sea && !is_lake && atm.land_plants && !inp.ice[i] && t_c > k.soil_min_t_c {
-            let climate_ok = clamp(precip / k.soil_precip_ref_mm, 0.0, 1.0)
-                * clamp((t_c - k.soil_min_t_c) / k.soil_t_span_c, 0.0, 1.0);
-            let alluvial = clamp(flow / k.soil_alluvial_ref_km3y, 0.0, k.soil_alluvial_max);
-            let volcanic = k.soil_volcanic * volcano;
-            let flat = if h < k.soil_flat_below_m {
-                1.0
-            } else {
+        let t_c = m.t_c[i];
+        let is_lake = m.hyd.lake[i] >= 0;
+        res[Resource::FertileSoil.index()][i] =
+            if !sea && !is_lake && atm.land_plants && !m.ice[i] && t_c > k.soil_min_t_c {
+                let climate_ok = clamp(precip / k.soil_precip_ref_mm, 0.0, 1.0)
+                    * clamp((t_c - k.soil_min_t_c) / k.soil_t_span_c, 0.0, 1.0);
+                let alluvial = clamp(flow / k.soil_alluvial_ref_km3y, 0.0, k.soil_alluvial_max);
+                let volcanic = k.soil_volcanic * volcano;
+                let flat = if h < k.soil_flat_below_m {
+                    1.0
+                } else {
+                    clamp(
+                        1.0 - (h - k.soil_flat_below_m) / k.soil_flat_span_m,
+                        0.0,
+                        1.0,
+                    )
+                };
                 clamp(
-                    1.0 - (h - k.soil_flat_below_m) / k.soil_flat_span_m,
+                    (k.soil_climate * climate_ok + alluvial + volcanic) * flat,
                     0.0,
                     1.0,
                 )
+            } else {
+                0.0
             };
-            clamp(
-                (k.soil_climate * climate_ok + alluvial + volcanic) * flat,
-                0.0,
-                1.0,
-            )
-        } else {
+        res[Resource::FreshWater.index()][i] = if sea {
             0.0
-        };
-        res[8][i] = if sea {
-            0.0
+        } else if is_lake {
+            f64::from(u8::from(!m.hyd.lakes[m.hyd.lake[i] as usize].endorheic))
         } else {
-            let mut fresh = clamp(
-                inp.runoff[i] / k.fresh_runoff_ref_mm,
-                0.0,
-                k.fresh_runoff_max,
-            ) + clamp(flow / k.fresh_flow_ref_km3y, 0.0, k.fresh_flow_max);
-            if is_lake {
-                fresh = if inp.hyd.lakes[inp.hyd.lake[i] as usize].endorheic {
-                    0.0
-                } else {
-                    1.0
-                };
-            }
-            if inp.tm[i] < k.fresh_cold_below_k {
+            // \[NEW\] What counts is the water that is still there in the dry months: that of the springs and wells, and of
+            // streams as far as springs feed them.
+            let under = GroundWater::of(m.runoff[i], inp.ground[i].texture, inp.hills_m[i], t_c);
+            let runs = under.in_the_dry(&inp.precip_share[i]);
+            let stream = (m.runoff[i] - under.sinks_mm).max(0.0) * k.fresh_flood_share
+                + under.sinks_mm * runs;
+            let mut fresh = clamp(stream / k.fresh_runoff_ref_mm, 0.0, k.fresh_runoff_max)
+                + clamp(flow / k.fresh_flow_ref_km3y, 0.0, k.fresh_flow_max);
+            if t_c < k.fresh_cold_below_k - 273.15 {
                 fresh *= k.fresh_cold_factor;
             }
             clamp(fresh, 0.0, 1.0)

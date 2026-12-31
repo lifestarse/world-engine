@@ -3,7 +3,6 @@
 use super::*;
 use crate::scene::HeardRaw;
 use we_contracts::control::{FeltItem, HeardItem};
-use we_contracts::effect::{Effect, Party};
 use we_contracts::keys::TopicKey;
 use we_contracts::scales::{FeltKind, HearLevel, SoundKind, SpeechAct, Understand};
 use we_mind::events::MindEvent;
@@ -460,24 +459,13 @@ fn news_of(st: &we_sim::WorldState, ev: &SimEvent) -> Vec<(Whom, NewsKind)> {
             WorkEvent::Absent { who, minutes, .. } => {
                 one(who, NewsKind::WorkAbsent { minutes: *minutes })
             }
-            WorkEvent::Deduction {
-                amount,
-                effect:
-                    Effect::Money {
-                        from: Party::Person(who),
-                        ..
-                    },
-            } => one(who, NewsKind::WorkFined { amount: amount.0 }),
             WorkEvent::Warning { who, strikes } => {
                 one(who, NewsKind::WorkWarned { strikes: *strikes })
             }
             WorkEvent::Fired { who } => one(who, NewsKind::WorkFired),
             // The displeasure is in the mind of the boss.
-            WorkEvent::Deduction { .. } | WorkEvent::Displeasure { .. } => Vec::new(),
+            WorkEvent::Displeasure { .. } => Vec::new(),
         },
-        SimEvent::FineUnpaid { who, amount, .. } => {
-            one(who, NewsKind::WorkOwed { amount: amount.0 })
-        }
         SimEvent::Law { case, step } => {
             let Some(c) = st.society.cases.iter().find(|c| c.n == *case) else {
                 return Vec::new();

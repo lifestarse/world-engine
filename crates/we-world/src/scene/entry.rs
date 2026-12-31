@@ -177,14 +177,8 @@ impl<S: EventStore> Engine<S> {
             s.space.exits = g.exits_from(spec.place, side_m);
         }
         self.room_to_world(&mut s, site);
-        if let Some(lt) = spec
-            .cast
-            .first()
-            .and_then(|c| c.actor.person())
-            .map(|pid| self.st.clock_of(pid).local(now))
-        {
-            s.local_min = Some(f64::from(lt.to_std()));
-        }
+        s.meal_time = (spec.cast.first().and_then(|c| c.actor.person()))
+            .is_some_and(|pid| we_sim::lacks::meal_time(&self.st, &self.or, pid, now));
         // The environment of the place (w3 3.6.1, 3.16), then seating by sight in it (w3 3.3).
         let mut envc = crate::upkeep::EnvCache::default();
         let water = medium == PlaceMedium::Water;

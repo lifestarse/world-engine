@@ -3,10 +3,6 @@
 use super::{EARTH_ORBITAL_SPEED_KMS, G0, R_EARTH_KM};
 use we_core::math::{asin, powf, sin, sqrt, to_rad, PI};
 
-/// Earth rate of impactors at or above D km per year: 1.4e-6 D^-2.15 (1 km every ~700 kyr).
-pub fn impact_rate_above(d_km: f64) -> f64 {
-    1.4e-6 * powf(d_km, -2.15)
-}
 /// Square of the escape speed of a body, km2/s2: 2 g R.
 fn escape2(g: f64, radius_km: f64) -> f64 {
     2.0 * g * radius_km / 1000.0
@@ -19,7 +15,10 @@ pub fn entry_speed_kms(v_earth_kms: f64, g: f64, radius_km: f64, orbital_speed_k
     let v2 = v_earth_kms * v_earth_kms;
     let esc = escape2(G0, R_EARTH_KM);
     let k = orbital_speed_kms / EARTH_ORBITAL_SPEED_KMS;
-    sqrt((v2.max(esc) + (escape2(g, radius_km) - esc) + (v2 - esc).max(0.0) * (k * k - 1.0)).max(0.0))
+    sqrt(
+        (v2.max(esc) + (escape2(g, radius_km) - esc) + (v2 - esc).max(0.0) * (k * k - 1.0))
+            .max(0.0),
+    )
 }
 /// Kinetic energy, J: (1/2) (pi/6 rho D^3) v^2 with D in m and v in m/s.
 pub fn impact_energy_j(d_m: f64, v_m_s: f64, rho: f64) -> f64 {
@@ -27,8 +26,20 @@ pub fn impact_energy_j(d_m: f64, v_m_s: f64, rho: f64) -> f64 {
 }
 /// Transient crater diameter, m (Collins, Melosh & Marcus 2005):
 /// 1.161 (rho/rho_t)^(1/3) D^0.78 v^0.44 g^-0.22 sin(theta)^(1/3).
-pub fn transient_crater_m(d_m: f64, v_m_s: f64, rho: f64, rho_t: f64, g: f64, angle_deg: f64) -> f64 {
-    1.161 * powf(rho / rho_t, 1.0 / 3.0) * powf(d_m, 0.78) * powf(v_m_s, 0.44) * powf(g, -0.22) * powf(sin(to_rad(angle_deg)).max(0.0), 1.0 / 3.0)
+pub fn transient_crater_m(
+    d_m: f64,
+    v_m_s: f64,
+    rho: f64,
+    rho_t: f64,
+    g: f64,
+    angle_deg: f64,
+) -> f64 {
+    1.161
+        * powf(rho / rho_t, 1.0 / 3.0)
+        * powf(d_m, 0.78)
+        * powf(v_m_s, 0.44)
+        * powf(g, -0.22)
+        * powf(sin(to_rad(angle_deg)).max(0.0), 1.0 / 3.0)
 }
 /// Target density default, kg/m3.
 pub const TARGET_RHO: f64 = 2700.0;
@@ -81,27 +92,33 @@ mod tests {
         assert!((20.0..=45.0).contains(&br), "{br}");
         let chx = impact_energy_j(10000.0, 20000.0, 3000.0) / J_PER_MT;
         assert!((5e7..=2e8).contains(&chx), "{chx}");
-        let cr = final_crater_km(transient_crater_m(10000.0, 20000.0, 3000.0, TARGET_RHO, G0, 45.0), G0);
+        let cr = final_crater_km(
+            transient_crater_m(10000.0, 20000.0, 3000.0, TARGET_RHO, G0, 45.0),
+            G0,
+        );
         assert!((100.0..=200.0).contains(&cr), "{cr}");
-        let bar = final_crater_km(transient_crater_m(50.0, 12800.0, 7800.0, 2500.0, G0, 45.0), G0);
+        let bar = final_crater_km(
+            transient_crater_m(50.0, 12800.0, 7800.0, 2500.0, G0, 45.0),
+            G0,
+        );
         assert!((0.9..=1.7).contains(&bar), "{bar}");
-        let r1 = 1.0 / impact_rate_above(1.0);
-        assert!((4e5..=1.2e6).contains(&r1));
-        let r10 = 1.0 / impact_rate_above(10.0);
-        assert!((5e7..=2e8).contains(&r10));
-        let r05 = 1.0 / impact_rate_above(0.05);
-        assert!((500.0..=3000.0).contains(&r05));
     }
 
     #[test]
     fn the_planet_sets_the_speed_the_crater_and_the_airburst() {
         for v in [13.0, 20.5, 47.3] {
-            assert_eq!(entry_speed_kms(v, G0, R_EARTH_KM, EARTH_ORBITAL_SPEED_KMS), v);
+            assert_eq!(
+                entry_speed_kms(v, G0, R_EARTH_KM, EARTH_ORBITAL_SPEED_KMS),
+                v
+            );
         }
         // Mars: v_esc 5.03 km/s, orbit 24.07 km/s
         let v = entry_speed_kms(20.0, 3.72, 3389.5, 24.07);
         let inf = (400.0 - 2.0 * G0 * 6.371) * (24.07 / 29.78) * (24.07 / 29.78);
-        assert!((v - sqrt(2.0 * 3.72 * 3.3895 + inf)).abs() < 1e-9 && v < 20.0, "{v}");
+        assert!(
+            (v - sqrt(2.0 * 3.72 * 3.3895 + inf)).abs() < 1e-9 && v < 20.0,
+            "{v}"
+        );
         // a 5 km transient crater is complex on the Earth and still simple under a sixth of its gravity
         assert!(final_crater_km(5000.0, G0) < 6.25);
         assert_eq!(final_crater_km(5000.0, G0 / 6.0), 6.25);

@@ -53,7 +53,14 @@ pub enum SkyEventKind {
     MoonPhaseChange { moon: usize, phase: MoonPhaseName },
     MoonFell { moon: usize },
     SeasonChange { quarter: u8 },
-    Eclipse { moon: usize, eclipse: EclipseKind, magnitude: f64 },
+    Eclipse {
+        moon: usize,
+        eclipse: EclipseKind,
+        magnitude: f64,
+        /// \[NEW\] Of the second sun of a pair.
+        #[serde(default)]
+        second: bool,
+    },
 }
 
 impl SkyEventKind {
@@ -200,7 +207,7 @@ pub fn events_between(sys: &PlanetSystem, cal: &Calendar, subs: &Subscriptions, 
         }
         for e in sky::eclipses_between(sys, t0, t1)? {
             if e.t_s < t1 {
-                out.push(SkyEvent { t_s: e.t_s, event: SkyEventKind::Eclipse { moon: e.moon_index, eclipse: e.kind, magnitude: e.magnitude } });
+                out.push(SkyEvent { t_s: e.t_s, event: SkyEventKind::Eclipse { moon: e.moon_index, eclipse: e.kind, magnitude: e.magnitude, second: e.second } });
             }
         }
     }

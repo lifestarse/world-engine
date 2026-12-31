@@ -5,6 +5,7 @@ use super::*;
 use we_acts_material::land;
 use we_contracts::actions::TargetRef;
 use we_contracts::animals::AnimalCard;
+use we_contracts::keys::SpecKey;
 use we_contracts::scales::PlaceKind;
 use we_core::geo::Xy;
 use we_core::id::CreatureId;
@@ -367,6 +368,45 @@ impl<S: EventStore> Engine<S> {
             cause,
         };
         self.end_beast(id, end, at);
+    }
+
+    /// \[NEW\] Beasts that their keepers slaughtered and cut up: the flesh and the entrails come on the stall, the hide into the
+    /// store, blood and bones lie in the yard.
+    pub(crate) fn cut_up(
+        &mut self,
+        site: SiteId,
+        slain: Vec<(TargetRef, land::HerdBody)>,
+        at: Instant,
+    ) {
+        let make = we_contracts::makeup::data();
+        let share = |part: &str| make.parts.get(part).map_or(0.0, |p| p.share);
+        let flesh = 1.0 - make.parts.values().map(|p| p.share).sum::<f64>();
+        let yard = self.st.yard(site);
+        for (id, body) in slain {
+            let kg = body.kg();
+            for (spec, part) in [(make.flesh.as_str(), flesh), ("offal", share("offal"))] {
+                if let Ok(spec) = SpecKey::new(spec) {
+                    we_sim::larder::bring_in(&mut self.st, &self.or, site, &spec, part * kg, at);
+                }
+            }
+            if let Ok(hide) = SpecKey::new("hide") {
+                we_sim::wares::put_kg(&mut self.st, site, &hide, share("hide") * kg);
+            }
+            let rest = (share("blood") + share("bone")) * kg;
+            let was = we_contracts::lump::Was {
+                species: None,
+                person: None,
+            };
+            if let Some(l) = we_contracts::lump::Lump::of_body(rest, 0.0, 0.0, None, at, was) {
+                self.st
+                    .matter_out
+                    .came(we_contracts::lump::Sink::Body, &l.stuff);
+                self.st.to_ground(Some(yard), &l.stuff);
+            }
+            if let TargetRef::Actor(ActorId::Creature(id)) = id {
+                self.beast_told(id, "dead", at);
+            }
+        }
     }
 
     /// \[NEW\] What an act of the land family says of an animal that has a row: it ran away, or it was killed and its

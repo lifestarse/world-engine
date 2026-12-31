@@ -2,7 +2,7 @@
 //! the cataclysm schedule.
 
 use super::*;
-use we_contracts::polity::{PolityCard, PolityYearInput, ProvinceInput, WarInput};
+use we_contracts::polity::{PolityCard, PolityYearInput, ProvinceInput, SitePeople, WarInput};
 use we_contracts::world::Trip;
 use we_core::time::{Span, MINUTES_PER_YEAR};
 use we_hazards::cataclysm::YearShock;
@@ -223,8 +223,8 @@ impl MapPolity {
         Ok(out)
     }
 
-    /// Battles and fines of map countries, as inputs of the states that hold their capitals. Numbers go from the people of
-    /// the map to the people of the simulator by `people_scale`. A country without a state has nobody to hand them to.
+    /// Battles and fines of map countries, as inputs of the states that hold their capitals. A country without a state has
+    /// nobody to hand them to.
     fn add_row(
         &self,
         w: &dyn PolityQuery,
@@ -243,12 +243,9 @@ impl MapPolity {
         ids.extend(row.wars.values().flat_map(|t| t.losses.keys().copied()));
         for c in ids {
             let Some(s) = state(c) else { continue };
-            let scale = self.people_scale(w, &map, c)?;
-            if scale > 0.0 {
-                let x = out.states.entry(s).or_default();
-                x.army_lost += row.lost(c) as f64 / scale;
-                x.fines += row.fines_milli.get(&c).copied().unwrap_or(0) as f64 / 1000.0 / scale;
-            }
+            let x = out.states.entry(s).or_default();
+            x.army_lost += row.lost(c) as f64;
+            x.fines += row.fines_milli.get(&c).copied().unwrap_or(0) as f64 / 1000.0;
         }
         for (a, b, t) in row.pairs() {
             if let (Some(a), Some(b)) = (state(a), state(b)) {
@@ -264,44 +261,17 @@ impl MapPolity {
         Ok(())
     }
 
-    /// People of a map country now: its count times the factors of its settlements.
+    /// People of a map country now: those of its settlements.
     pub(super) fn people_of(
         &self,
         w: &dyn PolityQuery,
         map: &GenesisCounts,
         c: &CountryCount,
-    ) -> Result<f64, PolityUnavailable> {
-        let (mut counted, mut left) = (0.0, 0.0);
-        for (site, _) in map.owners.iter().filter(|(_, o)| **o == c.country_id) {
-            let n = map.people.get(site).copied().unwrap_or(0) as f64;
-            let f = w.people_factor(*site)?;
-            counted += n;
-            left += n * f.moved * f.lost;
-        }
-        Ok(if counted > 0.0 {
-            c.population as f64 * left / counted
-        } else {
-            c.population as f64
-        })
-    }
-
-    /// People of the map for one of the simulator's; 0 when the state has nobody.
-    fn people_scale(
-        &self,
-        w: &dyn PolityQuery,
-        map: &GenesisCounts,
-        id: PolityId,
-    ) -> Result<f64, PolityUnavailable> {
-        let c = map
-            .countries
-            .iter()
-            .find(|c| c.country_id == id)
-            .ok_or(PolityUnavailable::NotOnMap)?;
-        let card = w.state_card(w.state_of(c.capital).ok_or(PolityUnavailable::NoState)?)?;
-        if card.population == 0 {
-            return Ok(0.0);
-        }
-        Ok(self.people_of(w, map, c)? / card.population as f64)
+    ) -> Result<u64, PolityUnavailable> {
+        let sites = map.owners.iter().filter(|(_, o)| **o == c.country_id);
+        sites
+            .map(|(site, _)| Ok(w.settlement_people(*site)?.people))
+            .sum()
     }
 
     /// A name of the map in a language of this world; None = the name service refused it.
@@ -368,18 +338,21 @@ impl MapPolity {
         }
     }
 
-    /// The share of its count a settlement has kept or won by people who moved. The dead of the cataclysm nodes are not
-    /// in it: they are in `SiteState.losses`.
-    pub(super) fn moved(&self, site: SiteId, year: i64) -> Result<f64, PolityUnavailable> {
+    /// Who lives in a settlement in `year`: the count of the simulator, the only one there is after the home year.
+    pub(super) fn count_of(
+        &self,
+        site: SiteId,
+        year: i64,
+    ) -> Result<SitePeople, PolityUnavailable> {
         if let Some(hit) = YearAnswers::of(&mut lock(&self.answers), year)
-            .moved
+            .people
             .get(&site)
         {
             return hit.clone();
         }
-        let got = self.in_year(year, |w| Ok(w.people_factor(site)?.moved));
+        let got = self.in_year(year, |w| Ok(w.settlement_people(site)?));
         YearAnswers::of(&mut lock(&self.answers), year)
-            .moved
+            .people
             .insert(site, got.clone());
         got
     }
@@ -410,16 +383,9 @@ impl MapPolity {
             let sim = we_sim::society::facts_of(&card);
             let people = self.people_of(w, map, c)?;
             let (wars, allies) = (others(&card.wars), others(&card.allies));
-            // The simulator counts other people than the map: its army is scaled to those of the map.
-            let army = if card.population > 0 {
-                (card.army.max(0.0) * people / card.population as f64).round() as u64
-            } else {
-                0
-            };
             Ok(PolityFacts {
                 polity,
-                population: people.round() as u64,
-                army,
+                population: people,
                 state: Some(self.state_facts(w, map, polity, &card, &wars, &allies)),
                 wars,
                 allies,
@@ -471,19 +437,15 @@ impl PolityOracle for MapPolity {
         self.since_home(year)?;
         Ok(self.counts_at(year)?.owners.get(&site).copied())
     }
-    /// A place the map of the year counts nobody in is empty.
+    /// The dead of the cataclysm nodes are not taken off here: they are in `SiteState.losses`.
     fn site_people(&self, site: SiteId, year: i64) -> Result<Option<u64>, PolityUnavailable> {
         self.since_home(year)?;
-        let n = self
-            .counts_at(year)?
-            .people
-            .get(&site)
-            .copied()
-            .unwrap_or(0);
-        if n == 0 {
-            return Ok(Some(0));
-        }
-        Ok(Some((n as f64 * self.moved(site, year)?).round() as u64))
+        let n = self.count_of(site, year)?;
+        Ok(Some(if n.kept > 0.0 {
+            (n.people as f64 / n.kept).round() as u64
+        } else {
+            0
+        }))
     }
     fn site_grain(&self, site: SiteId, year: i64) -> Result<Option<f64>, PolityUnavailable> {
         self.since_home(year)?;
@@ -561,14 +523,20 @@ impl PolityOracle for MapPolity {
         {
             return hit.clone().map(Some);
         }
-        let got = self.counts_at(year).map(|c| SiteYear {
-            tech: c.tech,
-            seat: c.reasons.get(&site).map(|r| SiteSeat {
-                people: c.people.get(&site).copied().unwrap_or(0),
-                urban: c.urban.get(&site).copied().unwrap_or(0),
-                species: c.species.get(&site).cloned().unwrap_or_default(),
-                reasons: r.clone(),
-            }),
+        let got = self.counts_at(year).and_then(|c| {
+            let seat = match c.reasons.get(&site) {
+                None => None,
+                Some(r) => {
+                    let n = self.count_of(site, year)?;
+                    Some(SiteSeat {
+                        people: n.people,
+                        urban: n.urban,
+                        species: c.species.get(&site).cloned().unwrap_or_default(),
+                        reasons: r.clone(),
+                    })
+                }
+            };
+            Ok(SiteYear { tech: c.tech, seat })
         });
         YearAnswers::of(&mut lock(&self.answers), year)
             .site_years
@@ -781,7 +749,7 @@ pub(super) fn impact_law(
     })
 }
 
-/// What the cataclysm tiers do not know of this planet: its volcanism, the distance to its star (flares
+/// What the cataclysm tiers do not know of this planet: the distance to its star (flares
 /// thin out with the square; the activity of the star is in the input already) and the impacts of its
 /// system at the snapshot. What is unknown is a gap.
 pub(super) fn cataclysm_rates(
@@ -792,20 +760,14 @@ pub(super) fn cataclysm_rates(
     let impact = impact_law(model, input.area())
         .map_err(|e| gaps.push(format!("world.cataclysm.impact:{e}")))
         .ok();
-    let mut known = |x: f64, ok: bool, code: &str| {
-        if !ok {
-            gaps.push(format!("world.cataclysm.{code}:{x}"));
-        }
-        ok.then_some(x)
-    };
-    let volcano = input.volcanism_index;
-    let volcano_factor = known(volcano, volcano.is_finite() && volcano >= 0.0, "volcanism");
     let a = input.a_au;
-    let flare_factor = known(a, a.is_finite() && a > 0.0, "distance").map(|a| 1.0 / (a * a));
+    let flare_factor = (a.is_finite() && a > 0.0).then(|| 1.0 / (a * a));
+    if flare_factor.is_none() {
+        gaps.push(format!("world.cataclysm.distance:{a}"));
+    }
     we_hazards::cataclysm::RateInjection {
         impact,
         flare_factor,
-        volcano_factor,
         ..Default::default()
     }
 }
@@ -876,10 +838,6 @@ pub(super) fn cataclysm_world(
         }
     };
     let input = we_hazards::cataclysm::PlanetInput::from(&planet);
-    if model.origin != we_cosmos::Origin::Earth {
-        // How far the ice of a planet answers its orbit is known for the Earth only: no ice ages elsewhere.
-        gaps.push("world.cataclysm.glacial:the response of the ice to the orbit is known for the Earth only".to_string());
-    }
     let rates = cataclysm_rates(model, &input, gaps);
     let options = we_hazards::cataclysm::WorldOptions {
         rates,

@@ -171,7 +171,9 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// 24 -> 25 (DECISIONS.md 138): a country holds its kinds of animals as cards (`WildSite.fauna`) in place of masses and numbers by name.
 /// 25 -> 26 (DECISIONS.md 142 to 144): a country holds its plants as cards (`WildSite.flora`), a plot knows what is sown on it by its row
 /// (`Plot.row`), homes are matter (`WorldState.fabrics`, `dug`), a tame animal has a body (`HerdRec.body`), and a body its coat.
-pub const SNAPSHOT_FORMAT: u32 = 26;
+/// 26 -> 27 (DECISIONS.md 148 to 155): a settlement holds its sick and safe (`SiteState.sick`) and the hours its work asks (`round`), a job
+/// what is owed for it by the second, a person a nature, a plot its plants by cards, and the states are the one count of people.
+pub const SNAPSHOT_FORMAT: u32 = 27;
 
 /// \[NEW\] (DECISIONS 66) The longest span of one `advance` or `run_until_decision`, in standard years. A long skip
 /// keeps the rows of every site and every year in memory until its commit, so its length is bounded; a

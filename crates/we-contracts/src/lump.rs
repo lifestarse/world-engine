@@ -22,14 +22,14 @@ pub(crate) const GERMS: &str = "germs";
 const GUT_GERMS: &str = "gut_germs";
 /// What dead germs leave.
 const GERM_REMAINS: &str = "germ_remains";
-const BONE_MINERAL: &str = "bone_mineral";
-const COLLAGEN: &str = "collagen";
+pub(crate) const BONE_MINERAL: &str = "bone_mineral";
+pub(crate) const COLLAGEN: &str = "collagen";
 /// What the muscles of the dead use up, and what it turns into.
 const MUSCLE_FUEL: &str = "muscle_fuel";
 const LACTIC_ACID: &str = "lactic_acid";
 const FROZEN_WATER: &str = "frozen_water";
 const FAT: &str = "fat";
-const PROTEIN: &str = "protein";
+pub(crate) const PROTEIN: &str = "protein";
 /// What is left of burnable matter when its gases are out.
 const CHAR: &str = "char";
 
@@ -384,11 +384,23 @@ impl Lump {
         at: Instant,
         was: Was,
     ) -> Option<Lump> {
+        let lean = &makeup::data().bodies.lean;
+        Lump::of_lean(lean, (kg, fat_kg, dry_kg), kelvin, at, was)
+    }
+
+    /// \[NEW\] The same with a lean part of its own (`AnimalCard::lean`): bone, shell and flesh as this body has them.
+    pub fn of_lean(
+        lean: &BTreeMap<String, f64>,
+        (kg, fat_kg, dry_kg): (f64, f64, f64),
+        kelvin: Option<f64>,
+        at: Instant,
+        was: Was,
+    ) -> Option<Lump> {
         let bodies = &makeup::data().bodies;
         let all = Grain::from_kg(kg).filter(|g| *g > Grain::ZERO)?;
         let germs = all.part(bodies.gut_germs_kg_per_kg);
         let fat = Grain::from_kg(fat_kg)?.clamp(Grain::ZERO, all - germs);
-        let mut stuff = spread(all - germs - fat, &bodies.lean, PROTEIN);
+        let mut stuff = spread(all - germs - fat, lean, PROTEIN);
         let water = stuff.get(WATER).copied().unwrap_or_default();
         let dry = Grain::from_kg(dry_kg)?.clamp(Grain::ZERO, water);
         add(&mut stuff, WATER, -dry);

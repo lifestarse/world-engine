@@ -28,7 +28,7 @@ use we_core::math;
 use we_core::sched::Lod;
 use we_core::time::{Instant, LocalDay, Span, STD_DAY_MINUTES};
 use we_core::units::Money;
-use we_mind::person::money::{food_price, grams_for, main_ware, SitePrices, FOOD_GRAIN_SHARE};
+use we_mind::person::money::{food_price, grams_for, main_ware, SitePrices};
 use we_mind::person::ties::TieAxis;
 
 /// Marks of a lump.
@@ -1369,26 +1369,26 @@ pub(crate) fn need_of(st: &WorldState, head: PersonId) -> f64 {
         .sum()
 }
 
-/// Share of the usual food people get at a price of grain: at that price they buy so much less grain because there is so
-/// much less. Only the part of the food that follows grain gets less, the same part by which its price follows that of
-/// grain (`SitePrices::food_factor`): one harvest is not told in two ways.
-fn fed(st: &mut WorldState, or: &WorldOracles, grain: f64, out: &mut Vec<SimEvent>) -> f64 {
-    let e = match we_hazards::local::HazardParams::from_config(&or.cfg.hazards) {
-        Ok(p) => p.grain_elasticity,
-        Err(e) => {
-            out.extend(st.gap("sim.larder.elasticity", e));
-            return 1.0;
-        }
-    };
-    if grain > 0.0 {
-        let of_grain = math::powf(grain, e).clamp(0.0, 1.0);
-        1.0 - FOOD_GRAIN_SHARE * (1.0 - of_grain)
-    } else {
-        1.0
+/// \[NEW\] What each household of a site lacks in its larder until it goes shopping again, kcal.
+pub(crate) fn lack_kcal(st: &WorldState, site: SiteId) -> BTreeMap<PersonId, f64> {
+    let mut out = needs(st, site);
+    for (head, need) in &mut out {
+        let held = st
+            .people
+            .get(*head)
+            .map_or(0.0, |p| p.econ.larder.kcal(false));
+        *need = (*need * market().shop_days - held).max(0.0);
     }
+    out
 }
 
-/// \[NEW\] Share of the usual food the people of a site get at an instant, at every level of detail.
+/// \[NEW\] Grams of a food in one larder or on a stall, as they were reckoned last.
+pub(crate) fn grams_in(st: &WorldState, at: FoodAt, spec: &SpecKey) -> f64 {
+    larder_at(st, at).map_or(0.0, |l| f64::from(l.grams(spec)))
+}
+
+/// \[NEW\] Share of the usual food the people of a site get at an instant, at every level of detail
+/// (`prices::food_there`).
 pub(crate) fn fed_at(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -1397,7 +1397,13 @@ pub(crate) fn fed_at(
     out: &mut Vec<SimEvent>,
 ) -> f64 {
     let grain = crate::prices::grain_price(st, or, site, at).unwrap_or(1.0);
-    fed(st, or, grain, out)
+    match crate::prices::food_there(or, grain) {
+        Ok((there, _)) => there.min(1.0),
+        Err(e) => {
+            out.extend(st.gap("sim.larder.elasticity", e));
+            1.0
+        }
+    }
 }
 
 /// \[NEW\] So many kcal out of the fields and stores of the country into the mouths of those no household feeds, booked.
@@ -1566,12 +1572,12 @@ fn shop_for(
     if bought.is_empty() {
         return false;
     }
-    let me = Party::Person(payer);
+    let (me, till) = (Party::Person(payer), crate::prices::till(st, shop));
     let mut fx = Vec::new();
     for (spec, grams, amount) in bought {
         fx.push(Effect::Money {
             from: me,
-            to: Party::World,
+            to: till,
             amount,
         });
         fx.push(Effect::Food {
@@ -1614,8 +1620,10 @@ pub fn serve(
         let me = of(payer);
         let pools = reach(st, me);
         out.extend(age(st, or, me, at, false));
-        let fine = |l: &Lot| ready(l) && good(l);
-        let mut cooks = true;
+        // A kind that never cooked eats what grows as it grows.
+        let raw = crate::action::eats_raw(st, or, eater);
+        let fine = |l: &Lot| (raw || ready(l)) && good(l);
+        let mut cooks = !raw;
         for bought in [false, true] {
             if bought {
                 let FoodAt::Market(site) = shop else { break };

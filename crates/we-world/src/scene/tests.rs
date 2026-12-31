@@ -175,8 +175,9 @@ fn a_failed_free_act_in_a_scene_is_not_refused() {
         let mut s = Stage::new(step_s);
         // Hardly an eye for things: many of his tries fail.
         let me = s.a[0].person().unwrap();
+        let now = s.e.st.now.minute().0;
         let mind = &mut s.e.st.people.get_mut(me).unwrap().mind;
-        mind.learned.insert(we_core::scale::SkillId::ATTENTION, 5);
+        mind.set_level(we_core::scale::SkillId::ATTENTION, 5, now);
         let mut failed = 0;
         for _ in 0..36 {
             let kind = if s.going() {

@@ -227,15 +227,7 @@ pub fn sheet_of(
     let Some(body) = p.body.as_ref() else {
         return Ok(None);
     };
-    let years = p.econ.job.as_ref().and_then(|j| j.years);
-    let sheet = we_mind::mind::skills::skill_sheet(
-        st.seed,
-        pid,
-        p.core.occupation.as_deref(),
-        years,
-        &p.mind.learned,
-    )
-    .map_err(|e| SimError::Lower(e.to_string()))?;
+    let sheet = (p.mind.sheet(at.minute().0)).map_err(|e| SimError::Lower(e.to_string()))?;
     let ctx = st.step_ctx(pid, at);
     let mut a = body.actor_sheet(&ctx, &or.body);
     for (skill, level) in sheet.pairs() {
@@ -308,6 +300,11 @@ pub fn native_profile<'a>(
     crate::life::species_profile(or, st.people.get(pid).and_then(|p| p.core.species))
 }
 
+/// \[NEW\] Whether the kind of a person eats its food as it grows: without hands nobody ever put a pot on a fire.
+pub fn eats_raw(st: &WorldState, or: &WorldOracles, pid: PersonId) -> bool {
+    matches!(native_profile(st, or, pid), Ok(Some(p)) if hands_of(p) == 0)
+}
+
 /// Request args as a record: null = nothing named; None = not an object, an unknown key or a value
 /// of the wrong kind.
 pub(super) fn named_args<T: Default + serde::de::DeserializeOwned>(
@@ -352,13 +349,7 @@ pub(super) fn contest_args(req: &ActionRequest, c: Contest) -> Option<ContestArg
     }
 }
 
-pub(super) fn open_ctx<'a>(
-    st: &WorldState,
-    or: &WorldOracles,
-    pid: PersonId,
-    at: Instant,
-    cal: &'a we_mind::person::work::WeekCalendar,
-) -> OpenCtx<'a> {
+pub(super) fn open_ctx(st: &WorldState, or: &WorldOracles, pid: PersonId, at: Instant) -> OpenCtx {
     let lt = st.clock_of(pid).local(at);
     let prices = st
         .people
@@ -375,7 +366,8 @@ pub(super) fn open_ctx<'a>(
         minute: lt.minute,
         day_minutes: lt.day_minutes,
         day: lt.day,
-        cal,
+        light: crate::lacks::light_at(st, pid),
+        raw: eats_raw(st, or, pid),
         prices,
         meal_kcal: (st.people.get(pid))
             .map_or_else(we_body::needs::plate_kcal, crate::larder::meal_of),
@@ -631,8 +623,7 @@ pub(super) fn facts_of(
     f.held = leads_away && crate::marks::held_fast(st, pid, start).is_some();
     let mut plan = None;
     if entry.handler == Handler::Household {
-        let cal = crate::time::week_calendar(st.seed);
-        let ctx = open_ctx(st, or, pid, start, &cal);
+        let ctx = open_ctx(st, or, pid, start);
         let exhausted = person
             .body
             .as_ref()

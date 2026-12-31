@@ -12,7 +12,6 @@ use crate::oracles::WorldOracles;
 use crate::state::{ControlKind, Person, WorldState};
 use std::collections::{BTreeMap, BTreeSet};
 use we_body::body::{Body, BodyAction, StepCtx};
-use we_checks::{DiceScope, DiceSource};
 use we_contracts::body::BodyEnv;
 use we_contracts::effect::{FoodAt, Party, WoundSpec};
 use we_contracts::scales::WoundKind;

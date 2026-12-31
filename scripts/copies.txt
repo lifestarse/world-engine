@@ -35,3 +35,4 @@ we-planet::latlon_to_xyz = we-society::xyz_of  # debt, 55%
 we-acts-material::eff = we-world::eff  # debt, 65%
 we-space::holders = we-space::beyond_holders  # debt, 54%
 we-environ::mass_law_db = we-space::mass_law_db  # debt, 50%
+we-society::Siler::hazard_to = we-sim::Siler::hazard_to  # moved to we-society in r18 settle; the old copy is only in a stale detached worktree, drop this line when that worktree is gone

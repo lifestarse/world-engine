@@ -5,7 +5,8 @@ use super::site::{epicentre_km, Site};
 use super::tables::{HazardTables, QuakeRow};
 use super::types::*;
 use crate::physics::ground::{
-    avalanche_p, landslide_p, pick_by_weight, poisson_from_u, rain_exceedance,
+    goes_down, pick_by_weight, poisson_from_u, slope_fails, snow_fails, soil_water_mm, wettest_mm,
+    HILL_REGROWS_Y, HOLLOWS, SNOW_PATHS,
 };
 use crate::physics::quake::{
     aftershock_magnitude, aftershock_n, collapse_share, mmi_at, quake_level, FELT_MMI,
@@ -476,16 +477,22 @@ pub fn step_day(
             out.push("all", hours.minute(wettest, day_min), day_min, true, data);
         }
     }
-    // 6. landslide / mudflow
-    let r72: Vec<f64> = state.rain72.iter().copied().collect();
-    let ex = rain_exceedance(&r72);
-    let p = landslide_p(ex, site.up_deg);
-    if p > 0.0 && u01(dice, (day, "slide")) < p {
+    // 6. landslide / mudflow: the water in the soil brings down the hollows that hold worst; one that went is bare until its
+    // soil has gathered again
+    let g = site.g_m_s2;
+    let earth_days = day_min as f64 / EARTH_DAY_MIN;
+    let bare = state
+        .slid
+        .get_or_insert_with(|| slope_fails(wettest_mm(site.precip_mm), site.up_deg, g));
+    *bare *= exp(-earth_days / (HILL_REGROWS_Y * JULIAN_DAYS));
+    let fails = slope_fails(soil_water_mm(state.rain72.iter()), site.up_deg, g);
+    let down = goes_down(fails, bare) * HOLLOWS;
+    let n = poisson_from_u(u01(dice, (day, "slide")), down);
+    if n > 0 {
         let minute = hours.minute(
             (u01(dice, (day, "slidem")) * n_h as f64).floor() as usize,
             day_min,
         );
-        let n = 1 + poisson_from_u(u01(dice, (day, "sliden")), ex - 1.0);
         let roll = u01(dice, (day, "slidew"));
         let data = if site.river_dist_km.is_some_and(|d| d < 1.0) {
             HazardKind::Mudflow { n, roll }
@@ -494,9 +501,13 @@ pub fn step_day(
         };
         out.push("all", minute, 10, true, data);
     }
-    // 7. avalanche
-    let p = avalanche_p(hn3, state.swe_mm, rain_on_snow, site.up_deg);
-    if p > 0.0 && u01(dice, (day, "aval")) < p {
+    // 7. avalanche: the snow of these days pulls down the slope; a path that let go of it waits for new snow
+    state.snow_gone *= (1.0 - 1.0 / window.max(1.0)).max(0.0);
+    let new_mm = hn3 * NEW_SNOW_KG_M3 / 100.0;
+    let fails = snow_fails(new_mm, rain_on_snow, state.swe_mm, site.up_deg, g);
+    let down = goes_down(fails, &mut state.snow_gone) * SNOW_PATHS;
+    let n = poisson_from_u(u01(dice, (day, "aval")), down);
+    if n > 0 {
         let minute = hours.minute(
             (u01(dice, (day, "avalm")) * n_h as f64).floor() as usize,
             day_min,
@@ -507,7 +518,7 @@ pub fn step_day(
             5,
             true,
             HazardKind::Avalanche {
-                n: 1,
+                n,
                 roll: u01(dice, (day, "avalw")),
             },
         );

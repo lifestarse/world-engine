@@ -1,7 +1,7 @@
 //! Lifespans and deaths (w1 3.4), and how the species of a person bends the human tables of this crate.
 //!
 //! Every table here is in human years. `PersonKind` reads it for the body of another species: the same maturity on
-//! both scales. A life ends by the mortality of its time (`life_table`), so children die where many children died.
+//! both scales. A life ends by the mortality of its people (`life_table`), so many children die.
 use crate::det::{person_id, stream, D_LIFE};
 use crate::events::SimEvent;
 use crate::oracles::WorldOracles;
@@ -9,7 +9,6 @@ use crate::origin::GEN_MOTHER_Y;
 use crate::sky::{RoomWarmth, HEARTH_C};
 use crate::state::{PersonCore, Relation, SiteState, WorldState};
 use crate::vital::{FERTILE_FROM_Y, FERTILE_TO_Y};
-use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use we_body::profile::{population_params, HeatEnds, PopulationParams, FOOD_MAX};
 use we_contracts::genesis::{can_use_fire, TechTier};
@@ -23,6 +22,7 @@ use we_core::time::{Instant, MINUTES_PER_YEAR};
 use we_cosmos::life::biology::Timing;
 use we_cosmos::life::service::{profile_sexes, timing_of};
 use we_cosmos::life::species::{human_profile, is_template, HUMAN};
+use we_society::people::{self, Siler};
 
 /// The oldest age a human may be made with, years. Another species: `PersonKind::max_age_y`.
 pub const MAX_HUMAN_AGE_Y: f64 = 120.0;
@@ -247,7 +247,7 @@ pub fn human_age(or: &WorldOracles, core: &PersonCore, at: Instant) -> f64 {
 }
 
 /// \[NEW\] \[unverified\] Age up to which a child is tended, human years: it does not shop, cook or go anywhere by itself.
-const TENDED_Y: f64 = 6.0;
+pub(crate) const TENDED_Y: f64 = 6.0;
 
 /// \[NEW\] A child too small to look after itself: its household feeds, waters and washes it, and it decides nothing.
 pub fn tended(or: &WorldOracles, core: &PersonCore, at: Instant) -> bool {
@@ -385,93 +385,76 @@ const CHILDHOOD_ILLNESS: &str = "childhood_illness";
 const ILLNESS: &str = "illness";
 const OLD_AGE: &str = "old_age";
 
-/// \[NEW\] Mortality at an age, per year (Siler 1979): `a1 exp(-b1 x) + a2 + a3 exp(b3 x)`, the young, the accidents of
-/// every age, the old. Human years.
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub struct Siler {
-    pub a1: f64,
-    pub b1: f64,
-    pub a2: f64,
-    pub a3: f64,
-    pub b3: f64,
-}
-
-impl Siler {
-    /// The hazard summed from birth to age `x`.
-    pub fn hazard_to(self, x: f64) -> f64 {
-        self.a1 / self.b1 * (1.0 - math::exp(-self.b1 * x))
-            + self.a2 * x
-            + self.a3 / self.b3 * (math::exp(self.b3 * x) - 1.0)
-    }
-    /// \[NEW\] What takes a life at age `x` by this table: `u`, one draw in 0..1, falls to one of its three hazards by
-    /// their shares at that age. The last one is called age only where it is the largest of the three: before, those who
-    /// die of a failing body die ill.
-    pub fn cause_at(self, x: f64, u: f64) -> &'static str {
-        let child = self.a1 * math::exp(-self.b1 * x);
-        let old = self.a3 * math::exp(self.b3 * x);
-        let at = u * (child + self.a2 + old);
-        if at < child {
-            CHILDHOOD_ILLNESS
-        } else if at < child + self.a2 || old < child || old < self.a2 {
-            ILLNESS
-        } else {
-            OLD_AGE
-        }
-    }
-    /// Share of the born alive at age `x`.
-    pub fn survival(self, x: f64) -> f64 {
-        math::exp(-self.hazard_to(x))
+/// \[NEW\] What takes a life at age `x` by the table `t`: `u`, one draw in 0..1, falls to one of its three hazards by their
+/// shares at that age. The last one is called age only where it is the largest of the three: before, those who die of a
+/// failing body die ill.
+fn cause_at(t: Siler, x: f64, u: f64) -> &'static str {
+    let child = t.a1 * math::exp(-t.b1 * x);
+    let old = t.a3 * math::exp(t.b3 * x);
+    let at = u * (child + t.a2 + old);
+    if at < child {
+        CHILDHOOD_ILLNESS
+    } else if at < child + t.a2 || old < child || old < t.a2 {
+        ILLNESS
+    } else {
+        OLD_AGE
     }
 }
 
-/// Mortality by technology \[NEW\] \[unverified\] except the first row, which is the average of hunter-gatherers of
-/// Gurven and Kaplan 2007. Life expectancy at birth: 30.8, 32.0, 33.0, 34.2, 39.0, 49.8, 75.7 years. Deaths by the
-/// illness, wounds and disasters the engine simulates come on top: a small double count \[unverified\].
+/// \[NEW\] Mortality of those who live now. Without medicine it is that of a people that holds its number
+/// (`we_society::people`): it does not know the epoch. Where there is medicine it is a table \[unverified\], life
+/// expectancy at birth 49.8 and 75.7 years. Deaths by the wounds and disasters the engine simulates come on top.
 pub fn life_table(tech: TechTier) -> Siler {
     let (a1, b1, a2, a3, b3) = match tech {
-        TechTier::Neolithic => (0.422, 1.131, 0.0130, 1.47e-4, 0.086),
-        TechTier::Bronze => (0.400, 1.100, 0.0120, 1.40e-4, 0.087),
-        TechTier::Iron => (0.380, 1.080, 0.0115, 1.35e-4, 0.087),
-        TechTier::Medieval => (0.360, 1.050, 0.0105, 1.30e-4, 0.088),
-        TechTier::EarlyModern => (0.300, 1.050, 0.0085, 1.10e-4, 0.089),
         TechTier::Industrial => (0.180, 1.000, 0.0050, 0.80e-4, 0.091),
         TechTier::Modern => (0.007, 1.000, 0.0004, 0.20e-4, 0.103),
+        _ => return people::even_table(),
     };
     Siler { a1, b1, a2, a3, b3 }
 }
 
-/// Age nobody passes in the table, human years.
-const TABLE_END_Y: f64 = 150.0;
-/// Growth a settlement is meant to have, per year \[unverified\] (pre-industrial long run: about 1 per mille).
-pub const GROWTH_Y: f64 = 0.001;
-/// Age distance of mother and child used with it, years.
-const GENERATION_Y: f64 = 29.0;
-
-/// Partnered share of the women of an age, as the marriage rule of `vital` makes it: rises from 0 at 18 to 0.8 at 28.
-fn wed_share(age: f64) -> f64 {
-    0.8 * ((age - 18.0) / 10.0).clamp(0.0, 1.0)
+/// \[NEW\] Mortality of one who is followed by name: his body meets the germs itself (`illness`) and dies of them itself, so
+/// the usual dead of the germs are not in the span drawn for him. Those of a germ that comes once in a life go out of the
+/// part of the young, those of one that comes again out of the part of every age. The nameless die by the whole table.
+fn own_table(tech: TechTier) -> Siler {
+    static OWN: LazyLock<Siler> = LazyLock::new(|| {
+        let t = people::even_table();
+        let (born, _) = people::births_deaths(people::even_fed());
+        let (once, again) = we_society::plague::usual_dead();
+        // Dead for each of the born, of the `a1 / b1` whom the first years take.
+        let young = (1.0 - once / born * t.b1 / t.a1).max(0.0);
+        Siler {
+            a1: t.a1 * young,
+            a2: (t.a2 - again).max(0.0),
+            ..t
+        }
+    });
+    if tech < TechTier::Industrial {
+        *OWN
+    } else {
+        life_table(tech)
+    }
 }
 
-static BIRTH_RATE: LazyLock<BTreeMap<TechTier, f64>> = LazyLock::new(|| {
-    TechTier::ALL
-        .iter()
-        .map(|t| {
-            let table = life_table(*t);
-            // Midpoints of quarter years from 16 to 45: 116 steps.
-            let lived: f64 = (0..116)
-                .map(|k| 16.125 + 0.25 * f64::from(k))
-                .map(|a| table.survival(a) * wed_share(a) * 0.25)
-                .sum();
-            // 0.5: half of the children are girls.
-            (*t, math::exp(GROWTH_Y * GENERATION_Y) / (0.5 * lived))
-        })
-        .collect()
-});
+/// Age nobody passes in the table, human years.
+const TABLE_END_Y: f64 = 150.0;
 
-/// \[NEW\] Births per partnered fertile woman and human year with which a settlement of that technology holds its number
-/// against `life_table`: 0.2715, 0.2600, 0.2524, 0.2419, 0.2129, 0.1693, 0.1203.
+/// Growth of a people with machines, per year \[unverified\], and the age distance of mother and child used with it, years.
+const GROWTH_Y: f64 = 0.001;
+const GENERATION_Y: f64 = 29.0;
+
+/// \[NEW\] Births per partnered fertile woman and human year with which a people holds its number against `life_table`. What
+/// her own hunger takes from it is in her body (`vital`).
 pub fn birth_rate(tech: TechTier) -> f64 {
-    BIRTH_RATE[&tech]
+    static MACHINES: LazyLock<[f64; 2]> = LazyLock::new(|| {
+        [TechTier::Industrial, TechTier::Modern]
+            .map(|t| math::exp(GROWTH_Y * GENERATION_Y) * people::births_even(life_table(t)))
+    });
+    match tech {
+        TechTier::Industrial => MACHINES[0],
+        TechTier::Modern => MACHINES[1],
+        _ => people::births_wed(people::even_fed()),
+    }
 }
 
 /// \[NEW\] Age at which a child takes up a trade, human years \[unverified\]: 12, and 14 where machines work.
@@ -528,7 +511,7 @@ pub fn contact_years(
 /// -ln u, u one keyed draw of the person. A pure function of its arguments, so a lazily materialised resident
 /// (w1 8.5) gets the span it would have drawn at genesis.
 pub fn span_of(kind: &PersonKind, seed: WorldSeed, pid: PersonId, tech: TechTier, age: f64) -> f64 {
-    let t = life_table(tech);
+    let t = own_table(tech);
     let from = kind.human_years(age).clamp(0.0, TABLE_END_Y - 1.0);
     let goal = t.hazard_to(from) - math::ln(stream(seed, D_LIFE).sub(pid).unit_open("span"));
     kind.years(math::bisect(
@@ -549,7 +532,8 @@ pub fn cause_of_span(st: &WorldState, or: &WorldOracles, pid: PersonId) -> Strin
         .and_then(|p| Some((p, st.sites.get(p.core.site)?)));
     known
         .map_or(ILLNESS, |(p, s)| {
-            life_table(s.tech).cause_at(
+            cause_at(
+                own_table(s.tech),
                 human_age(or, &p.core, p.core.dies),
                 stream(st.seed, D_LIFE).sub(pid).unit("cause"),
             )
@@ -719,20 +703,21 @@ mod tests {
         })
     }
 
-    /// H(15) = 0.36/1.05 (1 - e^-15.75) + 0.0105 x 15 + 0.00013/0.088 (e^1.32 - 1) = 0.34286 + 0.15750 + 0.00405.
+    /// H(15) = 0.3014/1.05 (1 - e^-15.75) + 0.01458 x 15 + 0.00013/0.088 (e^1.32 - 1) = 0.28703 + 0.21866 + 0.00405.
     #[test]
     fn the_table_by_hand() {
         let t = life_table(TechTier::Medieval);
+        assert_eq!(t, life_table(TechTier::Neolithic));
         assert!(
-            (t.hazard_to(15.0) - 0.50441).abs() < 0.001,
+            (t.hazard_to(15.0) - 0.50974).abs() < 0.001,
             "{}",
             t.hazard_to(15.0)
         );
-        assert!((t.survival(15.0) - 0.604).abs() < 0.001);
-        // The half of the born is dead at 31.29, the half of those alive at 25 at 61.30.
-        assert!((t.hazard_to(31.29) - math::ln(2.0)).abs() < 0.002);
-        assert!((t.hazard_to(61.30) - t.hazard_to(25.0) - math::ln(2.0)).abs() < 0.002);
-        let rates = [0.2715, 0.2600, 0.2524, 0.2419, 0.2129, 0.1693, 0.1203];
+        assert!((t.survival(15.0) - 0.601).abs() < 0.001);
+        // The half of the born is dead at 26.88, the half of those alive at 25 at 57.50.
+        assert!((t.hazard_to(26.88) - math::ln(2.0)).abs() < 0.002);
+        assert!((t.hazard_to(57.50) - t.hazard_to(25.0) - math::ln(2.0)).abs() < 0.002);
+        let rates = [0.2544, 0.2544, 0.2544, 0.2544, 0.2544, 0.1693, 0.1203];
         for (tech, want) in TechTier::ALL.iter().zip(rates) {
             assert!(
                 (birth_rate(*tech) - want).abs() < 0.0005,
@@ -745,9 +730,14 @@ mod tests {
     #[test]
     fn children_die() {
         let kind = PersonKind::human();
+        let own = own_table(TechTier::Medieval);
+        assert_eq!(own, own_table(TechTier::Neolithic));
+        // The germs take their part of the followed through the body, not by the span.
+        let (at5, at15) = (own.survival(5.0), own.survival(15.0));
+        assert!(at5 > 0.698 && at15 > 0.601 && at15 < 0.8, "{at5} {at15}");
         for (tech, at5, at15) in [
-            (TechTier::Neolithic, 0.645, 0.564),
-            (TechTier::Medieval, 0.674, 0.604),
+            (TechTier::Neolithic, at5, at15),
+            (TechTier::Medieval, at5, at15),
             (TechTier::Modern, 0.991, 0.986),
         ] {
             let spans: Vec<f64> = (0..20_000)
@@ -766,7 +756,7 @@ mod tests {
     #[test]
     fn a_span_is_conditional_on_the_age() {
         let kind = PersonKind::human();
-        let t = life_table(TechTier::Medieval);
+        let t = own_table(TechTier::Medieval);
         let spans: Vec<f64> = (0..20_000)
             .map(|i| span_of(&kind, SEED, PersonId(i), TechTier::Medieval, 60.0))
             .collect();

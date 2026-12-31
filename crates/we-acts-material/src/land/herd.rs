@@ -11,6 +11,10 @@ use we_core::rng::{Domain, Stream};
 const BORN: Domain = Domain("land.herd.born");
 /// Newborn animals have their number from a draw: this bit keeps it apart from what the world counts and from the wild.
 const BORN_BIT: u64 = 1 << 62;
+/// The number of a beast that was born with people, out of a draw.
+pub fn beast_number(key: Stream) -> CreatureId {
+    CreatureId((key.u64("id") >> 2) | BORN_BIT)
+}
 /// What a mean animal burns at rest in a day, kcal, for a mass of 1 kg (Kleiber 1932), and the power of the mass.
 const REST_KCAL: f64 = 70.0;
 const REST_EXP: f64 = 0.75;
@@ -42,8 +46,24 @@ const CARRIES_EXP: f64 = 0.25;
 const LITTER_KG: f64 = 0.3;
 const LITTER_EXP: f64 = 0.75;
 const LITTER_MOST: f64 = 0.15;
-/// She gives milk for so many times the days she carried \[A\].
+/// She gives milk for so many times the days she carried. For it and for the young in her she pays with her own fat above this
+/// part of a full store \[A\]; below it she rather loses the young than herself.
 const MILK_TIMES: f64 = 1.2;
+const OWN_FAT: f64 = 0.2;
+/// \[A\] Of a kind some burn so much less or more than the mean: in a lean winter not all of them die on one day, and those
+/// who are left have more.
+const DIFFER: f64 = 0.15;
+/// \[A\] The part of its growth that one without fat for the winter puts into fat.
+const FATTENS: f64 = 0.25;
+/// \[A\] A young one in her that fell behind grows at most so many times faster than the mean; one born with less than half
+/// of its weight does not live.
+const CATCHES_UP: f64 = 2.0;
+/// \[A\] Young are born into the part of the year whose next half is nearly the greenest: a kind whose mothers conceived at
+/// another time lost its young in the lean season, so none of them is left.
+const GREEN_ENOUGH: f64 = 0.9;
+/// \[A\] Of those who die of age few die young: the danger grows with this power of the age less one, and half are dead
+/// shortly before the life of the kind.
+const AGE_POWER: f64 = 8.0;
 
 /// The body of a tame animal.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -109,12 +129,10 @@ pub enum HerdNews {
     },
 }
 
-/// Lean flesh as matter, g.
-fn flesh(kg: f64) -> Matter {
-    let lean = &we_contracts::makeup::data().bodies.lean;
-    let known: f64 = lean.values().sum();
-    let rows = lean.iter().map(|(k, share)| (k.as_str(), share * kg));
-    Matter::in_things(rows.chain([("protein", (1.0 - known).max(0.0) * kg)]))
+/// Lean flesh with its bones as matter, g, by the make of the kind.
+fn flesh(card: &AnimalCard, kg: f64) -> Matter {
+    let lean = card.lean();
+    Matter::in_things(lean.iter().map(|(k, share)| (k.as_str(), share * kg)))
 }
 fn fat(kg: f64) -> Matter {
     Matter::in_things([("fat", kg)])
@@ -126,7 +144,7 @@ fn wool(kg: f64) -> Matter {
     Matter::in_spec("wool", kg).unwrap_or(Matter::NONE)
 }
 /// Heat of plants for each g of carbon in them, kcal.
-fn kcal_g_c() -> f64 {
+pub(super) fn kcal_g_c() -> f64 {
     table().web.plant_kcal_kg / Matter::in_things([("dry_wood", 1.0)]).c
 }
 fn milk_kcal_kg() -> f64 {
@@ -139,7 +157,7 @@ fn milk_kcal_kg() -> f64 {
 impl HerdBody {
     /// One of so many kg as it comes to people: neither fat nor thin.
     pub fn of(sp: &str, card: AnimalCard, kg: f64, age_y: f64, stands: EntityId) -> HerdBody {
-        let fat_kg = we_contracts::makeup::data().bodies.beast_fat * kg;
+        let fat_kg = card.fat_part() * kg;
         HerdBody {
             sp: sp.to_string(),
             card,
@@ -172,7 +190,7 @@ impl HerdBody {
     }
     /// Flesh, fat, young and fleece.
     fn own(&self) -> Matter {
-        let mut m = flesh(self.lean_kg + self.carries_kg);
+        let mut m = flesh(&self.card, self.lean_kg + self.carries_kg);
         m.add(fat(self.fat_kg));
         m.add(wool(self.fleece_kg));
         m
@@ -183,13 +201,19 @@ impl HerdBody {
     }
     /// Lean flesh of a grown one of its kind.
     fn full_kg(&self) -> f64 {
-        self.card.kg * (1.0 - we_contracts::makeup::data().bodies.beast_fat)
+        self.card.kg * (1.0 - self.card.fat_part())
     }
     pub fn grown(&self) -> bool {
         self.lean_kg >= 0.8 * self.full_kg()
     }
+    /// Whether one dies of its age today, by a draw of 0..1.
+    fn worn_out(&self, draw: f64) -> bool {
+        let life = self.card.life_y.max(0.01) * 365.25;
+        let past = |d: f64| math::powf(d / life, AGE_POWER);
+        draw < 1.0 - math::exp(past(self.age_d - 1.0) - past(self.age_d))
+    }
     /// What it burns in a day, kcal. Cold blood burns less, whatever the weather \[A\].
-    fn need_kcal(&self, harnessed: bool) -> f64 {
+    pub(super) fn need_kcal(&self, harnessed: bool) -> f64 {
         let web = &table().web;
         let blood = self.card.warm + (1.0 - self.card.warm) * web.cold_need;
         let way = if harnessed { 1.0 } else { TAME_WAY };
@@ -203,7 +227,8 @@ impl HerdBody {
     }
     /// It can conceive: a grown female with fat to spare.
     fn ready(&self) -> bool {
-        let free = self.carried_d <= 0.0 && self.milk_d <= 0.0;
+        // With a big one at her side she can, with a small one she cannot.
+        let free = self.carried_d <= 0.0 && self.milk_d <= 0.5 * MILK_TIMES * self.carries_days();
         self.female && free && self.grown() && self.fat_kg >= 0.4 * FAT_FULL * self.lean_kg
     }
 }
@@ -245,6 +270,8 @@ enum Bite {
     Grass,
     /// Low leaves of trees and bushes.
     Twigs,
+    /// The hay that people stacked where it stands.
+    Stack,
     /// Dead stalks, when there is nothing better.
     Dry,
 }
@@ -261,12 +288,15 @@ impl LandStore {
         self.herd_book.gone.add(body.matter());
         Some(body)
     }
-    /// The matter in the herds less what their book gave: 0 but for the last digits.
+    /// The matter in the herds and their hay less what their book gave: 0 but for the last digits.
     pub fn herd_gap(&self) -> Matter {
         let b = &self.herd_book;
         let mut m = Matter::NONE;
         for body in self.herd.values().filter_map(|r| r.body.as_ref()) {
             m.add(body.matter());
+        }
+        for hay in self.hay.values() {
+            m.add(*hay);
         }
         for (x, sign) in [
             (b.came, -1.0),
@@ -309,6 +339,13 @@ impl LandStore {
     /// It bites off so much of what is on a place, g in all, as far as it is there and can be reached. Off a ground nobody
     /// knows there is nothing.
     fn bite(&mut self, place: &EntityId, want: Matter, what: Bite) -> Matter {
+        if what == Bite::Stack {
+            let at = self.ground_of(place).clone();
+            let Some(hay) = self.hay.get_mut(&at).filter(|h| h.c > 0.0) else {
+                return Matter::NONE;
+            };
+            return hay.take(want.c / hay.c);
+        }
         if !self.plots.contains_key(self.ground_of(place)) {
             return Matter::NONE;
         }
@@ -316,24 +353,70 @@ impl LandStore {
             let most = match what {
                 Bite::Grass => g.grass.leaf.c - STUBBLE_C,
                 Bite::Twigs => TWIGS_A_DAY * g.trees.leaf.c,
-                Bite::Dry => f64::INFINITY,
+                Bite::Stack | Bite::Dry => f64::INFINITY,
             };
             let part = (most.max(0.0) / m.c.max(1e-12)).min(1.0);
             let m = m.times(part);
             part * match what {
                 Bite::Grass => g.pick(m, false),
                 Bite::Twigs => g.pick(m, true),
-                Bite::Dry => earth::dry_stalks(g, m),
+                Bite::Stack | Bite::Dry => earth::dry_stalks(g, m),
             }
         });
         want.times(got)
     }
-    fn dung_on(&mut self, place: &EntityId, m: Matter) {
+    pub(super) fn dung_on(&mut self, place: &EntityId, m: Matter) {
         let place = self.ground_of(place).clone();
         let p = self.plot(&place);
         let area = p.area_m2.max(1.0);
         p.ground.spread(m.times(1.0 / area));
         self.herd_book.dung.add(m);
+    }
+}
+
+impl LandStore {
+    /// The days of a year.
+    pub(super) fn year(&self) -> f64 {
+        if self.year_d > 0.0 {
+            self.year_d
+        } else {
+            365.25
+        }
+    }
+    /// The beasts and those who keep them know how green each part of the year is where they graze.
+    fn see_green(&mut self, day: i64) {
+        let year_d = self.year();
+        let grounds: BTreeSet<EntityId> = (self.herd.values())
+            .filter_map(|r| r.body.as_ref())
+            .map(|b| {
+                self.ground_of(b.range.as_ref().unwrap_or(&b.stands))
+                    .clone()
+            })
+            .collect();
+        for at in grounds {
+            if let Some(p) = self.plots.get_mut(&at) {
+                p.see_green(day, year_d);
+            }
+        }
+    }
+    /// Whether young conceived today come when the land gets green.
+    fn time_to_conceive(&self, b: &HerdBody, day: i64) -> bool {
+        let at = self.ground_of(b.range.as_ref().unwrap_or(&b.stands));
+        let Some(p) = self.plots.get(at) else {
+            return true;
+        };
+        let born = day + b.carries_days() as i64;
+        p.half_year_green(born, self.year()) >= GREEN_ENOUGH
+    }
+    /// Whether the lean season has just begun on a ground; where none is lean, a new year.
+    pub(super) fn grows_lean(&self, range: &EntityId, day: i64) -> bool {
+        let p = self.plots.get(self.ground_of(range));
+        p.is_some_and(|p| p.lean_begins(2.0 * STUBBLE_C, day, self.year()))
+    }
+    /// The part of the year that is lean where a beast grazes: too little stands there to be bitten off.
+    pub(super) fn lean_days(&self, range: &EntityId) -> f64 {
+        let p = self.plots.get(self.ground_of(range));
+        p.map_or(0.0, |p| p.lean_part(2.0 * STUBBLE_C) * self.year())
     }
 }
 
@@ -347,6 +430,7 @@ pub fn herd_day(store: &mut LandStore, day: i64) {
         return;
     }
     ids.sort();
+    store.see_green(day);
     let sires: BTreeSet<(EntityId, String)> = (store.herd.values())
         .filter(|r| !r.dead)
         .filter_map(|r| r.body.as_ref())
@@ -361,23 +445,24 @@ pub fn herd_day(store: &mut LandStore, day: i64) {
             store.herd.insert(id, rec);
             continue;
         };
-        let sire = sires.contains(&(b.stands.clone(), b.sp.clone()));
-        let young = body_day(store, b, rec.harnessed, sire);
+        let sire =
+            sires.contains(&(b.stands.clone(), b.sp.clone())) && store.time_to_conceive(b, day);
+        let own = Stream::root(WorldSeed(number(&id))).domain(BORN);
+        let burns = 1.0 + DIFFER * (2.0 * own.unit("burns") - 1.0);
+        let draw = own.sub(day);
+        let young = body_day(store, b, burns, rec.harnessed, sire);
         let dies = if b.lean_kg < DIES * b.best_kg {
             Some("hunger")
         } else {
-            (b.age_d > b.card.life_y * 365.25).then_some("age")
+            b.worn_out(draw.unit("age")).then_some("age")
         };
         let mother = b.clone();
         let owner = rec.owner;
         rec.dead = dies.is_some();
         store.herd.insert(id.clone(), rec);
         for (n, kg) in young.into_iter().enumerate() {
-            let key = Stream::root(WorldSeed(number(&id)))
-                .domain(BORN)
-                .sub(day)
-                .sub(n as u64);
-            let one = CreatureId((key.u64("id") >> 2) | BORN_BIT);
+            let key = draw.sub(n as u64);
+            let one = beast_number(key);
             let child = EntityId::Actor(ActorId::Creature(one));
             let body = HerdBody {
                 age_d: 0.0,
@@ -426,16 +511,23 @@ fn number(id: &EntityId) -> u64 {
     }
 }
 
-/// One day of one body. Gives the lean mass of each young it bears; their matter has left it.
-fn body_day(store: &mut LandStore, b: &mut HerdBody, harnessed: bool, sire: bool) -> Vec<f64> {
+/// One day of one body, which `burns` so much of what its kind does. Gives the lean mass of each young it bears; their matter has left it.
+fn body_day(
+    store: &mut LandStore,
+    b: &mut HerdBody,
+    burns: f64,
+    harnessed: bool,
+    sire: bool,
+) -> Vec<f64> {
     let web = &table().web;
-    let need = b.need_kcal(harnessed);
+    let need = burns * b.need_kcal(harnessed);
     let unit = kcal_g_c();
     let (flesh_kcal, fat_kcal) = (web.flesh_kcal_kg / TO_FLESH, FAT_KCAL / TO_MILK);
     let milk_kcal = milk_kcal_kg() / TO_MILK;
     // What it would put on today, kg.
     let fetus = if b.carried_d > 0.0 {
-        (b.litter_kg() / b.carries_days()).min((b.litter_kg() - b.carries_kg).max(0.0))
+        let a_day = b.litter_kg() / b.carries_days();
+        (a_day * b.carried_d - b.carries_kg).clamp(0.0, CATCHES_UP * a_day)
     } else {
         0.0
     };
@@ -473,6 +565,7 @@ fn body_day(store: &mut LandStore, b: &mut HerdBody, harnessed: bool, sire: bool
     for (feed, digests, what) in [
         (hay, web.digests_plants, Bite::Grass),
         (hay, web.digests_plants, Bite::Twigs),
+        (hay, web.digests_plants, Bite::Stack),
         (straw, web.digests_dead, Bite::Dry),
     ] {
         let Some(one) = feed else { continue };
@@ -484,7 +577,10 @@ fn body_day(store: &mut LandStore, b: &mut HerdBody, harnessed: bool, sire: bool
                 continue;
             }
             let got = store.bite(&place, one.times(kg), what);
-            store.herd_book.grazed.add(got);
+            // The hay is in the book since it was mown.
+            if what != Bite::Stack {
+                store.herd_book.grazed.add(got);
+            }
             if n > 0 {
                 out_c += got.c;
             }
@@ -495,6 +591,14 @@ fn body_day(store: &mut LandStore, b: &mut HerdBody, harnessed: bool, sire: bool
     let before = b.own();
     let mut milked = 0.0;
     let mut left = meals.kcal - need;
+    // A mother pays for the young in her and for their milk with her own fat when her food does not.
+    let lacks = fetus * flesh_kcal + udder * milk_kcal - left;
+    if fetus + udder > 0.0 && lacks > 0.0 {
+        let spare = (b.fat_kg - OWN_FAT * FAT_FULL * b.lean_kg).max(0.0);
+        let kg = (lacks / FAT_KCAL).min(spare);
+        b.fat_kg -= kg;
+        left += kg * FAT_KCAL;
+    }
     if left < 0.0 {
         let mut lacks = -left;
         let mut burn = |kg: &mut f64, kcal_kg: f64| {
@@ -502,8 +606,12 @@ fn body_day(store: &mut LandStore, b: &mut HerdBody, harnessed: bool, sire: bool
             *kg -= gone;
             lacks -= gone * kcal_kg;
         };
+        let own = b.fat_kg.min(OWN_FAT * FAT_FULL * b.lean_kg);
+        b.fat_kg -= own;
         burn(&mut b.fat_kg, FAT_KCAL);
         burn(&mut b.carries_kg, web.flesh_kcal_kg);
+        b.fat_kg += own;
+        burn(&mut b.fat_kg, FAT_KCAL);
         burn(&mut b.lean_kg, web.flesh_kcal_kg);
     } else {
         // Each takes of what the one before left: heat, nitrogen, phosphorus.
@@ -519,9 +627,12 @@ fn body_day(store: &mut LandStore, b: &mut HerdBody, harnessed: bool, sire: bool
             has.add(one.times(-kg));
             kg
         };
-        b.carries_kg += grow(fetus, flesh(1.0), flesh_kcal);
+        b.carries_kg += grow(fetus, flesh(&b.card, 1.0), flesh_kcal);
         milked = grow(udder, milk(1.0), milk_kcal);
-        b.lean_kg += grow(lean, flesh(1.0), flesh_kcal);
+        if fatter > 0.5 * FAT_FULL * b.lean_kg {
+            b.fat_kg += grow(FATTENS * (meals.kcal - need) / fat_kcal, fat(1.0), fat_kcal);
+        }
+        b.lean_kg += grow(lean, flesh(&b.card, 1.0), flesh_kcal);
         let fleece = b.card.wool_kg(b.lean_kg);
         let coat = (fleece / FLEECE_DAYS).min((fleece - b.fleece_kg).max(0.0));
         b.fleece_kg += grow(coat, wool(1.0), PROTEIN_KCAL / TO_FLESH);
@@ -556,11 +667,11 @@ fn body_day(store: &mut LandStore, b: &mut HerdBody, harnessed: bool, sire: bool
         b.carried_d += 1.0;
         if b.carried_d > b.carries_days() {
             let one = b.litter_kg() / b.card.litter.max(1.0);
-            let n = (b.carries_kg / one + 0.05) as usize;
+            let n = (b.carries_kg / one).round() as usize;
             // As many as she could feed; what is left over is lost.
             young = vec![one.min(b.carries_kg / n.max(1) as f64); n];
             let born: f64 = young.iter().sum();
-            dung.add(flesh(b.carries_kg - born));
+            dung.add(flesh(&b.card, b.carries_kg - born));
             (b.carries_kg, b.carried_d) = (0.0, 0.0);
             if n > 0 {
                 b.milk_d = MILK_TIMES * b.carries_days();

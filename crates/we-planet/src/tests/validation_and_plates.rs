@@ -401,6 +401,7 @@ pub(super) fn random_overrides_over_accepted_ranges_generate() {
                 "co2_factor" => ov.co2_factor = Some(v),
                 "continental_fraction" => ov.continental_fraction = Some(v),
                 "rad_factor" => ov.rad_factor = Some(v),
+                "neighbour_life_gyr" => ov.neighbour_life_gyr = Some(v),
                 "star_luminosity" => ov.star_luminosity = Some(v),
                 "star_radius" => ov.star_radius = Some(v),
                 "star_teff" => ov.star_teff = Some(v),

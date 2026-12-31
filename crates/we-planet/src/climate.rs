@@ -8,6 +8,7 @@
 
 use crate::consts::{SIGMA, S_E};
 use crate::grid::{dot, Grid};
+use crate::ocean::{self, Ocean};
 use crate::records::*;
 use std::collections::VecDeque;
 use we_core::math::{self, clamp, powf, sqrt};
@@ -32,6 +33,8 @@ pub struct Climate {
     pub hadley_deg: f64,
     /// Lapse rate used for elevation, K/km.
     pub lapse_k_per_km: f64,
+    /// \[NEW\] What the sea carries; None where no water is liquid.
+    pub ocean: Option<Ocean>,
 }
 
 impl Climate {
@@ -142,6 +145,18 @@ pub fn mean_rain_mm(t_k: f64, sea_share: f64) -> f64 {
     clamp(1000.0 * math::exp(0.03 * (t_k - 288.0)), 30.0, 3000.0) * (0.15 + 0.85 * sea_share)
 }
 
+/// Range of the tides of the Earth as [`Body::tide_range_m`] counts it, m.
+const EARTH_TIDE_M: f64 = 1.05;
+/// The air holds so much less vapour for each kelvin.
+const HOLDS_LESS: f64 = 0.065;
+
+/// Vapour that water gives to the air at a heat in K, against that at 288 K: cold air takes little, and where it is warm the light
+/// bounds it.
+fn gives_off(t_k: f64) -> f64 {
+    let takes = clamp(math::exp(0.065 * (t_k - 288.0)), 0.02, 1.0e3);
+    2.0 * takes / (1.0 + takes)
+}
+
 /// Climate of every cell.
 pub fn make_climate(
     g: &Grid,
@@ -240,25 +255,20 @@ pub fn make_climate(
             *v -= drop;
         }
     }
-    let mean: f64 = (0..n).map(|i| tm[i] * g.frac[i]).sum();
-    let shift = (ts - mean) * if locked { carry } else { 1.0 }; // re-anchor the global mean
     let cap = t_boil - 1.0;
     let fix = |v: f64, s: bool| {
-        let x = 30.0f64.max(v + shift);
+        let x = 30.0f64.max(v);
         if s {
             x.min(cap)
         } else {
             x
         }
     };
-    for i in 0..n {
-        tm[i] = fix(tm[i], sea[i]);
-        tj[i] = fix(tj[i], sea[i]);
-        td[i] = fix(td[i], sea[i]);
-        for v in &mut months[i] {
-            *v = fix(*v, sea[i]);
-        }
-    }
+    // How far the mean of the cells stands off the heat of the whole.
+    let off = |tm: &[f64]| {
+        let mean: f64 = (0..n).map(|i| tm[i] * g.frac[i]).sum();
+        (ts - mean) * if locked { carry } else { 1.0 }
+    };
 
     // circulation
     let hadley = clamp(
@@ -321,7 +331,6 @@ pub fn make_climate(
     }
 
     // precipitation (only with condensed water)
-    let mut precip = vec![0.0; n];
     let conv_at = |lat: f64, x: f64, itcz: f64| -> f64 {
         if locked {
             0.25 + 1.6 * x.max(0.0)
@@ -332,11 +341,15 @@ pub fn make_climate(
             1.6 * math::exp(-(q * q)) + 0.9 * math::exp(-(r * r)) + 0.15 // ITCZ + storm track
         }
     };
-    if wet {
+    let rain_at = |tm: &[f64]| -> Vec<f64> {
+        let mut precip = vec![0.0; n];
+        if !wet {
+            return precip;
+        }
         let mut src = vec![0.0; n];
         let mut rate = vec![0.0; n];
         for i in 0..n {
-            let ev = clamp(math::exp(0.06 * (tm[i] - 288.0)), 0.02, 6.0);
+            let ev = gives_off(tm[i]);
             src[i] = if sea[i] { ev } else { 0.32 * ev };
             let conv = conv_at(g.lat[i], g.xyz[i][0], 0.0);
             let hi = h[i].max(0.0);
@@ -353,6 +366,12 @@ pub fn make_climate(
             if lift < 0.0 {
                 r *= 0.6; // rain shadow
             }
+            // Air that comes to a colder country cannot hold what it brought.
+            let cools: f64 = up[i]
+                .iter()
+                .map(|&(j, a)| a * (tm[j as usize] - tm[i]))
+                .sum();
+            r += 1.0 - math::exp(-HOLDS_LESS * cools.max(0.0));
             rate[i] = clamp(r, 0.02, 0.9);
         }
         let mut m = src.clone();
@@ -376,6 +395,88 @@ pub fn make_climate(
                 *x = 8000.0f64.min(*x * scale);
             }
         }
+        precip
+    };
+    // What is left of the rain after sun and plants [ATTR: Turc 1954 / Pike 1964].
+    let runs_off = |p: f64, e: f64| {
+        if p <= 0.0 {
+            0.0
+        } else if e > 0.0 {
+            p - p * e / sqrt(p * p + e * e)
+        } else {
+            p
+        }
+    };
+    let shift = off(&tm);
+    let first: Vec<f64> = (0..n).map(|i| fix(tm[i] + shift, sea[i])).collect();
+    let mut precip = rain_at(&first);
+    let has_sea = sea.iter().any(|&s| s);
+    let ocean = (atm.water_state == WaterState::Liquid && has_sea).then(|| {
+        // The sea gives the air all that rains less what the land gives back; the rest comes home in the rivers.
+        let ev = |i: usize| gives_off(first[i]);
+        let of_sea = |f: &dyn Fn(usize) -> f64| -> f64 {
+            (0..n).filter(|&i| sea[i]).map(|i| f(i) * g.frac[i]).sum()
+        };
+        let rivers: f64 = (0..n)
+            .filter(|&i| !sea[i])
+            .map(|i| runs_off(precip[i], pet_mm_y(first[i] - 273.15)) * g.frac[i])
+            .sum();
+        let coast = |i: usize| f64::from(u8::from(g.nbr[i].iter().any(|&j| !sea[j as usize])));
+        let brings = rivers / of_sea(&coast).max(f64::MIN_POSITIVE);
+        let gives = (of_sea(&|i| precip[i]) + rivers) / of_sea(&ev);
+        let dries: Vec<f64> = (0..n)
+            .map(|i| {
+                if sea[i] {
+                    gives * ev(i) - precip[i] - brings * coast(i)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        // The salt came with the water, and stays when water is lost to the star.
+        let water_km3 = body.water_fraction * body.mass_earth * crate::consts::M_E / 1.0e12;
+        let salt = ocean::EARTH_SALT * (water_km3 / atm.surface_water_km3.max(1.0e-9)).max(1.0);
+        let ferrel = 88.0f64.min(2.0 * hadley);
+        let level: Vec<f64> = (0..n)
+            .map(|i| first[i] - 273.15 + lapse * h[i].max(0.0) / 1000.0)
+            .collect();
+        ocean::flow(&ocean::Moved {
+            g,
+            sea,
+            radius_m: body.radius_km * 1000.0,
+            turns: (!locked).then(|| (2.0 * math::PI / (body.rotation_h * 3600.0), hadley, ferrel)),
+            wind: (&wind_u, &wind_v),
+            up: &up,
+            pressure_bar: p_bar,
+            light: body.flux_earth,
+            tides: powf(body.tide_range_m / EARTH_TIDE_M, 2.0)
+                * (24.0 / body.rotation_h.max(1.0)).min(4.0),
+            t_c: &level,
+            dries_mm: &dries,
+            salt: salt.min(ocean::FULL_OF_SALT),
+        })
+    });
+    if let Some(o) = &ocean {
+        for (i, k) in o.warmer_k.iter().enumerate() {
+            tm[i] += k;
+            tj[i] += k;
+            td[i] += k;
+            for v in &mut months[i] {
+                *v += k;
+            }
+        }
+    }
+    let shift = off(&tm); // the currents carry heat and make none
+    for i in 0..n {
+        tm[i] = fix(tm[i] + shift, sea[i]);
+        tj[i] = fix(tj[i] + shift, sea[i]);
+        td[i] = fix(td[i] + shift, sea[i]);
+        for v in &mut months[i] {
+            *v = fix(*v + shift, sea[i]);
+        }
+    }
+    if ocean.is_some() {
+        precip = rain_at(&tm);
     }
     // [NEW] [unverified] monthly precipitation shares: the ITCZ follows half the sub-solar latitude
     let mut precip_share = vec![[1.0 / 12.0; 12]; n];
@@ -397,21 +498,7 @@ pub fn make_climate(
     }
     // PET and runoff
     let pet: Vec<f64> = tm.iter().map(|&t| pet_mm_y(t - 273.15)).collect();
-    let runoff: Vec<f64> = (0..n)
-        .map(|i| {
-            let p = precip[i];
-            if p <= 0.0 {
-                return 0.0;
-            }
-            let e = pet[i];
-            let aet = if e > 0.0 {
-                p * e / sqrt(p * p + e * e)
-            } else {
-                0.0
-            }; // [ATTR: Turc 1954 / Pike 1964]
-            p - aet
-        })
-        .collect();
+    let runoff: Vec<f64> = (0..n).map(|i| runs_off(precip[i], pet[i])).collect();
     Climate {
         tm,
         t_north_summer: tj,
@@ -425,5 +512,6 @@ pub fn make_climate(
         wind_v,
         hadley_deg: hadley,
         lapse_k_per_km: lapse,
+        ocean,
     }
 }

@@ -43,21 +43,24 @@ fn at_the_hour(st: &mut WorldState, or: &WorldOracles, r: &ActionRequest) {
 fn contest_world(seed: u64, or: &WorldOracles) -> (WorldState, PersonId, PersonId) {
     let (mut st, ids) = world(seed, or);
     let (me, other) = (ids[2], ids[1]);
-    st.people.get_mut(me).expect("me").mind.learned.extend([
-        (SkillId::STEALTH, 60),
-        (SkillId::DECEPTION, 60),
-        (SkillId::WRESTLING, 50),
-    ]);
-    st.people
-        .get_mut(other)
-        .expect("other")
-        .mind
-        .learned
-        .extend([
+    crate::tests::skilled(
+        &mut st,
+        me,
+        &[
+            (SkillId::STEALTH, 60),
+            (SkillId::DECEPTION, 60),
+            (SkillId::WRESTLING, 50),
+        ],
+    );
+    crate::tests::skilled(
+        &mut st,
+        other,
+        &[
             (SkillId::ATTENTION, 40),
             (SkillId::INSIGHT, 40),
             (SkillId::WRESTLING, 50),
-        ]);
+        ],
+    );
     let now = st.now;
     let seen = Effect::Learn {
         who: me,

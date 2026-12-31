@@ -1,30 +1,44 @@
-//! The inside of one person: traits, skills, mood, stress, event memory, morale (s07 2.2, 3.1-3.4).
+//! The inside of one person: nature, traits, skills, mood, stress, event memory, morale (s07 2.2, 3.1-3.4); and what a
+//! settlement of such minds keeps (`lore`).
 
+pub mod lore;
 pub mod mood;
 pub mod morale;
+pub mod nature;
 pub mod occupations;
 pub mod skills;
 pub mod traits;
 
-use crate::config::{MindConfig, MoodConfig};
-use crate::error::MindResult;
+use crate::config::MoodConfig;
+use crate::error::{MindError, MindResult};
+use crate::person::literacy::Literacy;
 use mood::{MemoryEvent, MoodAnchor, StressAnchor, Temper};
 use morale::FearAnchor;
+use nature::Nature;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use skills::{SkillSheet, Stock};
+use std::collections::BTreeMap;
 use we_contracts::keys::VerbKey;
 use we_core::id::{PersonId, PlaceId, WorldSeed};
 use we_core::scale::SkillId;
 
-/// The only stored mind data per person (s07 2.2). Traits, temper and the skill sheet are derived.
+/// \[A\] What one act that uses a skill, and is no work of hours, is worth of practice, hours.
+const ACT_HOURS: f64 = 0.25;
+
+/// The only stored mind data per person (s07 2.2). Traits, temper and the skill sheet are read off it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MindState {
-    /// Overrides of derived levels after growth or effects.
+    /// How he was born and what life made of him.
+    pub nature: Nature,
+    /// Hours of practice beyond those of plain living.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub learned: BTreeMap<SkillId, u8>,
-    /// Success marks awaiting the next sleep.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub marks: BTreeSet<SkillId>,
+    pub hours: BTreeMap<SkillId, Stock>,
+    /// Hours of practice since he slept: the next sleep makes them last.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub today: BTreeMap<SkillId, f64>,
+    /// Hours of lessons in letters.
+    #[serde(default)]
+    pub letters: Stock,
     pub mood: MoodAnchor,
     pub stress: StressAnchor,
     /// At most EVENTS_MAX, sorted by m.
@@ -33,13 +47,6 @@ pub struct MindState {
     /// [NEW] stored fear.
     #[serde(default)]
     pub fear: FearAnchor,
-    /// [NEW] minute of the last skill-decay pass (s07 8.10).
-    #[serde(default)]
-    pub skills_m: i64,
-    /// [NEW] s07 8.10: minute of the last successful use of each skill; decay only runs over the
-    /// unused span since then.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub used: BTreeMap<SkillId, i64>,
     /// \[NEW\] Whose need of help he knows of, his own or another's.
     #[serde(default, skip_serializing_if = "Alarm::is_none")]
     pub alarm: Alarm,
@@ -76,12 +83,20 @@ pub struct MoodChange {
 }
 
 impl MindState {
-    /// fresh(seed, pid, now): mood = temper, stress 0, nothing learned, no marks, no events.
+    /// A man of thirty years without a trade and without known parents.
     pub fn fresh(seed: WorldSeed, pid: PersonId, now: i64) -> MindState {
-        let t = mood::temper(seed, pid);
+        let born_m = now - 30 * we_core::time::STD_YEAR_MIN;
+        MindState::of(Nature::born(seed, pid, None, born_m, [None; 2]), now)
+    }
+
+    /// A mind of this nature at rest: what plain living taught it, no trade, no memories.
+    pub fn of(nature: Nature, now: i64) -> MindState {
+        let t = mood::temper(&nature);
         MindState {
-            learned: BTreeMap::new(),
-            marks: BTreeSet::new(),
+            nature,
+            hours: BTreeMap::new(),
+            today: BTreeMap::new(),
+            letters: Stock::default(),
             mood: MoodAnchor {
                 m: now,
                 p: t.p,
@@ -90,8 +105,6 @@ impl MindState {
             stress: StressAnchor { m: now, v: 0 },
             events: Vec::new(),
             fear: FearAnchor { m: now, v: 0.0 },
-            skills_m: now,
-            used: BTreeMap::new(),
             alarm: Alarm::default(),
         }
     }
@@ -156,8 +169,14 @@ impl MindState {
             weight: mood::weight(dp, da, dstress, cfg),
             dp: dp.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
         };
-        mood::remember(&mut self.events, ev.clone(), now, cfg);
+        self.nature.live(now, dp, dstress, who.is_some());
+        self.note(ev.clone(), now, cfg);
         (ch, Some(ev))
+    }
+
+    /// Keeps a memory; of more than his kind keeps the faintest go.
+    pub fn note(&mut self, ev: MemoryEvent, now: i64, cfg: &MoodConfig) {
+        mood::remember(&mut self.events, ev, now, &self.nature.card, cfg);
     }
 
     /// Appraise an emotion and feel it.
@@ -195,61 +214,147 @@ impl MindState {
         mood::feeling_for(&self.events, who, now, cfg)
     }
 
-    /// Record a successful use of skill `s` at `now`: a growth mark until the next sleep and the
-    /// last-use minute that stops decay (s07 3.2, 8.10). Unknown skill = error, nothing changed.
-    pub fn mark_used(&mut self, s: SkillId, now: i64) -> MindResult<()> {
-        skills::mark_success(&mut self.marks, s)?;
-        let u = self.used.entry(s).or_insert(now);
-        *u = (*u).max(now);
+    /// Current level of a skill; hours practised today count after the sleep.
+    pub fn level(&self, s: SkillId, now: i64) -> MindResult<u8> {
+        let i = skills::idx(s)?;
+        let practised = self.hours.get(&s).map_or(0.0, |x| x.at(&self.nature, now));
+        Ok(skills::level(i, practised, &self.nature, now))
+    }
+
+    /// The whole sheet at `now`. An unknown skill among his hours is an error.
+    pub fn sheet(&self, now: i64) -> MindResult<SkillSheet> {
+        for s in self.hours.keys() {
+            skills::idx(*s)?;
+        }
+        let mut out = SkillSheet([0; skills::N_SKILLS]);
+        for s in skills::all_skills() {
+            out.0[usize::from(s.0)] = self.level(s, now)?;
+        }
+        Ok(out)
+    }
+
+    /// Gives him the practice that makes this level now (authored persons, tests).
+    pub fn set_level(&mut self, s: SkillId, level: u8, now: i64) {
+        let h = skills::idx(s).map_or(0.0, |i| skills::hours_for(i, level, &self.nature, now));
+        self.hours.insert(s, Stock { h, m: now });
+    }
+
+    /// Hours at a skill. Unknown skill = error, nothing changed.
+    pub fn practise_skill(&mut self, s: SkillId, hours: f64) -> MindResult<()> {
+        skills::idx(s)?;
+        if hours > 0.0 {
+            *self.today.entry(s).or_insert(0.0) += hours;
+        }
         Ok(())
     }
 
-    /// \[NEW\] A day of work done: marks the first skill of the occupation as used at `now`. None = the table has no such
-    /// occupation or no skill for it. The one rule of the watched and of the closed-form day.
+    /// One act that used the skill.
+    pub fn mark_used(&mut self, s: SkillId) -> MindResult<()> {
+        self.practise_skill(s, ACT_HOURS)
+    }
+
+    /// Hours beside a teacher of this level.
+    pub fn lesson(&mut self, s: SkillId, hours: f64, teacher: u8, now: i64) -> MindResult<()> {
+        let mine = self.level(s, now)?;
+        self.practise_skill(s, skills::taught(hours, teacher, mine, &self.nature))
+    }
+
+    /// \[NEW\] Hours of work at a trade. The one rule of the watched and of the closed-form day.
     pub fn practise(
         &mut self,
         table: &occupations::OccupationTable,
         occupation: &str,
-        now: i64,
-    ) -> MindResult<Option<SkillId>> {
-        let Some(s) = table
-            .get(occupation)
-            .and_then(|r| r.skills.first())
-            .copied()
-        else {
-            return Ok(None);
-        };
-        self.mark_used(s, now)?;
-        Ok(Some(s))
+        hours: f64,
+    ) -> MindResult<()> {
+        for (s, part) in trade_parts(table, occupation) {
+            self.practise_skill(s, hours * part)?;
+        }
+        Ok(())
     }
 
-    /// Skill decay pass up to now (no-op unless enabled) [NEW 8.10]. Only the *unused* span decays:
-    /// for each learned skill the decay runs from max(last pass, last use) to now.
-    pub fn decay_skills(&mut self, derived: &skills::SkillSheet, now: i64, cfg: &MindConfig) {
-        if cfg.skills.decay && now > self.skills_m {
-            let keys: Vec<SkillId> = self.learned.keys().copied().collect();
-            for s in keys {
-                let from = self
-                    .skills_m
-                    .max(self.used.get(&s).copied().unwrap_or(i64::MIN));
-                if now <= from {
-                    continue;
-                }
-                let years = (now - from) as f64 / we_core::time::STD_YEAR_MIN as f64;
-                let mut one: BTreeMap<SkillId, u8> = [(s, self.learned[&s])].into_iter().collect();
-                skills::decay_learned(&mut one, derived, years, cfg.skills.decay_half_years);
-                match one.get(&s) {
-                    Some(v) => {
-                        self.learned.insert(s, *v);
-                    }
-                    None => {
-                        self.learned.remove(&s);
-                    }
-                }
+    /// \[NEW\] The years at a trade before anybody looked, at so many hours a year.
+    pub fn worked_before(
+        &mut self,
+        table: &occupations::OccupationTable,
+        occupation: &str,
+        years: f64,
+        hours_y: f64,
+        now: i64,
+    ) -> MindResult<()> {
+        if !(years.is_finite() && years >= 0.0) {
+            return Err(MindError::BadYears(years));
+        }
+        for (s, part) in trade_parts(table, occupation) {
+            skills::idx(s)?;
+            let left = skills::after_years(&self.nature, hours_y * part, years);
+            self.hours
+                .entry(s)
+                .or_default()
+                .add(&self.nature, now, left);
+        }
+        // Who lives by letters has learned them of somebody and has used them ever since.
+        if table.is_writer(Some(occupation)) {
+            self.letters = Stock {
+                h: 2.0 * skills::writer_hours(&self.nature),
+                m: now,
+            };
+        }
+        Ok(())
+    }
+
+    /// The hours of the day are made to last. Returns the levels gained.
+    pub fn sleep(&mut self, now: i64) -> Vec<(SkillId, u8)> {
+        let mut gains = Vec::new();
+        for (s, hours) in std::mem::take(&mut self.today) {
+            let Ok(before) = self.level(s, now) else {
+                continue;
+            };
+            self.hours
+                .entry(s)
+                .or_default()
+                .add(&self.nature, now, hours);
+            let gain = self.level(s, now).map_or(0, |l| l.saturating_sub(before));
+            if gain > 0 {
+                gains.push((s, gain));
             }
         }
-        self.skills_m = self.skills_m.max(now);
+        gains
     }
+
+    /// Hours of lessons in letters with one who writes.
+    pub fn letters_lesson(&mut self, hours: f64, now: i64) {
+        self.letters.add(&self.nature, now, hours);
+    }
+
+    /// How he knows letters: what his lessons have left him.
+    pub fn literacy(&self, now: i64) -> Literacy {
+        match skills::letters(self.letters.at(&self.nature, now), &self.nature) {
+            0 => Literacy::None,
+            1 => Literacy::Syllables,
+            2 => Literacy::Reads,
+            _ => Literacy::Writes,
+        }
+    }
+}
+
+/// \[A\] The skills of a trade with the part of its hours each gets: the first has half of them, the others share the rest.
+pub fn trade_parts(table: &occupations::OccupationTable, occupation: &str) -> Vec<(SkillId, f64)> {
+    let list: Vec<SkillId> = table
+        .get(occupation)
+        .map_or_else(Vec::new, |r| r.skills.clone());
+    let others = list.len().saturating_sub(1);
+    let first = if others == 0 { 1.0 } else { 0.5 };
+    let part = |i: usize| {
+        if i == 0 {
+            first
+        } else {
+            (1.0 - first) / others as f64
+        }
+    };
+    list.into_iter()
+        .enumerate()
+        .map(|(i, s)| (s, part(i)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -261,8 +366,8 @@ mod tests {
         let cfg = MoodConfig::default();
         let s = WorldSeed(3);
         let p = PersonId(9);
-        let t = mood::temper(s, p);
         let mut m = MindState::fresh(s, p, 100);
+        let t = mood::temper(&m.nature);
         assert_eq!(m.mood_at(t, 100, &cfg), (t.p, t.a));
         let (ch, ev) = m.feel(
             t,
@@ -301,44 +406,36 @@ mod tests {
     }
 
     #[test]
-    fn a_day_of_work_marks_the_first_skill_of_the_trade() {
+    fn a_day_of_work_is_kept_by_the_sleep() {
         let mut m = MindState::fresh(WorldSeed(3), PersonId(9), 0);
         let table = occupations::OccupationTable::builtin();
-        assert_eq!(
-            m.practise(table, "smith", 700).unwrap(),
-            Some(SkillId::CRAFT)
-        );
-        assert!(m.marks.contains(&SkillId::CRAFT));
-        assert_eq!(m.used[&SkillId::CRAFT], 700);
-        assert_eq!(m.practise(table, "no_such_trade", 900).unwrap(), None);
-        assert_eq!((m.marks.len(), m.used[&SkillId::CRAFT]), (1, 700));
+        let before = m.level(SkillId::CRAFT, 0).unwrap();
+        m.practise(table, "smith", 400.0).unwrap();
+        assert!(m.today[&SkillId::CRAFT] > 0.0);
+        assert_eq!(m.level(SkillId::CRAFT, 0).unwrap(), before);
+        let gains = m.sleep(0);
+        assert!(gains.iter().any(|(s, g)| *s == SkillId::CRAFT && *g > 0));
+        assert!(m.today.is_empty() && m.level(SkillId::CRAFT, 0).unwrap() > before);
+        m.practise(table, "no_such_trade", 9.0).unwrap();
+        assert!(m.today.is_empty());
+        assert!(m.mark_used(SkillId(99)).is_err());
+    }
+
+    /// Letters come of lessons and go without use; nobody is born with them.
+    #[test]
+    fn letters_are_hours_of_lessons() {
+        let mut m = MindState::fresh(WorldSeed(3), PersonId(9), 0);
+        assert_eq!(m.literacy(0), Literacy::None);
+        m.letters_lesson(10_000.0, 0);
+        assert_eq!(m.literacy(0), Literacy::Writes);
+        assert!(m.literacy(60 * we_core::time::STD_YEAR_MIN) < Literacy::Writes);
     }
 
     #[test]
-    fn decay_spares_used_skills() {
-        // s07 8.10: optional and off by default; this test turns it on.
-        let mut cfg = MindConfig::default();
-        cfg.skills.decay = true;
-        let s = WorldSeed(3);
-        let p = PersonId(9);
-        let derived = skills::SkillSheet::base();
-        let mut m = MindState::fresh(s, p, 0);
-        let base_craft = derived.level(SkillId::CRAFT);
-        let base_melee = derived.level(SkillId::MELEE);
-        m.learned.insert(SkillId::CRAFT, base_craft + 40);
-        m.learned.insert(SkillId::MELEE, base_melee + 40);
-        let year = we_core::time::STD_YEAR_MIN;
-        // CRAFT is used right before the pass; MELEE lies unused for five years.
-        m.mark_used(SkillId::CRAFT, 5 * year).unwrap();
-        assert!(m.mark_used(SkillId(99), 5 * year).is_err());
-        m.decay_skills(&derived, 5 * year, &cfg);
-        assert_eq!(m.learned[&SkillId::CRAFT], base_craft + 40);
-        assert_eq!(m.learned[&SkillId::MELEE], base_melee + 20);
-        // Disabled decay (the default) changes nothing.
-        let off = MindConfig::default();
-        assert!(!off.skills.decay);
-        let mut m2 = m.clone();
-        m2.decay_skills(&derived, 50 * year, &off);
-        assert_eq!(m2.learned, m.learned);
+    fn an_unknown_skill_among_the_hours_is_an_error() {
+        let mut m = MindState::fresh(WorldSeed(3), PersonId(9), 0);
+        m.set_level(SkillId(40), 5, 0);
+        assert!(m.sheet(0).is_err());
+        assert!(m.level(SkillId::CRAFT, 0).is_ok());
     }
 }

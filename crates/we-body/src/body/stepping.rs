@@ -924,7 +924,7 @@ impl Body {
         self.wounds.iter().filter(|w| w.fits_schema()).count()
     }
 
-    /// step_daily: exposure to sick contacts (one save per illness), then a day of stepping.
+    /// step_daily: exposure to sick contacts, each a day close by (one roll per illness), then a day of stepping.
     pub fn step_daily(
         &mut self,
         contacts_ill: &[(IllnessId, u32)],
@@ -936,7 +936,10 @@ impl Body {
     ) {
         let mut caught = Vec::new();
         for &(id, n) in contacts_ill {
-            if self.expose_on(id, n, 1.0, self.ms_key(), ctx.day_min, p) {
+            let met = p.illnesses.get(&id).map_or(0.0, |spec| {
+                crate::contagion::hazard(spec, f64::from(n), 1.0)
+            });
+            if self.expose_on(id, met, self.ms_key(), ctx.day_min, p) {
                 caught.push(id);
             }
         }

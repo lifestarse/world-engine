@@ -23,7 +23,7 @@ pub struct BeastDead {
     pub species: String,
     /// Mass at death.
     pub kg: f64,
-    /// Fat in it; None = the usual share of a beast (`Bodies.beast_fat`).
+    /// Fat in it; None = that of a mean one of its kind (`AnimalCard::fat_part`).
     pub fat_kg: Option<f64>,
     /// Temperature at death; None = not told, it takes that of its place.
     pub kelvin: Option<f64>,
@@ -144,14 +144,21 @@ pub(crate) fn lay_down(
 /// The one gate for the death of any animal: its matter comes into the world and lies there from the
 /// hour of its death. Returns the item; None for a stray and for an animal without a mass.
 pub fn lay_animal(st: &mut WorldState, b: BeastDead, spot: Spot) -> Option<ItemId> {
+    // What it was made of its card tells: every country of its planet that has the kind has the same one.
+    let card = {
+        let mut wild = st.sites.iter().filter_map(|(_, s)| s.wild.as_ref());
+        wild.find_map(|w| w.fauna.get(&b.species)).map(|s| s.card)
+    };
+    let bodies = &we_contracts::makeup::data().bodies;
     let fat_kg = b
         .fat_kg
-        .unwrap_or_else(|| we_contracts::makeup::data().bodies.beast_fat * b.kg);
+        .unwrap_or_else(|| card.map_or(bodies.beast_fat, |c| c.fat_part()) * b.kg);
+    let lean = card.map_or_else(|| bodies.lean.clone(), |c| c.lean());
     let was = Was {
         species: Some(b.species),
         person: None,
     };
-    let lump = Lump::of_body(b.kg, fat_kg, 0.0, b.kelvin, b.died, was)?;
+    let lump = Lump::of_lean(&lean, (b.kg, fat_kg, 0.0), b.kelvin, b.died, was)?;
     st.matter_out.came(Sink::Body, &lump.stuff);
     let size = size_of(&lump);
     match spot {

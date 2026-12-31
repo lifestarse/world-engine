@@ -1,6 +1,7 @@
-//! The constants of the yearly history model: growth, order, plague, war, unions, revolts, faiths, customs and ideas.
+//! The constants of the yearly history model: order, plague, war, unions, revolts, faiths, customs and ideas.
 
-pub const R0_GROWTH: f64 = 0.015;
+/// \[NEW\] \[A\] What a head wins of its need on free land in the province that `super::f0` is counted of.
+pub const FREE_LAND: f64 = 1.6;
 pub const RHO0: f64 = 1.0;
 pub const C: f64 = 2.0;
 pub const A: f64 = 0.01;
@@ -13,13 +14,8 @@ pub const K_MIN: f64 = 0.1;
 pub const RK_H: f64 = 0.1;
 pub const RK_SUB: usize = 10;
 pub const W_INIT: f64 = 0.5;
-pub const R0: f64 = 2.5;
-pub const IFR: f64 = 0.10;
-pub const IMM_LOSS: f64 = 0.025;
-pub const SEED_P: f64 = 0.002;
-pub const SPREAD_P: f64 = 0.5;
-pub const HOPS: u64 = 2;
-pub const A_MIN: f64 = 0.05;
+/// \[A\] Years between two counts of the germs of a province: an outbreak lasts longer than one.
+pub const PLAGUE_EVERY: i64 = 4;
 pub const W_REF: f64 = 0.5;
 pub const BANKRUPT_MULT: f64 = 0.5;
 pub const DEF_BONUS: f64 = 1.5;
@@ -56,7 +52,3 @@ pub const LEVEL_RISK: f64 = 0.010;
 pub const TECH_SPREAD: f64 = 0.12;
 pub const SHOCK_LOSS: f64 = 0.10;
 pub const FAITHS0: u64 = 12;
-pub const CIV_BASE: f64 = 20.0;
-/// \[NEW, unverified\] Emergent mode: mean people = this share of the land's capacity (the same 0.62 as the
-/// urban budget of s04 B.2).
-pub const EMERGENT_FILL: f64 = 0.62;

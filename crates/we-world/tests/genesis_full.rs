@@ -353,7 +353,8 @@ fn a_modern_world_has_technogenic_cataclysms() {
         state.tech
     );
     let tiers = |st: &we_hazards::cataclysm::CataclysmState| {
-        we_hazards::cataclysm::tiers::build_tiers(&st.planet, &st.tech, &st.options.rates)
+        let w = we_hazards::cataclysm::CataclysmWorld::from_state(st.clone()).expect("a schedule");
+        w.tiers().to_vec()
     };
     let kinds: Vec<Kind> = tiers(&state)
         .iter()

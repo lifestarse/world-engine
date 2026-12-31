@@ -306,12 +306,9 @@ pub(super) fn buying_brings_the_thing_and_negotiating_does_not() {
     empty_hands(&mut e, other);
     set_cash(&mut e, who, 1000);
     set_cash(&mut e, other, 0);
-    e.st.people
-        .get_mut(who)
-        .unwrap()
-        .mind
-        .learned
-        .insert(SkillId::PERSUASION, 90);
+    let now = e.st.now.minute().0;
+    let mind = &mut e.st.people.get_mut(who).unwrap().mind;
+    mind.set_level(SkillId::PERSUASION, 90, now);
     // Soap has a price in every settlement.
     let soap = give(&mut e, other, ItemKind::Misc, "soap", 0.1, PersonSlot::Hand);
     let offered = e.st.items.get(soap).unwrap().at.clone();
@@ -975,7 +972,7 @@ pub(super) fn a_locked_chest_stays_shut() {
     );
 }
 
-/// Teaching marks the skill of the pupil, not of the teacher; who knows no more than the pupil teaches nothing,
+/// Teaching is practice of the pupil, not of the teacher; who knows no more than the pupil teaches nothing,
 /// and a lesson in nothing is none.
 #[test]
 pub(super) fn teaching_reaches_the_pupil() {
@@ -986,31 +983,22 @@ pub(super) fn teaching_reaches_the_pupil() {
             .get(p)
             .unwrap()
             .mind
-            .marks
-            .contains(&SkillId::CRAFT)
+            .today
+            .contains_key(&SkillId::CRAFT)
     };
     for p in [who, pupil] {
-        e.st.people.get_mut(p).unwrap().mind.marks.clear();
+        e.st.people.get_mut(p).unwrap().mind.today.clear();
     }
     let mut teach = towards(&mut e, c, "knowledge.teach", pupil, None);
-    assert!(
-        !e.act_through(c, who, &teach).done,
-        "a lesson in what?"
-    );
+    assert!(!e.act_through(c, who, &teach).done, "a lesson in what?");
     teach.topic = Some("craft".into());
     for (level, taught) in [(0, false), (90, true)] {
-        e.st.people
-            .get_mut(who)
-            .unwrap()
-            .mind
-            .learned
-            .insert(SkillId::CRAFT, level);
-        e.st.people
-            .get_mut(pupil)
-            .unwrap()
-            .mind
-            .learned
-            .insert(SkillId::CRAFT, 0);
+        let now = e.st.now.minute().0;
+        let mind = &mut e.st.people.get_mut(who).unwrap().mind;
+        mind.set_level(SkillId::CRAFT, level, now);
+        let now = e.st.now.minute().0;
+        let mind = &mut e.st.people.get_mut(pupil).unwrap().mind;
+        mind.set_level(SkillId::CRAFT, 0, now);
         // The lesson has a roll.
         let done = (0..40).any(|_| {
             e.act_through(c, who, &teach);

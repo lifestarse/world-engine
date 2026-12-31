@@ -82,10 +82,16 @@ pub enum Resource {
     Uranium = 6,
     FertileSoil = 7,
     FreshWater = 8,
+    Gold = 9,
+    Clay = 10,
+    Peat = 11,
 }
 
+/// How many of them.
+pub const RESOURCES: usize = Resource::ALL.len();
+
 impl Resource {
-    pub const ALL: [Resource; 9] = [
+    pub const ALL: [Resource; 12] = [
         Resource::Iron,
         Resource::Copper,
         Resource::Tin,
@@ -95,6 +101,9 @@ impl Resource {
         Resource::Uranium,
         Resource::FertileSoil,
         Resource::FreshWater,
+        Resource::Gold,
+        Resource::Clay,
+        Resource::Peat,
     ];
     pub fn index(self) -> usize {
         self as usize

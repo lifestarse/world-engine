@@ -828,6 +828,7 @@ pub(super) fn schedule_with(
         Region::new("away", lat + 2.0, lon, 1e6),
     ]);
     planet.ocean_fraction = 1.0;
+    planet.volcanism_index = 0.0;
     let impact = Some(PowerLaw {
         coeff: 1e-12,
         slope: 1.0,
@@ -835,8 +836,6 @@ pub(super) fn schedule_with(
     let rates = RateInjection {
         impact,
         flare_factor: Some(0.0),
-        volcano_factor: Some(0.0),
-        pandemic_factor: Some(0.0),
         stellar: Some(Vec::new()),
     };
     let options = WorldOptions {

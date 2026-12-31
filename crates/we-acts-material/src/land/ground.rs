@@ -10,6 +10,7 @@
 //! The other numbers are estimates \[unverified\], see the fields.
 
 use super::data::{data, Crop};
+use super::kinds::{CardRow, PlantKind, Wild};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_core::math;
@@ -61,6 +62,8 @@ fn kinds() -> &'static BTreeMap<String, Kind> {
     })
 }
 
+/// The place of the trees among what grows: trees, grass, crop.
+const TREES: usize = 0;
 /// Days of the year by which the rates of the table are given.
 const YEAR_DAYS: f64 = 365.25;
 
@@ -248,6 +251,9 @@ pub struct Ground {
     pub humus: Matter,
     /// Humus that the clay keeps, and char.
     pub old_humus: Matter,
+    /// How the trees and the grass of the place grow. None = nobody told what plants live here (`Wild::given`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wild: Option<Box<Wild>>,
     pub book: BTreeMap<End, Flow>,
 }
 
@@ -298,6 +304,7 @@ impl Ground {
             dead_wood: Matter::NONE,
             humus: Matter::NONE,
             old_humus: Matter::NONE,
+            wild: None,
             book: BTreeMap::new(),
         }
         .laid()
@@ -365,10 +372,14 @@ impl Ground {
     pub fn wet(&self) -> f64 {
         (self.water_mm / self.holds_mm().max(1e-9)).clamp(0.0, 1.0)
     }
+    fn kinds(&self) -> Wild {
+        self.wild.as_deref().copied().unwrap_or(*Wild::given())
+    }
     /// Share of the ground under leaves of wild plants.
     pub fn wild_cover(&self) -> f64 {
         let d = &data().ground;
-        let area = self.trees.area(&d.plants.trees) + self.grass.area(&d.plants.grass);
+        let wild = self.kinds();
+        let area = self.trees.area(&wild.trees) + self.grass.area(&wild.grass);
         1.0 - math::exp(-d.sun.k * area)
     }
     /// Carbon that a fire on the ground finds: litter and what is green.
@@ -384,7 +395,7 @@ impl Ground {
     /// One day of the patch.
     pub fn day(&mut self, w: &GroundDay, crop: Option<Standing<'_>>) {
         let d = &data().ground;
-        self.rain(w, d);
+        self.rain(w, crop, d);
         let supply = self.grow(w, crop, d);
         self.fall(w, crop, supply, d);
         self.rot(w, d);
@@ -392,7 +403,7 @@ impl Ground {
     }
 
     /// Rain fills the soil; what passes it feeds the deep water and the stream, and carries off what is loose.
-    fn rain(&mut self, w: &GroundDay, d: &GroundFile) {
+    fn rain(&mut self, w: &GroundDay, crop: Option<Standing<'_>>, d: &GroundFile) {
         let (rain, holds, wet) = (w.rain_mm.max(0.0), self.holds_mm(), self.wet());
         let brought = Matter {
             c: 0.0,
@@ -425,14 +436,14 @@ impl Ground {
         self.free_p -= lost.p;
         note(&mut self.book, End::Stream, lost.times(-1.0));
         if runs > 0.0 {
-            let bare = 1.0 - self.cover(d);
+            let bare = 1.0 - self.cover(crop, d);
             let kg = d.soil.erodes_kg_mm * runs * math::exp(-d.soil.cover_k * (1.0 - bare));
             self.earth_out(kg, d, End::Stream);
         }
     }
     /// Share of the ground that leaves and litter shield.
-    fn cover(&self, d: &GroundFile) -> f64 {
-        let crop = self.crop.leaf.c * d.plants.grain.sla;
+    fn cover(&self, crop: Option<Standing<'_>>, d: &GroundFile) -> f64 {
+        let crop = crop.map_or(0.0, |s| self.crop.area(&s.crop.grows));
         let open = (1.0 - self.wild_cover()) * math::exp(-d.sun.k * crop);
         1.0 - open * math::exp(-self.litter.c / d.rot.litter_cover_c)
     }
@@ -456,10 +467,12 @@ impl Ground {
     /// the water each asks for (trees, grass, crop) that the soil gives.
     fn grow(&mut self, w: &GroundDay, crop: Option<Standing<'_>>, d: &GroundFile) -> [f64; 3] {
         let (k, wet) = (d.sun.k, self.wet());
+        let wild = self.kinds();
+        // Without a crop there is nothing of the third.
         let kinds = [
-            &d.plants.trees,
-            &d.plants.grass,
-            crop.map_or(&d.plants.grain, |s| d.plants.of(s.crop)),
+            &wild.trees,
+            &wild.grass,
+            crop.map_or(&PlantKind::NONE, |s| &s.crop.grows),
         ];
         let plants = [&mut self.trees, &mut self.grass, &mut self.crop];
         // Tall wood stands over the rest, what is low shares the light by its leaves.
@@ -467,8 +480,13 @@ impl Ground {
         let mut low = [0.0; 3];
         for i in 0..3 {
             let area = plants[i].area(kinds[i]);
-            let (wood, half) = (plants[i].wood.c, kinds[i].high_c);
-            let up = (wood + kinds[i].gaps * half) / (wood + half).max(1e-9);
+            // Only trees grow above the rest.
+            let (wood, half) = (plants[i].wood.c, d.growth.high_c);
+            let up = if i == TREES {
+                (wood + d.growth.gaps * half) / (wood + half).max(1e-9)
+            } else {
+                0.0
+            };
             (high[i], low[i]) = (area * up, area * (1.0 - up));
         }
         if crop.is_some_and(|s| s.ripe) {
@@ -536,8 +554,19 @@ impl Ground {
                 d.sun.g_c_mj * d.sun.par * w.sun_mj_m2.max(0.0) * light[i] * warm * supply;
             let bound = self.mineral_p + self.held_p;
             let lives = warm * supply;
+            let breathes = d.growth.wood_breathes_y * rot_warmth(w.t_c) / YEAR_DAYS;
             let book = &mut self.book;
-            let (used, loosed) = plant.grow(kind, by_light, near, bound / 3.0, lives, d, book);
+            let (used, loosed) = plant.grow(
+                kind,
+                i == TREES,
+                by_light,
+                near,
+                bound / 3.0,
+                lives,
+                breathes,
+                d,
+                book,
+            );
             self.free_n -= used.n;
             self.free_p -= used.p;
             let left = 1.0 - loosed / bound.max(1e-9);
@@ -561,15 +590,18 @@ impl Ground {
         d: &GroundFile,
     ) {
         let g = &d.growth;
-        for (plant, kind, supply) in [
-            (&mut self.trees, &d.plants.trees, supply[0]),
-            (&mut self.grass, &d.plants.grass, supply[1]),
+        let wild = self.kinds();
+        for (plant, kind, supply, tall) in [
+            (&mut self.trees, &wild.trees, supply[TREES], true),
+            (&mut self.grass, &wild.grass, supply[1], false),
         ] {
             let dry = 1.0 - supply;
             // Half of what it asks for keeps a tree alive.
             let parched = (2.0 * dry - 1.0).max(0.0);
-            let cold = if w.t_c < kind.fall_c {
-                1.0 / g.fall_days
+            // What is evergreen stays.
+            let cold = if w.t_c < kind.fall_c && kind.sheds > 0.0 {
+                let stay = (1.0 - kind.sheds) * d.cards.full / plant.area(kind).max(1e-9);
+                (1.0 - stay).max(0.0) / g.fall_days
             } else {
                 0.0
             };
@@ -581,20 +613,23 @@ impl Ground {
             let mut leaf = plant.leaf.take(1.0 / kind.leaf_days + cold + wilt);
             let back = Matter {
                 c: 0.0,
-                n: leaf.n * kind.back,
-                p: leaf.p * kind.back,
+                n: leaf.n * d.cards.back,
+                p: leaf.p * d.cards.back,
             };
             leaf.add(back.times(-1.0));
             plant.spare.add(back);
             self.litter.add(leaf);
             self.litter.add(plant.root.take(1.0 / kind.root_days));
-            // A tree dies whole; the young, whose roots are short, first of thirst.
-            let young = kind.young_more * kind.young_c / (kind.young_c + plant.wood.c).max(1e-9);
-            let drought = kind.drought_a_day * parched * parched * (1.0 + young);
-            if plant.wood.c > 0.0 {
-                let (soft, wood) = plant.die(1.0 / kind.wood_days + drought);
+            // A tree dies whole; the young, whose roots are short, first of thirst. Among low bushes only the wood is old.
+            let young = g.young_more * g.young_c / (g.young_c + plant.wood.c).max(1e-9);
+            let thirst = kind.drought_a_day * parched * parched;
+            if tall && plant.wood.c > 0.0 {
+                let (soft, wood) = plant.die(1.0 / kind.wood_days + thirst * (1.0 + young));
                 self.litter.add(soft);
                 self.dead_wood.add(wood);
+            } else {
+                self.dead_wood
+                    .add(plant.wood.take(1.0 / kind.wood_days + thirst));
             }
         }
         if crop.is_some_and(|s| s.ripe) {
@@ -702,6 +737,7 @@ impl Ground {
         }
         fuel.add(self.trees.wood.take(f.live_wood * share));
         fuel.add(self.dead_wood.take(f.dead_wood * share));
+        fuel.add(self.grass.wood.take(f.dead_wood * share));
         let (soft, wood) = self
             .trees
             .die(share * f.tree_dies * f.bark_c / (f.bark_c + self.trees.wood.c));
@@ -812,7 +848,7 @@ impl Ground {
     /// Carbon that people can carry off to burn, g/m2: wood, and what lies loose and dry.
     pub fn burnable_c(&self) -> f64 {
         let loose = self.litter.c * data().ground.carry.burns_share;
-        self.trees.wood.c + self.dead_wood.c + loose
+        self.trees.wood.c + self.grass.wood.c + self.dead_wood.c + loose
     }
     /// All of it that lies there is gone.
     pub(super) fn strip(&mut self) {
@@ -822,7 +858,7 @@ impl Ground {
     fn take_trunks(&mut self, want: Matter, felled: bool) -> f64 {
         let mut got = 0.0;
         if !felled {
-            let from = &mut [&mut self.dead_wood];
+            let from = &mut [&mut self.dead_wood, &mut self.grass.wood];
             got = Ground::carried(&mut self.litter, &mut self.book, from, want);
         }
         let left = want.times(1.0 - got);
@@ -853,6 +889,16 @@ impl Ground {
         } else {
             Ground::carried(litter, book, &mut [&mut g.leaf], want)
         }
+    }
+    /// A harvest of the time before the count, in which there is `want`, g/m2, was made of what the soil has less of now: its
+    /// humus. Gives the share of it that was there.
+    pub fn gave(&mut self, want: Matter) -> f64 {
+        Ground::carried(
+            &mut self.litter,
+            &mut self.book,
+            &mut [&mut self.humus],
+            want,
+        )
     }
     /// A share of what lies loose on it is scraped together and carried off: litter and dung with the free minerals.
     pub fn scrape(&mut self, share: f64) -> Matter {
@@ -914,7 +960,7 @@ impl Ground {
     }
     /// A crop is there from the beginning, with so much fruit on it, kg/m2.
     pub fn lay_crop(&mut self, crop: &Crop, fruit_kg: f64) {
-        let kind = data().ground.plants.of(crop);
+        let kind = &crop.grows;
         let mut top = crop.fruit(fruit_kg);
         top.add(crop.straw_with(fruit_kg));
         let root = Matter::of(top.c * kind.root / kind.leaf, kind.root_cn, kind.root_cp);
@@ -955,21 +1001,21 @@ impl Plants {
     fn grow(
         &mut self,
         k: &PlantKind,
+        tall: bool,
         by_light: f64,
         near: Matter,
         grains: f64,
         lives: f64,
+        breathes: f64,
         d: &GroundFile,
         book: &mut BTreeMap<End, Flow>,
     ) -> (Matter, f64) {
         let mut used = Matter::NONE;
         // Leaves of a tree need wood to hang on.
-        let full = if k.wood > 0.0 {
-            k.full
-                .min((d.growth.seed_root_c + k.hang * self.wood.c) * k.sla)
-        } else {
-            k.full
-        };
+        let mut full = d.cards.full;
+        if tall {
+            full = full.min((d.growth.seed_root_c + d.growth.hang * self.wood.c) * k.sla);
+        }
         // Seed and stem put out leaves and roots of what they kept; what lives on for years holds back as much as it has
         // in leaves, for the next spring.
         let held = if k.keep > 0.0 { self.leaf.c } else { 0.0 };
@@ -985,6 +1031,21 @@ impl Plants {
             self.leaf.add(want[0].times(got));
             self.root.add(want[1].times(got));
         }
+        // Old wood lives and breathes: first of the sugar of the day, then of what is kept. So a forest grows up to what its
+        // leaves can feed.
+        let breath = if tall { self.wood.c * breathes } else { 0.0 };
+        let of_store = (breath - by_light).clamp(0.0, self.spare.c);
+        self.spare.c -= of_store;
+        note(
+            book,
+            End::Air,
+            Matter {
+                c: -of_store,
+                n: 0.0,
+                p: 0.0,
+            },
+        );
+        let by_light = (by_light - breath).max(0.0);
         if by_light <= 0.0 {
             return (used, 0.0);
         }
@@ -995,14 +1056,20 @@ impl Plants {
         to[2] -= first;
         to[0] += first * k.leaf / (k.leaf + k.root);
         to[1] += first * k.root / (k.leaf + k.root);
-        if self.area(k) >= full && k.leaf < 0.5 {
-            to[if k.wood > 0.0 { 2 } else { 1 }] += k.leaf;
+        let body = if tall { 2 } else { 1 };
+        if self.area(k) >= full && k.keep > 0.0 {
+            to[body] += to[0];
             to[0] = 0.0;
+        }
+        // Full stores take no more: leaves for a whole crown are all that a spring asks for.
+        if self.spare.c * k.sla >= d.growth.stores * d.cards.full {
+            to[body] += to[3];
+            to[3] = 0.0;
         }
         let want = [
             Matter::of(by_light * to[0], k.leaf_cn, k.leaf_cp),
             Matter::of(by_light * to[1], k.root_cn, k.root_cp),
-            Matter::of(by_light * to[2], k.wood_cn, k.wood_cp),
+            Matter::of(by_light * to[2], d.cards.wood_cn, d.cards.wood_cp),
             Matter {
                 c: by_light * to[3],
                 n: 0.0,
@@ -1108,7 +1175,7 @@ impl Crop {
     }
     /// What is in the straw or the leaves that grew with so many kg of fruit, g.
     pub fn straw_with(&self, kg: f64) -> Matter {
-        let k = data().ground.plants.of(self);
+        let k = &self.grows;
         let fruit = self.fruit(kg);
         let all = Matter::of(fruit.c / self.harvest_share(), k.leaf_cn, k.leaf_cp);
         Matter {
@@ -1255,6 +1322,18 @@ pub struct GrowthRow {
     pub fall_days: f64,
     pub wilt_from: f64,
     pub wilt_days: f64,
+    /// Stores are full with the carbon of so many full crowns of leaves.
+    pub stores: f64,
+    /// Wood at which half of the leaves of trees stand above the others, g C/m2; share of the leaves of seedlings that stand in
+    /// gaps of the grass, in full light; carbon of leaves that a g of carbon of wood can carry.
+    pub high_c: f64,
+    pub gaps: f64,
+    pub hang: f64,
+    /// Trees without wood die so many times more often of drought, half as much with this wood on the ground, g C/m2.
+    pub young_more: f64,
+    pub young_c: f64,
+    /// Share of the wood of trees that its living part breathes out in a year at 10 C.
+    pub wood_breathes_y: f64,
     /// Share of a ripe crop that falls in a day.
     pub ripe_sheds_a_day: f64,
 }
@@ -1292,77 +1371,6 @@ pub struct FieldRow {
     pub deep_mm: f64,
 }
 
-/// One kind of plant.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PlantKind {
-    /// Leaf area of a g of carbon, m2, and the leaf area at which no more leaves are made.
-    pub sla: f64,
-    pub full: f64,
-    /// Wood at which half of the leaves stand above the others, g C/m2.
-    pub high_c: f64,
-    /// Share of the leaves of seedlings that stand in gaps of the grass, in full light.
-    #[serde(default)]
-    pub gaps: f64,
-    /// Where new growth goes; the four add up to 1.
-    pub leaf: f64,
-    pub root: f64,
-    pub wood: f64,
-    pub keep: f64,
-    /// Carbon over nitrogen and over phosphorus, by mass.
-    pub leaf_cn: f64,
-    pub leaf_cp: f64,
-    pub root_cn: f64,
-    pub root_cp: f64,
-    pub wood_cn: f64,
-    pub wood_cp: f64,
-    /// How long they live, days.
-    pub leaf_days: f64,
-    pub root_days: f64,
-    pub wood_days: f64,
-    /// Share of the minerals drawn back out of a falling leaf.
-    pub back: f64,
-    /// Below the first the leaves fall; growth from the second, full at the third, C.
-    pub fall_c: f64,
-    pub cold_c: f64,
-    pub warm_c: f64,
-    /// Share of the sugar that finds no nitrogen given to those who bind it.
-    pub fix: f64,
-    /// Share of the trees that a day without any water kills.
-    pub drought_a_day: f64,
-    /// Carbon of leaves that a g of carbon of wood can carry.
-    #[serde(default)]
-    pub hang: f64,
-    /// Seedlings die so many times more often of it, half as much with this wood on the ground, g C/m2.
-    #[serde(default)]
-    pub young_more: f64,
-    #[serde(default)]
-    pub young_c: f64,
-    /// Seed blown in, g C/m2 a year.
-    pub seed_c_y: f64,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PlantRows {
-    pub trees: PlantKind,
-    pub grass: PlantKind,
-    pub grain: PlantKind,
-    pub pulse: PlantKind,
-    pub root: PlantKind,
-}
-
-impl PlantRows {
-    /// The kind a crop is of.
-    fn of(&self, crop: &Crop) -> &PlantKind {
-        match crop.kind.as_str() {
-            "pulse" => &self.pulse,
-            "root" => &self.root,
-            _ => &self.grain,
-        }
-    }
-}
-
 /// data/land_ground.json.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1376,35 +1384,40 @@ pub struct GroundFile {
     pub growth: GrowthRow,
     pub carry: CarryRow,
     pub field: FieldRow,
-    pub plants: PlantRows,
+    pub cards: CardRow,
 }
 
 impl GroundFile {
     /// What is wrong with the table.
     pub fn faults(&self) -> Vec<String> {
         let mut e = Vec::new();
-        let rows = &self.plants;
-        for (name, k) in [
-            ("trees", &rows.trees),
-            ("grass", &rows.grass),
-            ("grain", &rows.grain),
-            ("pulse", &rows.pulse),
-            ("root", &rows.root),
+        let k = &self.cards;
+        for (what, x) in [
+            ("sla", k.sla),
+            ("tough_wood", k.tough_wood),
+            ("full", k.full),
+            ("wood_life", k.wood_life),
+            ("warm_over", k.warm_over),
+            ("drought_wet", k.drought_wet),
         ] {
-            let sum = k.leaf + k.root + k.wood + k.keep;
-            if (sum - 1.0).abs() > 1e-9 {
-                e.push(format!("ground: {name}: growth shares add up to {sum}"));
+            if !(x > 0.0) {
+                e.push(format!("ground: cards: {what} is not above 0: {x}"));
             }
-            let days = [k.leaf_days, k.root_days, k.wood_days];
-            let ratios = [
-                k.leaf_cn, k.leaf_cp, k.root_cn, k.root_cp, k.wood_cn, k.wood_cp,
-            ];
-            if days.iter().chain(&ratios).any(|x| !(*x >= 1.0)) {
-                e.push(format!("ground: {name}: a ratio or a life below 1"));
-            }
-            if !(k.warm_c > k.cold_c) {
-                e.push(format!("ground: {name}: warm_c not above cold_c"));
-            }
+        }
+        let days = [k.leaf_days, k.root_days];
+        let ratios = [
+            k.leaf_cn,
+            k.leaf_cp,
+            k.root_cn,
+            k.root_cp,
+            k.wood_cn,
+            k.wood_cp,
+            k.straw_cn,
+            k.straw_cp,
+            k.binds_straw_cn,
+        ];
+        if days.iter().chain(&ratios).any(|x| !(*x >= 1.0)) {
+            e.push("ground: cards: a ratio or a life below 1".to_string());
         }
         let c = &self.carry;
         if [c.load_kg, c.c_share, c.load_s, c.m_s]
@@ -1419,6 +1432,10 @@ impl GroundFile {
             ("c_to_air", self.fire.c_to_air),
             ("n_to_air", self.fire.n_to_air),
             ("uptake_a_day", self.growth.uptake_a_day),
+            ("binds_more", self.cards.binds_more),
+            ("keeps_leaf", self.cards.keeps_leaf),
+            ("back", self.cards.back),
+            ("gaps", self.growth.gaps),
             ("wet", self.field.wet),
         ] {
             if !(0.0..=1.0).contains(&x) {

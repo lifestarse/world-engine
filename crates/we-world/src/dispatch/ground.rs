@@ -6,11 +6,16 @@ use super::*;
 use we_acts::SnowPack;
 use we_acts_material::family::MAX_CATCHUP_DAYS;
 use we_acts_material::land::{
-    self, DayWeather, HerdNews, LaCut, LaFelled, LaLaid, LandStore, Matter, Plot,
+    self, DayWeather, HerdNews, Herders, LaCut, LaFelled, LaLaid, LandStore, Matter, Past, Plot,
+    Wild,
 };
+use we_contracts::animals::{AnimalCard, GREEN};
 use we_contracts::env::GroundHarm;
 use we_contracts::lump::Sink;
+use we_core::rng::{Domain, Stream};
 use we_core::time::STD_DAY_MINUTES;
+use we_mind::person::trades;
+use we_planet::records::Resource;
 use we_sim::state::GroundStrike;
 use we_sim::woods::{self, Woods};
 
@@ -33,6 +38,15 @@ struct Year {
     long_s: f64,
     days: Vec<DayWeather>,
 }
+
+/// \[A\] Coal that can be dug from the surface, kg on a m2 of a country as rich in it as can be: a seam of 1 m crops out on a
+/// thousandth of it.
+const COAL_KG_M2: f64 = 1.3;
+/// \[A\] Beasts so heavy are herded. Each herder began with so many of them, and gives them so many seconds a day.
+const KEPT_KG: std::ops::RangeInclusive<f64> = 12.0..=900.0;
+const FIRST: f64 = 8.0;
+const HERDER_S: f64 = 8.0 * 3600.0;
+const HERDS: Domain = Domain("world.herds");
 
 const DAY_S: f64 = 86_400.0;
 
@@ -73,6 +87,39 @@ impl<S: EventStore> Engine<S> {
             place
         };
         Some((known.site, at, known.wet))
+    }
+
+    /// The plants that grow by themselves around a site.
+    fn plants_of(&self, site: SiteId) -> Wild {
+        let wild = self.st.sites.get(site).and_then(|s| s.wild.as_ref());
+        wild.map_or(*Wild::given(), |w| Wild::of(&w.flora))
+    }
+
+    /// Before the grounds live their day each of them hears what plants live around it, and how long the year is.
+    pub(super) fn tell_plants(&mut self) {
+        let new = self.with_land(|x| {
+            let rows = x.plots.iter().filter(|(_, p)| p.ground.wild.is_none());
+            rows.map(|(at, _)| at.clone()).collect::<Vec<_>>()
+        });
+        let year_s = self.or.model.as_ref().map(|m| m.sky.year_s());
+        let year_d = year_s.unwrap_or(self.or.bare.year_s) / DAY_S;
+        let mut of = BTreeMap::new();
+        let mut told = Vec::new();
+        for at in new.unwrap_or_default() {
+            let TargetRef::Place(p) = at else { continue };
+            if let Some(site) = open_site(&self.st, p) {
+                let wild = *of.entry(site).or_insert_with(|| self.plants_of(site));
+                told.push((at, wild));
+            }
+        }
+        self.with_land(|x| {
+            x.year_d = year_d;
+            for (at, wild) in told {
+                if let Some(p) = x.plots.get_mut(&at) {
+                    p.ground.wild = Some(Box::new(wild));
+                }
+            }
+        });
     }
 
     fn area_of(&self, site: SiteId, place: PlaceId) -> f64 {
@@ -141,7 +188,14 @@ impl<S: EventStore> Engine<S> {
                 continue;
             };
             let years = (WILD_DAYS / year.days.len()).max(1) as u32;
-            let plot = Plot::wild(m2, &year.days, years);
+            let past = Past {
+                year: &year.days,
+                from: today - year.days.len() as i64,
+                years,
+                year_d: year.long_s / DAY_S,
+                plants: self.plants_of(site),
+            };
+            let plot = Plot::wild(m2, &past);
             let kg = plot.wood_kg_m2() * m2;
             let stands = Woods {
                 kg,
@@ -149,9 +203,11 @@ impl<S: EventStore> Engine<S> {
                 grows_kg_day: plot.wood_grows_kg_m2(&year.days) * m2,
                 stand_kg: plot.trunks_kg_m2() * m2,
                 straw_kg: plot.straw_kg_m2() * m2,
+                coal_kg: self.coal_of(site) * m2,
                 ..Woods::none(self.st.now)
             };
             woods::stands(&mut self.st, site, stands);
+            self.herd_of_past(site, &wild, plot, &past, today);
             let seed = self.st.seed;
             let parts: Vec<TargetRef> = crate::places::wood_keys()
                 .map(|k| TargetRef::Place(crate::places::place_id(seed, site, &k)))
@@ -160,9 +216,78 @@ impl<S: EventStore> Engine<S> {
                 for part in parts {
                     x.part_of.insert(part, wild.clone());
                 }
-                x.plots.insert(wild, plot);
             });
         }
+    }
+
+    /// Coal that can be dug around a site, kg on a m2 of its country.
+    fn coal_of(&self, site: SiteId) -> f64 {
+        let (Some(m), Some(s)) = (self.or.model.as_ref(), self.st.sites.get(site)) else {
+            return 0.0;
+        };
+        let rich = m.planet.resources_at(m.planet.nearest(s.lat, s.lon));
+        rich.map_or(0.0, |r| r[Resource::Coal.index()].max(0.0) * COAL_KG_M2)
+    }
+
+    /// The country goes into the land store, and with it the herd of the people of the site where some of them live by one:
+    /// it lived there in the last years and is as large as their hands, the grass and the hay made it (`land::past_herd`).
+    fn herd_of_past(
+        &mut self,
+        site: SiteId,
+        wild: &TargetRef,
+        country: Plot,
+        past: &Past<'_>,
+        today: i64,
+    ) {
+        let hands = self.st.people.iter().filter(|(_, p)| {
+            let job = p.econ.job.as_ref();
+            p.core.alive && p.is_at(site) && job.is_some_and(|j| trades::in_herds(&j.occupation))
+        });
+        let hands = hands.count() as f64;
+        let kind = self.st.sites.get(site).and_then(|s| {
+            let rows = s.wild.as_ref()?.fauna.iter();
+            // The kind that is soonest tame and lives most on grass and leaves.
+            let hard = |c: &AnimalCard| Some(c.tame_sessions()? / c.food[GREEN]);
+            rows.filter(|(_, s)| KEPT_KG.contains(&s.card.kg) && s.card.food[GREEN] >= 0.5)
+                .filter_map(|(name, s)| Some((hard(&s.card)?, name.clone(), s.card)))
+                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        });
+        let place = self.st.yard(site);
+        let yard = TargetRef::Place(place);
+        let mut own = LandStore::default();
+        own.plots.insert(wild.clone(), country);
+        if let Some((_, sp, card)) = kind.filter(|_| hands > 0.0) {
+            let m2 = self.area_of(site, place);
+            let there = self.with_land(|x| x.plots.get(&yard).cloned()).flatten();
+            let mut ground = there.unwrap_or_else(|| Plot {
+                area_m2: m2,
+                ..Plot::default()
+            });
+            ground.ground.wild = Some(Box::new(past.plants));
+            own.plots.insert(yard.clone(), ground);
+            let key = Stream::root(self.seed).domain(HERDS).sub(site);
+            let first: Vec<TargetRef> = (0..(hands * FIRST) as u64)
+                .map(|k| ActorId::Creature(land::beast_number(key.sub(k))))
+                .map(TargetRef::Actor)
+                .collect();
+            let herders = Herders {
+                range: wild,
+                yard: &yard,
+                road_m: crate::places::FIELD_ROAD_M,
+                sp: &sp,
+                card,
+                seconds: hands * HERDER_S,
+                first: &first,
+            };
+            land::past_herd(&mut own, past, &herders, today);
+            let live: Vec<TargetRef> = own.herd.keys().cloned().collect();
+            for id in live {
+                if let TargetRef::Actor(ActorId::Creature(id)) = id {
+                    self.new_beast(site, place, id, &sp);
+                }
+            }
+        }
+        self.with_land(|x| x.join(own));
     }
 
     /// What fell on the ground of the places since the last call goes to the land store, with the wood that was taken and
@@ -295,6 +420,11 @@ impl<S: EventStore> Engine<S> {
             stand.push((id, ground, site, self.area_of(site, ground)));
         }
         for site in self.st.sites.keys().collect::<Vec<_>>() {
+            // Who lives among them can catch what they have (`we_sim::illness`).
+            let heads = stand.iter().filter(|(_, _, at, _)| *at == site).count();
+            if let Some(s) = self.st.sites.get_mut(site) {
+                s.sick.beasts = heads as f64;
+            }
             let yard = self.st.yard(site);
             *feet.entry(yard).or_default() += self.st.residents(site).len() as f64;
         }

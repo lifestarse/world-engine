@@ -38,6 +38,10 @@ pub struct PlanetRef {
 
 impl Record for PlanetRef {}
 
+fn as_on_earth() -> f64 {
+    1.0
+}
+
 /// Summary of the ONE real planet model (no second model allowed).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,6 +77,9 @@ pub struct PlanetConditions {
     pub green_land_from: Option<CosmicYear>,
     pub minds_from: Option<CosmicYear>,
     pub life_until: Option<CosmicYear>,
+    /// \[NEW\] How often great dyings come, the Earth = 1: great stones and floods of lava.
+    #[serde(default = "as_on_earth")]
+    pub dyings: f64,
     pub fingerprint: Hash128,
     /// Specific gas constant of the planet's dry air, J/(kg K).
     pub air_gas_constant: f64,
@@ -184,6 +191,7 @@ impl Record for PlanetConditions {
         if let (Some(b), Some(m)) = (self.biosphere_from, self.minds_from) {
             e.rule(m.0 < b.0, "minds_from", "minds before the biosphere");
         }
+        e.nonneg("dyings", self.dyings);
         e.positive("air_gas_constant", self.air_gas_constant);
         e.positive("air_cp_j_kg_k", self.air_cp_j_kg_k);
         e.nonneg("lapse_k_per_km", self.lapse_k_per_km);
@@ -191,6 +199,51 @@ impl Record for PlanetConditions {
             e.nested(c);
         }
         e.finish()
+    }
+}
+
+/// \[NEW\] What the body of a kind gives its minds, read off its traits in the tree of life; the default is man's. How a mind
+/// feels, learns and forgets is worked out from it by those who use it (we-mind, we-perception).
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct MindCard {
+    /// The brain over that of a beast of the same mass.
+    pub quotient: f64,
+    /// How many live together.
+    pub herd: f64,
+    /// The part of its food it has to catch, 0..1.
+    pub hunts: f64,
+    /// What a day teaches it, over what it teaches a man.
+    pub learns: f64,
+    /// How much of a thought its signals carry, 0..1: speech all of it, a scent hardly any.
+    pub words: f64,
+    /// Every child has two parents: their genes are mixed anew in it.
+    pub mixes: bool,
+}
+
+impl Default for MindCard {
+    fn default() -> Self {
+        MindCard {
+            quotient: 6.6,
+            herd: 150.0,
+            hunts: 0.3,
+            learns: 1.0,
+            words: 1.0,
+            mixes: true,
+        }
+    }
+}
+
+impl MindCard {
+    /// \[A\] How long it keeps what it has learned, over how long a man does: the root of the brain.
+    pub fn keeps(&self) -> f64 {
+        we_core::math::sqrt(self.quotient / MindCard::default().quotient)
+    }
+    /// \[A\] How many things it holds in mind at once where a man holds `man`. Hardly depends on the brain: a chick holds three,
+    /// a man four.
+    pub fn at_once(&self, man: usize) -> usize {
+        let k = we_core::math::sqrt(self.keeps());
+        we_core::math::round(man as f64 * k).max(1.0) as usize
     }
 }
 
@@ -239,6 +292,9 @@ pub struct SpeciesProfile {
     pub run: bool,
     pub swim: bool,
     pub dig: bool,
+    /// \[NEW\] What its body gives its minds.
+    #[serde(default)]
+    pub mind: MindCard,
 }
 
 impl SpeciesProfile {
@@ -324,6 +380,11 @@ impl Record for SpeciesProfile {
             "a reach is a positive number of metres",
         );
         e.positive("species.pace", self.pace);
+        e.positive("species.mind.quotient", self.mind.quotient);
+        e.positive("species.mind.herd", self.mind.herd);
+        e.share("species.mind.hunts", self.mind.hunts);
+        e.positive("species.mind.learns", self.mind.learns);
+        e.share("species.mind.words", self.mind.words);
         e.finish()
     }
 }

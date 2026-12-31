@@ -202,7 +202,7 @@ pub(super) fn age_folded(
 /// \[NEW\] Meals a person sits down to in a local day of `day_min` minutes: as many as bring, each until he is sated, what
 /// his body spends at rest, with what a pregnant or nursing woman needs besides, and what it lacks from the work and the
 /// hunger of the days before, as far as the gut takes it.
-pub(super) fn meals_due(p: &Person, day_min: i64) -> u32 {
+pub(crate) fn meals_due(p: &Person, day_min: i64) -> u32 {
     let minutes = day_min as f64;
     // A person whose body could not be built (its gap is on record) eats as a grown human.
     let Some(b) = p.body.as_ref() else {
@@ -253,7 +253,7 @@ pub(super) fn dwelling(
     };
     let air = crate::air::site_air(st, or, site, midnight, at);
     let slices = air.as_ref().map(|a| a.rows.clone()).unwrap_or_default();
-    let foul = crate::illness::water_fouled(st, or, site, at.saturating_add(Span::ms(-1)));
+    let foul = crate::illness::water_fouled(st, site, at.saturating_add(Span::ms(-1)));
     let d = Dwelling {
         env,
         slices,
@@ -943,7 +943,7 @@ pub(super) fn bodies(
 pub const HEALER_MAX_PATIENTS_DAY: usize = 6;
 
 /// Daily rule of surgery: a resident whose occupation carries SURGERY (doctor, nurse, healer, pharmacist, midwife, ...)
-/// cleans the infected wounds of his site on his workday, live and folded days alike (`DailySystem::Bodies` is in the
+/// cleans the infected wounds of his site, live and folded days alike (`DailySystem::Bodies` is in the
 /// fold), through `debride_by` with his own SURGERY sheet. Seconds are 0 here because `live_until` has just stepped every
 /// patient body to `at`: stepping them again would advance their clock past the day boundary. What bleeds is dressed by
 /// `care`. Whom a scene holds is left to the scene.
@@ -956,7 +956,6 @@ pub fn healers_treat_day(
 ) {
     use we_contracts::scales::AidKind;
     use we_core::scale::Degree;
-    let cal = crate::time::week_calendar(st.seed);
     let healers: Vec<PersonId> = st
         .residents(site)
         .into_iter()
@@ -974,18 +973,6 @@ pub fn healers_treat_day(
     }
     let patients: Vec<PersonId> = st.residents(site);
     for hpid in healers {
-        let workday = st
-            .people
-            .get(hpid)
-            .and_then(|p| p.econ.job.as_ref())
-            .map_or(true, |j| {
-                // The day that ends at `at`.
-                let lt = st.clock_of(hpid).local(at.saturating_add(Span::ms(-1)));
-                cal.is_workday(lt.day, j.workdays)
-            });
-        if !workday {
-            continue;
-        }
         let Ok(Some(hsheet)) = crate::action::sheet_of(st, or, hpid, at) else {
             continue;
         };

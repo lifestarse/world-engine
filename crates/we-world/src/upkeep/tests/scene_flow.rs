@@ -394,11 +394,7 @@ pub(super) fn a_second_leaves_when_his_shift_is_due() {
         "occupation": "clerk",
         "hirer": serde_json::to_value(we_contracts::effect::Party::World).unwrap(),
         "shift": {"start": lt.minute, "end": (lt.minute + 300) % lt.day_minutes},
-        "workdays": 127,
         "wage": 0,
-        "food": 0,
-        "period_days": 7,
-        "paid_to": 0,
         "state": "employed"
     }))
     .unwrap();
@@ -530,11 +526,7 @@ pub(super) fn a_moment_reads_the_outside_once_for_all_who_may_leave() {
                 "place": street,
                 "hirer": serde_json::to_value(we_contracts::effect::Party::World).unwrap(),
                 "shift": {"start": lt.minute + minutes, "end": lt.minute + 300},
-                "workdays": 127,
                 "wage": 0,
-                "food": 0,
-                "period_days": 7,
-                "paid_to": 0,
                 "state": "employed"
             }))
             .unwrap();

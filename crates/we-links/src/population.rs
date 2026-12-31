@@ -327,17 +327,10 @@ pub fn actor_of(
 ) -> Result<(SceneActor, Option<Gap>), ActorError> {
     let p = st.people.get(pid).ok_or(ActorError::Unknown(pid))?;
     let b = p.body.as_ref().ok_or(ActorError::NoBody(pid))?;
-    let years = p.econ.job.as_ref().and_then(|j| j.years);
-    let skills = we_mind::mind::skills::skill_sheet(
-        st.seed,
-        pid,
-        p.core.occupation.as_deref(),
-        years,
-        &p.mind.learned,
-    )
-    .map_err(|e| ActorError::Skills(pid, e))?;
+    let skills = (p.mind.sheet(st.now.minute().0)).map_err(|e| ActorError::Skills(pid, e))?;
     let mut a = SceneActor::person(ActorId::Person(pid), pos);
     a.world_body = true;
+    a.traits = Some(p.mind.nature.traits(st.seed, pid));
     (a.walk_ms, a.run_ms, a.swim_ms) = (None, None, None);
     let (native, gap) = match native_profile(st, or, pid) {
         Ok(sp) => (sp, None),
@@ -670,22 +663,9 @@ mod tests {
             .sheet
             .skills
             .is_empty());
-        st.people
-            .get_mut(who)
-            .unwrap()
-            .econ
-            .job
-            .as_mut()
-            .expect("a smith has a job")
-            .years = Some(-1.0);
-        assert_eq!(
-            actor_of(&st, &or, who, POS, st.now),
-            Err(ActorError::Skills(who, MindError::BadYears(-1.0)))
-        );
         let p = st.people.get_mut(who).unwrap();
-        p.econ.job.as_mut().unwrap().years = None;
         let unknown = SkillId(SkillId::BUILTIN);
-        p.mind.learned.insert(unknown, 40);
+        p.mind.set_level(unknown, 40, st.now.minute().0);
         assert_eq!(
             actor_of(&st, &or, who, POS, st.now),
             Err(ActorError::Skills(who, MindError::UnknownSkill(unknown)))
@@ -695,12 +675,7 @@ mod tests {
             actor_of(&st, &or, nobody, POS, st.now),
             Err(ActorError::Unknown(nobody))
         );
-        st.people
-            .get_mut(who)
-            .unwrap()
-            .mind
-            .learned
-            .remove(&unknown);
+        st.people.get_mut(who).unwrap().mind.hours.remove(&unknown);
         st.people.get_mut(who).unwrap().body = None;
         assert_eq!(
             actor_of(&st, &or, who, POS, st.now),

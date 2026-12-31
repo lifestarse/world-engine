@@ -772,15 +772,8 @@ pub(super) fn household(
         Err(e) => return Done::error("handler.error", &e),
     };
     let rent = req.verb.as_str() == verbs::verb::PAY_RENT;
-    let payee = if rent {
-        p.econ
-            .home
-            .as_ref()
-            .map(|h| h.landlord)
-            .unwrap_or(Party::World)
-    } else {
-        Party::World
-    };
+    let lease = p.econ.home.as_ref().filter(|_| rent);
+    let payee = lease.map_or_else(|| crate::prices::till(st, p.core.site), |h| h.landlord);
     let mut fx = crate::household::pay_from_purse(
         st,
         pid,
@@ -867,7 +860,7 @@ pub(super) fn household(
         post.push(Post::Sleep(start.minute().0));
     }
     if req.verb.as_str() == verbs::verb::WORK && out.started {
-        post.push(Post::Worked(day, f64::from(out.minutes) * 60.0));
+        post.push(Post::Worked(f64::from(out.minutes) * 60.0));
     }
     let mut d = Done::ok(fx, Span::minutes(i64::from(out.minutes)));
     d.post = post;
@@ -950,58 +943,29 @@ pub(super) fn apply_posts(
                     crate::home_goods::bring_home(st, pid, good.as_str(), *n, *with_him, at);
                 }
             }
-            Post::Worked(day, seconds) => {
+            Post::Worked(seconds) => {
                 out.extend(crate::wares::shift_done(st, or, pid, *seconds, at));
-                let Some(person) = st
-                    .people
-                    .get_mut(pid)
-                    .filter(|p| p.ext.practised != Some(*day))
-                else {
+                let Some(person) = st.people.get_mut(pid) else {
                     continue;
                 };
                 let Some(occupation) = person.econ.job.as_ref().map(|j| j.occupation.clone())
                 else {
                     continue;
                 };
-                match person.mind.practise(
+                if let Err(e) = person.mind.practise(
                     we_mind::mind::occupations::OccupationTable::builtin(),
                     &occupation,
-                    at.minute().0,
+                    *seconds / 3600.0,
                 ) {
-                    Ok(_) => person.ext.practised = Some(*day),
-                    Err(e) => out.extend(st.gap("sim.action.work_skill", format!("{pid:?}:{e}"))),
+                    out.extend(st.gap("sim.action.work_skill", format!("{pid:?}:{e}")));
                 }
             }
             Post::Ill(course) => crate::larder::fall_ill(st, pid, course.clone()),
             Post::Sleep(start_min) => {
-                let seed = st.seed;
                 let Some(person) = st.people.get_mut(pid) else {
                     continue;
                 };
-                let years = person.econ.job.as_ref().and_then(|j| j.years);
-                let sheet = match we_mind::mind::skills::skill_sheet(
-                    seed,
-                    pid,
-                    person.core.occupation.as_deref(),
-                    years,
-                    &person.mind.learned,
-                ) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        out.extend(st.gap("sim.action.sleep_growth", format!("{pid:?}:{e}")));
-                        continue;
-                    }
-                };
-                let dice = DiceSource::new(seed, DiceScope::Daily);
-                let m = &mut person.mind;
-                for (skill, gain) in we_mind::mind::skills::grow_on_sleep_keyed(
-                    &mut m.marks,
-                    &mut m.learned,
-                    &sheet,
-                    &dice,
-                    pid,
-                    *start_min,
-                ) {
+                for (skill, gain) in person.mind.sleep(*start_min) {
                     out.push(SimEvent::Mind(MindEvent::SkillGained(SkillGained {
                         pid,
                         skill,

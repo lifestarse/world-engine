@@ -655,6 +655,7 @@ pub fn conditions_of(
         green_land_from: w.green_land_from.map(CosmicYear),
         minds_from: w.minds_from.map(CosmicYear),
         life_until: w.life_until.map(CosmicYear),
+        dyings: crate::habitat::dyings(b, &card.interior),
         fingerprint: handle.fingerprint,
         air_gas_constant: a.gas_constant(),
         air_cp_j_kg_k: a.heat_capacity(),

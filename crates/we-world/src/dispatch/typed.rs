@@ -832,8 +832,7 @@ impl<S: EventStore> Engine<S> {
         ff.place = food::FoodPlace {
             id: here.map(TargetRef::Place),
             water,
-            water_clean: we_sim::illness::water_fouled(&self.st, &self.or, site, self.st.now)
-                .is_none(),
+            water_clean: we_sim::illness::water_fouled(&self.st, site, self.st.now).is_none(),
             air_c,
             rh_pct,
             sun: !indoors && dry && lux >= SUN_LUX,

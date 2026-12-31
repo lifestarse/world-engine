@@ -11,13 +11,14 @@ use crate::state::{Person, WorldState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::effect::{Effect, Party};
+use we_contracts::larder::market;
 use we_contracts::scales::MemorySource;
 use we_contracts::space::Address;
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::time::{DayClock, Instant, LocalDay, Span};
 use we_core::units::Money;
 use we_hazards::local::{self as hz, Strength};
-use we_mind::person::money::{Housing, MONTH_DAYS};
+use we_mind::person::money::Housing;
 use we_perception::knowledge::{Learn, PersonRef, Provenance, TellerRef, Value};
 
 /// Remembered news keys (w1 3.28: last 512).
@@ -467,8 +468,7 @@ fn payer_of(st: &WorldState, site: SiteId, r: &Repair) -> Option<PersonId> {
         })
 }
 
-/// One local day of `repair`. A hundredth of a person-day costs the thirtieth part of a month's reference income by
-/// the hundred. An owner builds with what he has above a tenth of that income, the purse of who has no trade; with
+/// One local day of `repair`. A hundredth of a person-day costs what the work of it brings in a month of work. An owner builds with what he has above a tenth of that income, the purse of who has no trade; with
 /// less the work waits.
 fn repair_day(
     st: &mut WorldState,
@@ -482,7 +482,8 @@ fn repair_day(
     let Some(s) = st.sites.get_mut(site) else {
         return out;
     };
-    let (income, per_income) = (s.ref_income.0.max(0), 100 * MONTH_DAYS);
+    let days = market().month_work_s / market().workday_s;
+    let (income, per_income) = (s.ref_income.0.max(0), (100.0 * days).round() as i64);
     let mut jobs = std::mem::take(&mut s.wide.repair);
     let payers: BTreeMap<PlaceId, PersonId> = jobs
         .iter()
@@ -516,6 +517,7 @@ fn repair_day(
         );
     }
     let done = work_day(&mut jobs, day, labour, &cap);
+    let till = crate::prices::till(st, site);
     for (b, w) in done {
         if let Some(r) = jobs.get(&b) {
             crate::fabric::build_in(st, b, r.left, at);
@@ -528,7 +530,7 @@ fn repair_day(
                     or,
                     &[Effect::Money {
                         from: Party::Person(*p),
-                        to: Party::World,
+                        to: till,
                         amount: Money(amount),
                     }],
                     None,
@@ -1291,8 +1293,8 @@ mod tests {
     fn an_owner_pays_for_his_repair() {
         let or = oracles(false);
         for (cash, housing, left, paid) in [
-            (20_000, Housing::Owned, 0, 9_000),
-            (5_000, Housing::Owned, 1_634, 4_098),
+            (20_000, Housing::Owned, 0, 12_270),
+            (5_000, Housing::Owned, 1_998, 4_098),
             (5_000, Housing::Rented, 0, 0),
         ] {
             let (mut st, ids) = world(5, &or);
@@ -1309,7 +1311,8 @@ mod tests {
                 landlord: Party::World,
             });
             wreck(&mut st, PlaceId(701), &house(1), 10, 2);
-            let world_had = st.accounts.balance(Party::World).0;
+            let till = crate::prices::till(&st, site_a());
+            let till_had = st.accounts.balance(till).0;
             let at = st.now;
             repair(&mut st, &or, site_a(), LocalDay(15), at);
             let s = st.site(site_a()).expect("a");
@@ -1327,7 +1330,7 @@ mod tests {
             );
             assert_eq!(cash - st.person(who).expect("p").econ.wallet.cash.0, paid);
             assert_eq!(
-                st.accounts.balance(Party::World).0 - world_had,
+                st.accounts.balance(till).0 - till_had,
                 paid,
                 "no money is lost"
             );

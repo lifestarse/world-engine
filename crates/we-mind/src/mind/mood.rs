@@ -6,21 +6,22 @@
 //! Clore & Collins 1988) mapped to PAD by the ALMA table (Gebhard 2005) [UNVERIFIED].
 
 use crate::config::MoodConfig;
-use crate::det::{det_range, D_TEMPER};
 use crate::error::{MindError, MindResult};
+use crate::mind::nature::Nature;
+use crate::mind::traits::Factor;
 use serde::{Deserialize, Serialize};
 use we_contracts::keys::VerbKey;
-use we_core::id::{PersonId, WorldSeed};
+use we_contracts::world::MindCard;
+use we_core::id::PersonId;
 use we_core::math;
 
 /// AXIS = 1000.
 pub const AXIS: i16 = 1000;
 /// STRESS_MAX = 1000.
 pub const STRESS_MAX: i16 = 1000;
-/// TEMPER_P = (0, 200) \[own\].
-pub const TEMPER_P: (i64, i64) = (0, 200);
-/// TEMPER_A = (-100, 100) \[own\].
-pub const TEMPER_A: (i64, i64) = (-100, 100);
+/// \[A\] The mood a mean nature comes back to: a little pleased, at rest. One spread of it is as much.
+const TEMPER_P: f64 = 100.0;
+const TEMPER_STEP: f64 = 100.0;
 
 /// \[NEW\] \[unverified\] Pleasure of a memory that makes one point of feeling for the person it is about.
 pub const FEELING_STEP: f64 = 20.0;
@@ -44,18 +45,21 @@ pub struct StressAnchor {
     pub v: i16,
 }
 
-/// Temperament: the mood baseline. Derived from (seed, person), not stored.
+/// Temperament: the mood baseline, read off the nature, not stored.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Temper {
     pub p: i16,
     pub a: i16,
 }
 
-/// temper.p = 0 + h % 201; temper.a = -100 + h % 201.
-pub fn temper(seed: WorldSeed, pid: PersonId) -> Temper {
+/// The mood a nature comes back to (Mehrabian 1996: who seeks others, yields and does not fret is pleased; who frets is
+/// stirred).
+pub fn temper(n: &Nature) -> Temper {
+    let [o, _, e, a, w] = Factor::ALL.map(|f| n.factor(f));
+    let of = |z: f64| math::round_half_even(z * TEMPER_STEP);
     Temper {
-        p: det_range(seed, D_TEMPER, (pid, "p"), TEMPER_P.0, TEMPER_P.1) as i16,
-        a: det_range(seed, D_TEMPER, (pid, "a"), TEMPER_A.0, TEMPER_A.1) as i16,
+        p: clamp_axis((TEMPER_P + of(0.21 * e + 0.59 * a - 0.19 * w)) as i64),
+        a: clamp_axis(of(0.15 * o + 0.30 * a + 0.57 * w) as i64),
     }
 }
 
@@ -251,12 +255,19 @@ pub fn rank(e: &MemoryEvent, now: i64, cfg: &MoodConfig) -> f64 {
     math::powf(cfg.recency, (now - e.m).max(0) as f64 / 60.0) + f64::from(e.weight) / 10.0
 }
 
-/// Insert keeping events sorted by m, then drop the lowest-ranked while over the cap
-/// (argmin by (rank, m, index)).
-pub fn remember(events: &mut Vec<MemoryEvent>, e: MemoryEvent, now: i64, cfg: &MoodConfig) {
+/// Insert keeping events sorted by m, then drop the lowest-ranked while over what a mind of this card keeps where a man
+/// keeps `cfg.events_max` (argmin by (rank, m, index)).
+pub fn remember(
+    events: &mut Vec<MemoryEvent>,
+    e: MemoryEvent,
+    now: i64,
+    card: &MindCard,
+    cfg: &MoodConfig,
+) {
+    let most = math::round(cfg.events_max as f64 * card.keeps()).max(1.0) as usize;
     let pos = events.partition_point(|x| x.m <= e.m);
     events.insert(pos, e);
-    while events.len() > cfg.events_max {
+    while events.len() > most {
         let mut worst = 0usize;
         for i in 1..events.len() {
             let (ri, rw) = (rank(&events[i], now, cfg), rank(&events[worst], now, cfg));
@@ -344,10 +355,12 @@ mod tests {
 
     #[test]
     fn temper_ranges() {
-        for i in 0..100 {
-            let t = temper(WorldSeed(1), PersonId(i));
-            assert!((0..=200).contains(&t.p) && (-100..=100).contains(&t.a));
-        }
+        let of = |i| {
+            let who = Nature::born(WorldSeed(1), PersonId(i), None, 0, [None; 2]);
+            i32::from(temper(&who).p)
+        };
+        let mean = (0..400).map(of).sum::<i32>() / 400;
+        assert!((85..=115).contains(&mean), "{mean}");
     }
 
     #[test]
@@ -434,7 +447,14 @@ mod tests {
         assert_eq!(weight(0, 0, 0, &c()), 1);
         assert_eq!(weight(1000, 1000, 1000, &c()), 10);
         let mut evs: Vec<MemoryEvent> = (0..32).map(|m| ev(m, 1)).collect();
-        remember(&mut evs, ev(50, 9), 100, &c());
+        let mut few = evs.clone();
+        let small = MindCard {
+            quotient: 3.0,
+            ..MindCard::default()
+        };
+        remember(&mut few, ev(50, 9), 100, &small, &c());
+        assert_eq!(few.len(), 22, "a smaller brain keeps less");
+        remember(&mut evs, ev(50, 9), 100, &MindCard::default(), &c());
         assert_eq!(evs.len(), 32);
         assert!(evs.iter().all(|e| e.m != 0));
         assert_eq!(recall(&evs, 100, 1, &c())[0].weight, 9);

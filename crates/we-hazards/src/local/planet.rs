@@ -8,9 +8,11 @@ use super::site::Site;
 use super::types::{AbsMinute, DayHours, HazardEvent, HazardKind, WorldDay};
 use crate::cataclysm::{Coming, Field, NodeKind, SiteNode};
 use crate::physics::quake::{collapse_share, quake_level, FELT_MMI};
-use crate::physics::volcano::{ash_collapse_share, pyroclastic_radius_km, RoofClass};
+use crate::physics::volcano::{
+    ash_collapse_share, pyroclastic_radius_km, vei_of_volume, RoofClass,
+};
 use we_checks::DiceSource;
-use we_core::math::{log10, round_to};
+use we_core::math::round_to;
 
 /// Overpressure from which a blast is an event of the site, psi (light damage, death share above 0).
 pub const BLAST_MIN_PSI: f64 = 1.0;
@@ -79,7 +81,7 @@ pub fn planet_event(
             if n.value < ASH_MIN_M && !pyro {
                 return None;
             }
-            let vei = 5.0 + log10(*volume_km3);
+            let vei = vei_of_volume(*volume_km3);
             let data = HazardKind::Eruption {
                 vei: round_to(vei, 2),
                 dist_km: round_to(n.dist_km, 2),

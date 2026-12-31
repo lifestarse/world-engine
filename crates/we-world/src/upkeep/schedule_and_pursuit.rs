@@ -24,7 +24,6 @@ impl<S: EventStore> Engine<S> {
             .filter(|c| c.tier == CastTier::Lead)
             .map(|c| c.actor)
             .collect();
-        let cal = we_sim::time::week_calendar(self.seed);
         // The outside the roads to work are walked in: the scene's own outside point, built once a
         // minute (`refresh_env`). A scene without one reads the site, once for everybody.
         let outside = OnceCell::new();
@@ -58,9 +57,6 @@ impl<S: EventStore> Engine<S> {
                 continue;
             };
             let lt = self.st.clock_of(pid).local(at);
-            if !cal.is_workday(lt.day, job.workdays) {
-                continue;
-            }
             let due = |road: u32| {
                 stage::schedule_due(lt.minute, shift.start, shift.end, road, lt.day_minutes)
             };
@@ -111,27 +107,24 @@ impl<S: EventStore> Engine<S> {
         };
         let now = self.st.now;
         let lt = self.st.clock_of(pid).local(now);
-        let cal = we_sim::time::week_calendar(self.seed);
         let job = p.econ.job.as_ref().filter(|j| j.employed());
-        let workday = job.is_some_and(|j| cal.is_workday(lt.day, j.workdays));
-        let shift = job.and_then(|j| j.shift.as_ref()).map(|s| (s.start, s.end));
         let road = we_sim::agents::road_lead(&self.st, &self.or, pid, now);
         // The blocks from the life agent's schedule (we-mind schedule_window over the day, in
-        // standard minutes), with the road around work; the job rule is the fallback.
+        // standard minutes), with the road around work.
         let dm = lt.day_minutes.max(1);
-        let to_std = |m: u32| (u64::from(m) * 1440 / u64::from(dm)).min(1439) as u16;
-        let shift_std = shift.map(|(s, e)| (to_std(s), to_std(e)));
+        let work = job.and_then(|j| j.shift).map(|s| s.to_std(dm));
+        let day = we_sim::lacks::waking(&self.st, &self.or, pid, now);
         let rows: Vec<stage::BlockKind> = (0..dm.div_ceil(stage::SCHEDULE_STEP_MIN))
             .map(|i| {
                 let m = i * stage::SCHEDULE_STEP_MIN;
-                stage::role_block(&we_mind::schedule_window(to_std(m), shift_std, workday))
+                stage::role_block(&we_mind::schedule_window(
+                    we_mind::person::work::to_std(m, dm),
+                    &day,
+                    work,
+                ))
             })
             .collect();
-        let blocks = if rows.is_empty() {
-            stage::day_blocks(shift, workday, road, lt.day_minutes)
-        } else {
-            stage::schedule_blocks(&rows, stage::SCHEDULE_STEP_MIN, road, dm)
-        };
+        let blocks = stage::schedule_blocks(&rows, stage::SCHEDULE_STEP_MIN, road, dm);
         let (hunger, tired) = p
             .body
             .as_ref()

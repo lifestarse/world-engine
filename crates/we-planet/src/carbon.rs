@@ -14,12 +14,15 @@ use we_core::math::{self, clamp, sqrt};
 
 /// \[A\] All carbon of the Earth: about 60 bar in the crust and 100 in the mantle (Dasgupta & Hirschmann 2010).
 pub const EARTH_BAR: f64 = 160.0;
-/// \[A\] Part of it that the molten planet leaves in its first air.
+/// \[A\] Part of it that the molten planet leaves in its first air, if its rock gives carbon as readily as that of the Earth.
 const FIRST_AIR: f64 = 0.5;
 /// \[A\] What the first crust, all of it fresh, binds under a hot sea, bar at the gravity of the Earth: 30 km of rock.
 const FIRST_CRUST: f64 = 140.0;
 /// \[A\] Part of the mantle that melts under the volcanoes of the Earth, 1/Gyr: 20 km3 of crust a year from a tenth of it.
 const MELTS: f64 = 0.21;
+/// \[A\] What has melted once is light and has nothing more to give. Plates take it down into the deep; under a still lid it stays
+/// where it is, and so much less of what rises there is fresh (Venus has let out a quarter of its argon, the Earth half).
+const LID_KEEPS: f64 = 0.5;
 /// \[A\] Part of the crust that plates draw down, 1/Gyr, and part of its carbon that comes back through the volcanoes.
 const DRAWN_DOWN: f64 = 1.0;
 const COMES_BACK: f64 = 0.64;
@@ -111,8 +114,9 @@ pub struct Ground {
     /// Land against all ground, a share.
     pub land: f64,
     pub gravity: f64,
-    /// Part of the air that space takes, 1/Gyr.
-    pub loss: f64,
+    /// Air that the star blows off, bar/Gyr, and the air beside the carbon, which goes with it, bar.
+    pub blown_gyr: f64,
+    pub other_bar: f64,
     /// Weight of the water on the ground, bar.
     pub water_bar: f64,
     /// Can water be liquid at this light at all.
@@ -249,7 +253,7 @@ pub fn count(
 ) -> Vec<Stage> {
     let first = ground(0.0);
     let mut wet = first.mild && first.water_bar > 0.05;
-    let air = FIRST_AIR * total;
+    let air = FIRST_AIR * first.gives * total;
     let bound = if wet {
         air.min(FIRST_CRUST * first.gravity)
     } else {
@@ -279,8 +283,11 @@ pub fn count(
         let g = ground(from + 0.5 * dt);
         let land = (g.land / EARTH_LAND).min(2.0);
         let burns_at = BURNS_KM / ground(t).heat.max(1.0e-9);
-        let escaped = c.air * part(g.loss);
-        let molten = c.inside * part(MELTS * g.made * g.gives);
+        // Frost turns to gas again as fast as the gas is blown off.
+        let escaped = (g.blown_gyr * dt * c.air / (c.air + g.other_bar).max(f64::MIN_POSITIVE))
+            .min(c.air + c.frozen);
+        let fresh = if g.plates { 1.0 } else { LID_KEEPS };
+        let molten = c.inside * part(MELTS * g.made * g.gives * fresh);
         let sinks = part(if g.plates {
             DRAWN_DOWN * g.heat
         } else {
@@ -392,7 +399,8 @@ mod tests {
                 plates,
                 land: 0.29,
                 gravity: 1.0,
-                loss: 0.1,
+                blown_gyr: 0.1,
+                other_bar: 0.8,
                 water_bar: 265.0,
                 mild: true,
             };

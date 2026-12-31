@@ -263,32 +263,30 @@ impl Body {
         Some(r)
     }
 
-    /// `expose_on` in a day of 24 h (`StepCtx::default`), with dice of this very moment.
-    pub fn expose(&mut self, id: IllnessId, contacts: u32, mult: f64, p: &BodyParams) -> bool {
-        self.expose_on(
-            id,
-            contacts,
-            mult,
-            self.ms_key(),
-            StepCtx::default().day_min,
-            p,
-        )
+    /// `expose_on` in a day of 24 h (`StepCtx::default`) after so many days of closeness with the sick, with dice of this
+    /// very moment.
+    pub fn expose(&mut self, id: IllnessId, close_days: f64, p: &BodyParams) -> bool {
+        let Some(spec) = p.illnesses.get(&id) else {
+            return false;
+        };
+        let met = crate::contagion::hazard(spec, close_days, 1.0);
+        self.expose_on(id, met, self.ms_key(), StepCtx::default().day_min, p)
     }
 
-    /// Contact with the sick: one disease save per illness with n contacts (s06 3.15), on a planet whose day has
-    /// 'day_min' minutes. The dice are those of 'day': the same day asked twice answers the same.
+    /// \[NEW\] What a body met of a germ in a day (`contagion::hazard` and `contagion::met` for a sound body): one roll whether
+    /// it catches it, on a planet whose day has 'day_min' minutes. The dice are those of 'day': the same day asked twice
+    /// answers the same.
     pub fn expose_on(
         &mut self,
         id: IllnessId,
-        contacts: u32,
-        mult: f64,
+        met: f64,
         day: i64,
         day_min: f64,
         p: &BodyParams,
     ) -> bool {
         let dice = self.dice();
         let key = self.key().sub(("expose", day));
-        self.catch(id, contacts, mult, day_min, p, &dice, &key)
+        self.catch(id, met, day_min, p, &dice, &key)
     }
 
     /// The body as a save against a disease reads it: with the strength it has at noon.
@@ -302,13 +300,19 @@ impl Body {
         )
     }
 
-    /// One save against an illness; it breaks out when the save fails.
-    #[allow(clippy::too_many_arguments)]
+    /// What is left of the safety of this body from an illness it had, 0..=1.
+    fn safe_from(&self, id: IllnessId, spec: &IllnessSpec) -> f64 {
+        self.immune
+            .get(&id)
+            .map_or(0.0, |until| spec.protection(*until, self.now_min()))
+    }
+
+    /// One roll against a germ met: the weak catch it more easily (`contagion::hazard`), who had it less, by what is left of
+    /// his safety. A save says how bad it is (`save_of`).
     pub(super) fn catch(
         &mut self,
         id: IllnessId,
-        n: u32,
-        mult: f64,
+        met: f64,
         day_min: f64,
         p: &BodyParams,
         dice: &DiceSource,
@@ -317,27 +321,48 @@ impl Body {
         let Some(spec) = p.illnesses.get(&id) else {
             return false;
         };
-        if self.illnesses.iter().any(|i| i.id == id) || self.immune.contains_key(&id) || n == 0 {
+        let open = 1.0 - self.safe_from(id, spec);
+        if self.illnesses.iter().any(|i| i.id == id) || !(met * open > 0.0) {
             return false;
         }
-        let v = crate::illness::effective_virulence(spec.virulence, n, mult);
+        let u = dice.unit(&key.sub(("catch", id)));
+        // Nobody catches more than twice what a sound body does: most days need no look at his strength.
+        if u >= 1.0 - we_core::math::exp(-2.0 * met * open) {
+            return false;
+        }
         let sheet = self.noon_sheet(day_min, p);
-        let Ok(res) =
-            Judge::standard().save_disease(&sheet, id, v, dice, &key.sub(("disease", id)))
-        else {
-            return false;
-        };
-        if res.success {
+        let weak = 2.0
+            - we_checks::actor::capacities(&sheet)
+                .endurance
+                .clamp(0.0, 1.0);
+        if u >= 1.0 - we_core::math::exp(-weak * met * open) {
             return false;
         }
-        self.start_illness(
-            id,
-            spec,
-            res.effect == we_checks::saves::SaveEffect::Severe,
-            dice,
-            key,
-        );
+        let severe = Self::save_of(sheet, id, spec, open, dice, key);
+        self.start_illness(id, spec, severe, dice, key);
         true
+    }
+
+    /// Whether an illness turns severe in this body: its save against the harm of the germ, less what is left of its safety.
+    fn save_of(
+        mut sheet: Actor,
+        id: IllnessId,
+        spec: &IllnessSpec,
+        open: f64,
+        dice: &DiceSource,
+        key: &RollKey,
+    ) -> bool {
+        // The safety is in the harm already, and a part of it is no whole one.
+        sheet.body.immunity.remove(&id);
+        Judge::standard()
+            .save_disease(
+                &sheet,
+                id,
+                spec.virulence * open,
+                dice,
+                &key.sub(("disease", id)),
+            )
+            .is_ok_and(|r| r.effect == we_checks::saves::SaveEffect::Severe)
     }
 
     fn start_illness(
@@ -358,7 +383,7 @@ impl Body {
     }
 
     /// \[NEW\] An illness the world has decided on. 'severe' None: a save decides how bad it is, not whether he is ill.
-    /// False: he has it already, is immune to it, is dead, or the table has no such row.
+    /// False: he has it already, is wholly safe from it, is dead, or the table has no such row.
     pub fn fall_ill(
         &mut self,
         id: IllnessId,
@@ -370,10 +395,8 @@ impl Body {
         let Some(spec) = p.illnesses.get(&id) else {
             return false;
         };
-        if !self.vit.alive
-            || self.illnesses.iter().any(|i| i.id == id)
-            || self.immune.contains_key(&id)
-        {
+        let open = 1.0 - self.safe_from(id, spec);
+        if !self.vit.alive || self.illnesses.iter().any(|i| i.id == id) || open <= 0.0 {
             return false;
         }
         let dice = self.dice();
@@ -382,16 +405,7 @@ impl Body {
             Some(s) => s,
             None => {
                 let sheet = self.noon_sheet(day_min, p);
-                let Ok(res) = Judge::standard().save_disease(
-                    &sheet,
-                    id,
-                    spec.virulence,
-                    &dice,
-                    &key.sub(("disease", id)),
-                ) else {
-                    return false;
-                };
-                res.effect == we_checks::saves::SaveEffect::Severe
+                Self::save_of(sheet, id, spec, open, &dice, &key)
             }
         };
         self.start_illness(id, spec, severe, &dice, &key);
@@ -1029,19 +1043,21 @@ impl Body {
         foul_day.and_then(|d| self.expose_water(d, day_min, p))
     }
 
-    /// \[NEW\] Foul water may carry a waterborne illness (rolled with the body's dice). All drinks of one day are one roll.
+    /// \[NEW\] A well that is foul on this day may carry a waterborne illness (rolled with the body's dice). All drinks of one
+    /// day are one roll.
     pub fn expose_water(&mut self, day: i64, day_min: f64, p: &BodyParams) -> Option<IllnessId> {
         let dice = self.dice();
         let key = self.key().sub(("dirty", day));
-        let waterborne: Vec<IllnessId> = p
+        let waterborne: Vec<(IllnessId, f64)> = p
             .illnesses
             .iter()
             .filter(|(_, s)| s.waterborne)
-            .map(|(k, _)| *k)
+            .map(|(k, s)| (*k, crate::contagion::hazard(s, 1.0, 1.0)))
             .collect();
         waterborne
             .into_iter()
-            .find(|&id| self.catch(id, 1, 1.0, day_min, p, &dice, &key))
+            .find(|&(id, met)| self.catch(id, met, day_min, p, &dice, &key))
+            .map(|(id, _)| id)
     }
 
     /// Alcohol: grams of ethanol. Whether the stomach is fed is read from the body's own gut energy

@@ -1,5 +1,4 @@
-//! Languages and literacy bridge (w1 3.26): place trail -> language skills; literacy by the
-//! settlement's literate share. The full biography model lives in we-mind (`languages::langs_of`);
+//! Languages and literacy bridge (w1 3.26): place trail -> language skills; literacy by lessons. The full biography model lives in we-mind (`languages::langs_of`);
 //! this bridge applies its level thresholds to the stored origin and trail.
 use crate::oracles::WorldOracles;
 use crate::state::{LangSkill, WorldState};
@@ -99,11 +98,10 @@ pub fn readable(langs: &[LangSkill]) -> Vec<LangId> {
         .collect()
 }
 
-/// Literacy 0..=3 of a person (w1 3.26.3): None when the settlement has no `tech_k`; else the
-/// we-mind rule `literacy_of_in({id, occupation, age}, era_of(tech_k), seed)`. 0 cannot read,
-/// 1 syllables, 2 reads, 3 writes. Class is Middle for who lives in the town part and Common in the country around
-/// \[NEW\]. The tier gives the knowledge: writing from the Bronze Age, printing from the early modern time, schools from
-/// the industrial one \[unverified\]. The age is that of a human as grown up as he is.
+/// Literacy 0..=3 of a person (w1 3.26.3): what his lessons have left him (`MindState::literacy`); 0 cannot read,
+/// 1 syllables, 2 reads, 3 writes. Where the tier has schools, whose teachers are not modelled, the share of the schools
+/// stands for them. Class is Middle for who lives in the town part and Common in the country around \[NEW\]; the age is
+/// that of a human as grown up as he is.
 pub fn literacy_of(
     st: &WorldState,
     or: &WorldOracles,
@@ -111,31 +109,24 @@ pub fn literacy_of(
     tech_k: Option<f64>,
     at: Instant,
 ) -> Option<u8> {
-    use we_contracts::genesis::TechTier;
-    use we_mind::person::literacy::{era_of, literacy_of_in, LitPerson, SocialClass};
-    let k = tech_k.filter(|k| k.is_finite())?;
+    use we_mind::person::literacy::{schooled, LitPerson, SocialClass, SCHOOL_TECH_K};
     let p = st.people.get(pid)?;
-    let known = [
-        (TechTier::Bronze, "writing"),
-        (TechTier::EarlyModern, "printing"),
-    ]
-    .into_iter()
-    .filter(|(t, _)| k >= t.index() as f64)
-    .map(|(_, name)| name.to_string())
-    .collect();
-    let era = era_of(&known, k, false);
+    let taught = p.mind.literacy(at.minute().0);
+    if !tech_k.is_some_and(|k| k >= SCHOOL_TECH_K) {
+        return Some(taught as u8);
+    }
     let lp = LitPerson {
         id: pid,
-        age: Some(crate::life::human_age(or, &p.core, at)),
+        age: crate::life::human_age(or, &p.core, at),
         occupation: p.core.occupation.clone(),
         class: if p.core.in_town {
             SocialClass::Middle
         } else {
             SocialClass::Common
         },
-        school_years: 0,
     };
-    Some(literacy_of_in(we_mind::OccupationTable::builtin(), &lp, era, st.seed) as u8)
+    let school = schooled(we_mind::OccupationTable::builtin(), &lp, st.seed);
+    Some(taught.max(school) as u8)
 }
 
 /// Daily refresh (w1 3.26.3 `refresh`): track, then store languages and literacy on every person of a site.
@@ -167,21 +158,24 @@ mod tests {
         assert_eq!(level_after(4.0, 2.0), LangLevel::Native);
     }
 
-    /// Nobody writes before writing; where it is known a scribe does.
+    /// Who had no lessons does not read, in whatever tier he lives below the schools; who had them does.
     #[test]
-    fn the_tier_of_the_settlement_gives_the_letters() {
+    fn lessons_give_the_letters() {
         use we_contracts::genesis::TechTier;
         let or = WorldOracles::bare();
         let (mut st, ids) = crate::tests::world(9, &or);
         let (me, now) = (ids[0], st.now);
-        st.people.get_mut(me).expect("me").core.occupation = Some("scribe".to_string());
-        let lit = |t: TechTier| literacy_of(&st, &or, me, Some(t.index() as f64), now);
-        assert_eq!(lit(TechTier::Neolithic), Some(0));
-        assert_eq!(lit(TechTier::Medieval), Some(3));
-        assert_eq!(
-            literacy_of(&st, &or, me, None, now),
-            None,
-            "a tier nobody knows"
+        let lit =
+            |st: &WorldState, t: TechTier| literacy_of(st, &or, me, Some(t.index() as f64), now);
+        st.people.get_mut(me).expect("me").mind.letters = Default::default();
+        assert_eq!(lit(&st, TechTier::Medieval), Some(0));
+        assert!(
+            lit(&st, TechTier::Industrial) >= Some(2),
+            "there are schools"
         );
+        let mind = &mut st.people.get_mut(me).expect("me").mind;
+        mind.letters_lesson(1.0e4, now.minute().0);
+        assert_eq!(lit(&st, TechTier::Medieval), Some(3));
+        assert_eq!(literacy_of(&st, &or, me, None, now), Some(3));
     }
 }

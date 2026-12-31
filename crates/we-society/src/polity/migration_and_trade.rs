@@ -1,5 +1,6 @@
 //! Settlement people and migration between provinces, trade and prices of grain and goods.
 
+use super::states_and_rulers::{BARNS, YEAR_MONTHS};
 use super::*;
 
 /// Grain in people-years that states may still sell and buy across their borders.
@@ -10,7 +11,7 @@ pub(super) struct GrainRoom<'a> {
 }
 
 impl PolitySim {
-    pub(super) fn sync_all(&mut self, growth0: f64) {
+    pub(super) fn sync_all(&mut self) {
         for id in self.alive() {
             self.sync(id);
         }
@@ -24,16 +25,6 @@ impl PolitySim {
                     let target = tot * self.geo.sites[*i as usize].ks / ks;
                     let t = &mut self.st.t[*i as usize];
                     *t += 0.08 * (target - *t);
-                }
-            }
-        }
-        // unowned settlements grow logistically.
-        for i in 0..self.geo.sites.len() {
-            if self.settlement_owner(i).is_none() {
-                let ks = self.geo.sites[i].ks;
-                if ks > 0.0 {
-                    let t = &mut self.st.t[i];
-                    *t = (*t * (1.0 + growth0 * SYNC_YEARS as f64 * (1.0 - *t / ks))).max(0.0);
                 }
             }
         }
@@ -153,8 +144,7 @@ impl PolitySim {
     /// every edge from surplus to deficit, where access is 1 inside a state, 0.8 under a trade treaty or
     /// vassalage, 0.4 between other states or unowned land, and 0 between belligerents. Afterwards the
     /// price index is (demand / (supply + net imports))^PRICE_ELASTICITY in [PRICE_MIN, PRICE_MAX];
-    /// imports add months of stock to the owner (6 months per people-year of food per person, the same
-    /// scale as the ration rule of B.4), exports take the same months from the seller; nobody sells more than the
+    /// imports add months of stock to the owner (`YEAR_MONTHS` per people-year of food per person), exports take the same months from the seller; nobody sells more than the
     /// stock or buys more than the store holds. Unowned land has no store: it trades its own yearly surplus.
     /// Duties on the volume moved go to the treasury. No draws.
     pub(super) fn trade(&mut self, t: &Tech) {
@@ -162,7 +152,7 @@ impl PolitySim {
         let demand: Vec<f64> = (0..np).map(|p| self.province_people(p)).collect();
         let supply: Vec<f64> = (0..np)
             .map(|p| {
-                let k = self.geo.provs[p].k.max(0.0);
+                let k = self.keeps(p).max(0.0);
                 match self.st.own[p] {
                     Some(o) => {
                         k * self.st.yields[p]
@@ -198,7 +188,7 @@ impl PolitySim {
                 }
             }
         }
-        // Months of stock as people-years: 6 months of a state's store feed its people for a year of trade.
+        // Months of stock as people-years.
         let months = |f: fn(&PState) -> f64| -> BTreeMap<u32, f64> {
             self.st
                 .states
@@ -207,7 +197,7 @@ impl PolitySim {
                     (
                         s.id,
                         if s.alive && s.p > 0.0 {
-                            f(s).max(0.0) * s.p / 6.0
+                            f(s).max(0.0) * s.p / YEAR_MONTHS
                         } else {
                             0.0
                         },
@@ -218,7 +208,7 @@ impl PolitySim {
         let room = GrainRoom {
             own: &self.st.own,
             sell: months(|s| s.food),
-            buy: months(|s| 9.0 - s.food),
+            buy: months(|s| BARNS - s.food),
         };
         let (net, volume) = self.flow(&edges, &supply, &demand, Some(room));
         let market: Vec<f64> = (0..np)
@@ -238,7 +228,7 @@ impl PolitySim {
             let s = &mut self.st.states[o as usize];
             if s.alive && s.p > 0.0 {
                 // The clamp only cuts rounding: the flow kept to the room.
-                s.food = (s.food + 6.0 * imp / s.p).clamp(0.0, 9.0);
+                s.food = (s.food + YEAR_MONTHS * imp / s.p).clamp(0.0, BARNS);
                 s.treasury += TRADE_DUTY * t.output * 0.5 * vol;
             }
         }

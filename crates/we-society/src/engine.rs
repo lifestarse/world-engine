@@ -11,8 +11,8 @@ use crate::alloc::{largest_remainder, split_species, to_weights, SCALE};
 use crate::civ::chronicle::{Chronicle, CivEventKind, SpaceTarget, BIO_EPOCH};
 use crate::civ::space::{SpaceBranch, TargetProvider};
 use crate::civ::{civ_people, Civ, CivMode, CivWorld};
-use crate::geo::{habitable, ClimateTest, PolityGeo, Reason};
-use crate::hist::{Fill, Hist, HistInput, ShockKind, Year, WINDOW};
+use crate::geo::{habitable, ClimateTest, FoodTest, Outside, PolityGeo, Reason};
+use crate::hist::{Hist, HistInput, ShockKind, Year, WINDOW};
 use crate::rngx;
 use crate::surface::{arc, xyz_of, Surface};
 use crate::tech::{tech, tier_of, Species, TECHS};
@@ -24,7 +24,7 @@ use we_contracts::keys::{CurrencyKey, GoodId, PolityId, PropKey, ProvinceId, Spe
 use we_contracts::polity::{
     Coexistence, ColonyLore, ContactLore, CountryCount, FireLimit, GenesisCounts, HomeTest,
     LedgerRow, PEvent, PeopleFactor, PolityCard, PolityPlace, PolityQuery, PolityYearInput,
-    ProvinceSpot, SettlementFacts, SocietyFault, SocietyWorld, SpaceLore,
+    ProvinceSpot, SettlementFacts, SitePeople, SocietyFault, SocietyWorld, SpaceLore,
 };
 use we_contracts::ports::{PlanetHandle, Society};
 use we_contracts::scales::{Habitat, TravelMode};
@@ -161,7 +161,7 @@ struct Reading {
     lead: usize,
     geo: Arc<PolityGeo>,
     hist: Hist,
-    /// The total the civilisation or the genesis anchor dictates (None: the history's own people).
+    /// A total that is not the history's own: nobody before and after the minds, and the count of an age of machines.
     scripted_total: Option<u64>,
     origin: HistoryOrigin,
     /// What the space branch holds in that year.
@@ -459,6 +459,8 @@ pub struct SocietyEngine {
     skies: Mutex<BTreeMap<String, Arc<Vec<SpaceTarget>>>>,
     /// \[NEW\] Where the bodies of a species live through the weather; None = no weather is known.
     climate: Option<Arc<dyn ClimateTest>>,
+    /// \[NEW\] What the land feeds; None = no food is known, and nobody lives there before the machines.
+    food: Option<Arc<dyn FoodTest>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -540,6 +542,7 @@ impl SocietyEngine {
             targets: None,
             skies: Mutex::default(),
             climate: None,
+            food: None,
         }
     }
 
@@ -567,6 +570,15 @@ impl SocietyEngine {
     /// \[NEW\] Set the climate test of the map (none by default). It clears what was built without it.
     pub fn with_climate(mut self, test: Arc<dyn ClimateTest>) -> SocietyEngine {
         self.climate = Some(test);
+        lock(&self.geos).clear();
+        lock(&self.hists).clear();
+        lock(&self.home_people).clear();
+        self
+    }
+
+    /// \[NEW\] Set the food of the land (none by default). It clears what was built without it.
+    pub fn with_food(mut self, food: Arc<dyn FoodTest>) -> SocietyEngine {
+        self.food = Some(food);
         lock(&self.geos).clear();
         lock(&self.hists).clear();
         lock(&self.home_people).clear();
@@ -665,7 +677,10 @@ impl SocietyEngine {
             w.seed,
             sp,
             tier,
-            self.climate.as_deref(),
+            Outside {
+                climate: self.climate.as_deref(),
+                food: self.food.as_deref(),
+            },
         ));
         lock(&self.geos).insert(k.clone(), g.clone());
         (k, g)
@@ -719,14 +734,6 @@ impl SocietyEngine {
                     .collect()
             })
             .collect();
-        let fill = match w.civ.civ_fill(to as f64) {
-            None => Fill::Emergent,
-            Some(_) => Fill::Scripted {
-                series: (start..=to)
-                    .map(|y| w.civ.civ_fill(y as f64).unwrap_or(0.0).max(1e-9))
-                    .collect(),
-            },
-        };
         let mut shocks = Vec::new();
         if let (CivMode::Chronicle { .. }, Some(mf)) = (&w.civ.mode, w.civ.world.minds_from) {
             // Every epoch whose chronicle can hold a shock applied in (start, to]: the jitter moves shocks
@@ -769,7 +776,10 @@ impl SocietyEngine {
             shocks.sort();
         }
         HistInput {
-            e: geo.provs.iter().map(|p| p.k / t.yield_).collect(),
+            keeps: geo.provs.iter().map(|p| p.keeps).collect(),
+            most: geo.provs.iter().map(|p| p.most).collect(),
+            pace: (w.species.iter().find(|s| s.id == lead))
+                .map_or(1.0, |s| crate::people::pace(s.maturity_y)),
             adj,
             area_km2: geo.provs.iter().map(|p| p.area_km2).collect(),
             prov_of: geo.sites.iter().map(|s| s.prov as i32).collect(),
@@ -787,7 +797,6 @@ impl SocietyEngine {
                 .collect(),
             kmd: t.kmd,
             reach_km: std::array::from_fn(|i| TECHS[i].reach_km),
-            yields: std::array::from_fn(|i| TECHS[i].yield_),
             armies: std::array::from_fn(|i| TECHS[i].army),
             seed: w.seed,
             start,
@@ -799,7 +808,6 @@ impl SocietyEngine {
                 .map(|(y, t)| (y, t.index()))
                 .collect(),
             shocks,
-            fill,
         }
     }
 
@@ -875,7 +883,6 @@ impl SocietyEngine {
             Some(mut h) => {
                 h.input.changes = input.changes;
                 h.input.shocks = input.shocks;
-                h.input.fill = input.fill;
                 h
             }
             None => Hist::new(input),

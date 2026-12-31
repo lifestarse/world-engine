@@ -205,10 +205,10 @@ fn midnight_of(
     at: Instant,
 ) -> Vec<SimEvent> {
     let mut out = Vec::new();
-    let temper = we_mind::mind::mood::temper(st.seed, pid);
     let Some(p) = st.people.get_mut(pid) else {
         return out;
     };
+    let temper = we_mind::mind::mood::temper(&p.mind.nature);
     let (had, missed) = (p.ext.off.had, p.ext.off.missed);
     feel_day(
         &mut p.mind,
@@ -222,7 +222,8 @@ fn midnight_of(
     p.ext.off.settle(at.minute().0);
     let econ0 = p.econ.clone();
     let shop = FoodAt::Market(p.core.site);
-    let (fx, ev) = we_mind::effects::econ_day(&mut p.econ, pid, day, shop);
+    let none = we_mind::person::work::PayMeans::default();
+    let (fx, ev) = we_mind::effects::econ_day(&mut p.econ, pid, day, (&none, shop));
     if fx.is_empty() {
         return out;
     }
@@ -369,7 +370,6 @@ fn arrive(st: &mut WorldState, or: &WorldOracles, pid: PersonId) -> Vec<(Instant
         }
     }
     let lod = st.sites.get(to).map(|s| s.lod);
-    let today = st.sites.get(to).map(|s| s.clock(st.epoch).local(t).day);
     let away = t.since(j.depart).as_minutes_floor();
     let mut lodge = false;
     if let Some(p) = st.people.get_mut(pid) {
@@ -394,11 +394,7 @@ fn arrive(st: &mut WorldState, or: &WorldOracles, pid: PersonId) -> Vec<(Instant
                 (p.ext.address, p.ext.home, p.ext.displaced) = (l.address, l.home, l.displaced);
                 // The rent of these months fell due and is owed.
                 p.econ.home = l.lease;
-                p.econ.job = l.job.map(|mut job| {
-                    // No work, no wage: the payday comes that many days later (as in custody).
-                    job.paid_to.0 += today.map_or(0, |d| (d.0 - l.since.0).max(0));
-                    job
-                });
+                p.econ.job = l.job;
                 lodge = p.ext.address.is_none();
             }
             None => lodge = true,

@@ -200,6 +200,7 @@ fn people() -> SpeciesProfile {
         run: true,
         swim: true,
         dig: true,
+        mind: Default::default(),
     }
 }
 

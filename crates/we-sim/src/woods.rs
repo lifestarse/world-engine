@@ -31,6 +31,9 @@ pub struct Woods {
     pub straw_kg: f64,
     #[serde(default)]
     pub mown_kg: f64,
+    /// \[NEW\] Coal that lies near enough to the surface to be dug; none grows again.
+    #[serde(default)]
+    pub coal_kg: f64,
 }
 
 impl Woods {
@@ -46,6 +49,7 @@ impl Woods {
             trunks_kg: 0.0,
             straw_kg: 0.0,
             mown_kg: 0.0,
+            coal_kg: 0.0,
         }
     }
 }
@@ -61,6 +65,8 @@ pub struct Taken {
 /// The ground tells what stands around a site; what was taken since it was last asked (`take_felled`) is not in it yet.
 pub fn stands(st: &mut WorldState, site: SiteId, now: Woods) {
     if let Some(s) = st.sites.get_mut(site) {
+        // The coal is told once, with the country.
+        let coal_kg = s.woods.map_or(now.coal_kg, |w| w.coal_kg);
         let was = s.woods.unwrap_or(Woods::none(now.at));
         s.woods = Some(Woods {
             kg: (now.kg - was.felled_kg).max(0.0),
@@ -69,6 +75,7 @@ pub fn stands(st: &mut WorldState, site: SiteId, now: Woods) {
             felled_kg: was.felled_kg,
             trunks_kg: was.trunks_kg,
             mown_kg: was.mown_kg,
+            coal_kg,
             ..now
         });
     }
@@ -141,6 +148,16 @@ pub(crate) fn mow(st: &mut WorldState, site: SiteId, kg: f64) -> f64 {
         w.straw_kg -= got;
         w.mown_kg += got;
     }
+    got
+}
+
+/// Coal is dug: up to so many kg, and gives what there was.
+pub(crate) fn dig_coal(st: &mut WorldState, site: SiteId, kg: f64) -> f64 {
+    let Some(w) = st.sites.get_mut(site).and_then(|s| s.woods.as_mut()) else {
+        return 0.0;
+    };
+    let got = kg.max(0.0).min(w.coal_kg);
+    w.coal_kg -= got;
     got
 }
 

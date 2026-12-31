@@ -8,6 +8,7 @@ use we_core::units::Money;
 use we_mind::agency::background::{
     background_day, feel_day, meal_minutes, meals_missed, BackgroundCtx,
 };
+use we_mind::agency::schedule::Waking;
 use we_mind::person::money::{meal_price, rent_owed};
 
 /// \[NEW\] \[unverified\] The age from which a child born in the world knows its address and its settlement.
@@ -238,8 +239,17 @@ impl DailySystem {
                 out.extend(crate::estate::break_overdue(st, or, at));
                 out.extend(crate::estate::news_due(st, or, site, at));
             }
-            DailySystem::Economy => economy(st, or, site, day, at, mode, &mut out),
-            DailySystem::Languages => crate::langs::refresh(st, or, site, at),
+            DailySystem::Economy => {
+                economy(st, or, site, day, at, mode, &mut out);
+                // A folded day has no attendance to wait for.
+                if mode == DayMode::Folded {
+                    crate::lacks::set_day(st, or, site, day);
+                }
+            }
+            DailySystem::Languages => {
+                crate::learning::day(st, or, site, at);
+                crate::langs::refresh(st, or, site, at);
+            }
             DailySystem::GearSync => out.extend(crate::gear::sync(st)),
             DailySystem::PolityRefresh => {
                 // First, because a muster of the day counts the people of its year, less the toll of the day.
@@ -252,8 +262,9 @@ impl DailySystem {
             DailySystem::Attendance => {
                 // On a day nobody acted there are no arrivals to judge by; the economy lives its work.
                 if mode == DayMode::Watched {
-                    out.extend(crate::work::judge_day(st, or, site, ended, at));
+                    out.extend(crate::work::judge_day(st, or, site, ended));
                 }
+                crate::lacks::set_day(st, or, site, day);
             }
             DailySystem::Law => {
                 out.extend(crate::law::take_new(st));
@@ -664,7 +675,7 @@ pub(super) fn sit_down(
     let (from, end) = (start.max(p.cursor.minute().0), to.minute().0);
     let mut purses: BTreeMap<PersonId, Vec<i64>> = BTreeMap::new();
     let mut board = 0u32;
-    for m in meal_minutes(meals_due(p, day_min), day_min)
+    for m in meal_minutes(&crate::lacks::waking(st, or, pid, begins), day_min)
         .into_iter()
         .map(|m| start + m)
         .filter(|m| (from..end).contains(m))
@@ -716,7 +727,7 @@ pub(super) fn sit_down(
                 Ok(meal) => {
                     let fx = [Effect::Money {
                         from: Party::Polity(c),
-                        to: Party::World,
+                        to: crate::prices::till(st, shop_site),
                         amount: Money(meal.0 * i64::from(had)),
                     }];
                     match apply_effects(st, or, &fx, None, to) {
@@ -803,19 +814,21 @@ fn board_price(
     meal_price(x).map_err(|e| e.to_string())
 }
 
-/// A third of the day: the shift of a job without hours \[unverified\].
-const SHIFT_PART: i64 = 3;
-
-/// The seconds of work in the shift of a job, on a local day of so many minutes.
-fn shift_s(job: &we_mind::person::work::Job, day_min: i64) -> f64 {
-    let min = job.shift.map_or(day_min / SHIFT_PART, |s| {
-        (i64::from(s.end) - i64::from(s.start)).rem_euclid(day_min.max(1))
-    });
-    min as f64 * 60.0
+/// The seconds of work in the hours of a job on a local day of so many minutes: the meals in them are none.
+/// `waking` = None: a shift by the clock counts whole (`lacks::by_the_clock`).
+fn shift_s(job: &we_mind::person::work::Job, waking: Option<&Waking>, day_min: i64) -> f64 {
+    let local = u32::try_from(day_min).unwrap_or(1);
+    let min = match (job.shift, waking) {
+        (None, _) => 0,
+        (Some(s), Some(w)) => w.worked(s.to_std(local)),
+        (Some(s), None) => return f64::from(s.len(local)) * 60.0,
+    };
+    f64::from(min) * 60.0 * day_min as f64 / we_core::time::STD_DAY_MINUTES as f64
 }
 
-/// \[NEW\] Every resident who is alive at the end of the day is paid and settled for it: what falls due on the day that
-/// opens, at every level of detail. Who lived hours of the ended day off screen lives the shift that began in them here;
+/// \[NEW\] Every resident who is alive at the end of the day is paid and settled for it: the work he was not paid for yet,
+/// as far as its hirer has something to pay with (`prices::Purses`), and what falls due on the day that opens, at every
+/// level of detail. Who lived hours of the ended day off screen lives the shift that began in them here;
 /// their meals were on the `table` before. No work, no wage (`work::withhold`).
 pub(super) fn economy(
     st: &mut WorldState,
@@ -828,24 +841,26 @@ pub(super) fn economy(
 ) {
     let Some(s) = st.sites.get(site) else { return };
     let active = mode == DayMode::Watched;
+    let by_the_clock = crate::lacks::by_the_clock(s);
     let clock = s.clock(st.epoch);
     let ended = LocalDay(day.0 - 1);
     let begin = clock.day_start(ended);
     let (start, end) = (begin.minute().0, at.minute().0);
-    let cal = crate::time::week_calendar(st.seed);
-    let dice = DiceSource::new(st.seed, DiceScope::Daily);
-    // Before the paydays, and also for whom a scene holds.
+    // Before anybody lives his shift, and also for whom a scene holds.
     crate::work::withhold(st, or, site, ended);
+    let mut purses = crate::prices::Purses::of(st, site);
     for pid in st.residents(site) {
         if st.people.get(pid).is_none_or(|p| p.scene_held.is_some()) {
             continue;
         }
+        let pay = purses.means(st, pid);
         // Settled as off screen on every day: a prisoner and a soldier pay their rent and work no shift.
         let serves = crate::law::in_custody(st, pid)
             || st.people.get(pid).is_some_and(|p| p.ext.squad.is_some());
         // The household purse (integration v3, life:WB-12): a member's rent and wage go by the head's
         // cash as on screen (`household`).
         let pooled = crate::household::pooled_econ(st, pid);
+        let waking = crate::lacks::waking(st, or, pid, begin);
         // The meals of the day whose minute he lived on screen, after he and the world began.
         let seen: Vec<i64> = st
             .people
@@ -857,17 +872,17 @@ pub(super) fn economy(
                         && !off_screen(p, *m, start, active)
                         && matches!(host(st, p, pid, *m), Host::Purse(h) if h == pid)
                 };
-                meal_minutes(meals_due(p, end - start), end - start)
+                meal_minutes(&waking, end - start)
                     .into_iter()
                     .map(|m| start + m)
                     .filter(own)
                     .collect()
             })
             .unwrap_or_default();
-        let temper = we_mind::mind::mood::temper(st.seed, pid);
         let Some(p) = st.people.get_mut(pid) else {
             continue;
         };
+        let temper = we_mind::mind::mood::temper(&p.mind.nature);
         // The day's bookkeeping (rent paid-to, pay dates, growth) is committed only with its money
         // and goods (integration v2, stubs:S14): a refused batch restores the person's economy and
         // mind as they were. Its meals are paid by themselves.
@@ -888,19 +903,10 @@ pub(super) fn economy(
         if let (true, Some(mut pooled)) = (off, pooled) {
             // A person whose skills cannot be read does not live the day as an unskilled one: the
             // day is refused and reported, as a refused batch is.
-            let sheet = match we_mind::mind::skills::skill_sheet(
-                st.seed,
-                pid,
-                p.core.occupation.as_deref(),
-                p.econ.job.as_ref().and_then(|j| j.years),
-                &p.mind.learned,
-            ) {
-                Ok(s) => s,
-                Err(e) => {
-                    out.extend(st.gap("sim.daily.economy", format!("{pid:?}:{e}")));
-                    continue;
-                }
-            };
+            if let Err(e) = p.mind.sheet(end) {
+                out.extend(st.gap("sim.daily.economy", format!("{pid:?}:{e}")));
+                continue;
+            }
             let begins = p
                 .econ
                 .job
@@ -915,12 +921,10 @@ pub(super) fn economy(
                 day: ended,
                 pay_day: day,
                 end_minute: end,
-                cal: &cal,
-                temper,
-                sheet,
-                dice: &dice,
+                day_min: (end - start) as u32,
                 works,
                 pays_rent: !active || serves,
+                pay,
                 shop: FoodAt::Market(site),
                 eaten: p.ext.off.had,
                 missed,
@@ -941,12 +945,9 @@ pub(super) fn economy(
                 worked: sum.worked,
                 meals: sum.meals,
             });
-            worked_s = p
-                .econ
-                .job
-                .as_ref()
-                .filter(|_| sum.worked)
-                .map_or(0.0, |j| shift_s(j, end - start));
+            worked_s = p.econ.job.as_ref().filter(|_| sum.worked).map_or(0.0, |j| {
+                shift_s(j, (!by_the_clock).then_some(&waking), end - start)
+            });
             // Growth on the day's sleep (s07 3.2; integration v2, F2): the gains are reported.
             for (skill, gain) in &sum.skill_gains {
                 day_events.push(SimEvent::Mind(we_mind::events::MindEvent::SkillGained(
@@ -959,7 +960,8 @@ pub(super) fn economy(
             }
             fx = sum.effects;
         } else {
-            let (f, ev) = we_mind::effects::econ_day(&mut p.econ, pid, day, FoodAt::Market(site));
+            let (f, ev) =
+                we_mind::effects::econ_day(&mut p.econ, pid, day, (&pay, FoodAt::Market(site)));
             day_events.extend(ev.into_iter().map(SimEvent::Mind));
             fx = f;
             // Want is felt on a watched day too.

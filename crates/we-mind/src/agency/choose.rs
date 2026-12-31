@@ -9,7 +9,7 @@
 //! somebody he cannot stand.
 
 use crate::agency::schedule::{
-    rested_min, schedule_day, schedule_window, waking_day, Role, RoleScores, SCORE_REST,
+    rested_min, schedule_day, schedule_window, waking_day, Role, RoleScores, Waking, SCORE_REST,
 };
 use crate::config::MindConfig;
 use crate::det::{det_u64, D_CHOOSE};
@@ -138,8 +138,10 @@ pub struct AgentView {
     /// Personal minute of this action.
     pub pm: i64,
     pub day_minutes: u32,
-    pub workday: bool,
-    /// Shift in standard minutes.
+    /// \[NEW\] When his body wakes, eats and goes to bed today.
+    #[serde(default)]
+    pub waking: Waking,
+    /// His hours of work of this day, standard minutes; None = nothing asks for them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shift_std: Option<(u16, u16)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -206,7 +208,7 @@ impl AgentView {
             seed,
             pm,
             day_minutes,
-            workday: false,
+            waking: Waking::default(),
             shift_std: None,
             awake_min: None,
             food_min: None,
@@ -248,11 +250,11 @@ pub fn scores(view: &AgentView, local_minute: u32, cfg: &MindConfig) -> RoleScor
             local_minute,
             std,
             view.day_minutes,
+            &view.waking,
             view.shift_std,
-            view.workday,
         )
     } else {
-        schedule_window(std, view.shift_std, view.workday)
+        schedule_window(std, &view.waking, view.shift_std)
     };
     if out.contains_key(&Role::Eat) && view.food_min.is_some_and(|f| f < FED_MIN) {
         out.remove(&Role::Eat);
@@ -519,10 +521,9 @@ mod tests {
         VerbKey::new(s).expect("static key")
     }
 
-    /// Default view: seed 7, pm 1000, day 1440, workday, shift (540,1026), needs 60, mood 0, 2 partners.
+    /// Default view: seed 7, pm 1000, day 1440, work (540,1026), needs 60, mood 0, 2 partners.
     fn dv() -> AgentView {
         AgentView {
-            workday: true,
             shift_std: Some((540, 1026)),
             awake_min: Some(60),
             food_min: Some(60),
@@ -629,7 +630,7 @@ mod tests {
         let mut seen = BTreeSet::new();
         for pm in 0..40 {
             let v = AgentView {
-                workday: false,
+                shift_std: None,
                 pm,
                 ..dv()
             };
@@ -657,7 +658,7 @@ mod tests {
         let sad_off = scores(
             &AgentView {
                 mood_p: -301,
-                workday: false,
+                shift_std: None,
                 ..dv()
             },
             600,
@@ -683,27 +684,13 @@ mod tests {
             food_min: Some(300),
             ..dv()
         };
-        assert_eq!(pick(&v, 450), Some(Rl::Eat));
-        assert_eq!(
-            pick(
-                &AgentView {
-                    last: Some(Rl::Eat),
-                    ..v.clone()
-                },
-                450
-            ),
-            Some(Rl::Wash)
-        );
-        assert_eq!(
-            pick(
-                &AgentView {
-                    last: Some(Rl::Wash),
-                    ..v.clone()
-                },
-                450
-            ),
-            Some(Rl::Eat)
-        );
+        assert_eq!(pick(&v, 465), Some(Rl::Eat));
+        let washed = |last| AgentView {
+            last: Some(last),
+            ..v.clone()
+        };
+        assert_eq!(pick(&washed(Rl::Wash), 465), Some(Rl::Eat));
+        assert_eq!(pick(&washed(Rl::Eat), 310), Some(Rl::Wash));
         let mut r = dv();
         r.refused.insert(vk("work"));
         assert_eq!(pick(&r, 600), Some(Rl::Rest));
@@ -743,12 +730,12 @@ mod tests {
         assert_eq!(scores(&dirty, 600, &c)[&Rl::Wash], 1000);
         let chatty = AgentView {
             traits: Some(Traits::default().with(Trait::Talk, 80)),
-            workday: false,
+            shift_std: None,
             ..dv()
         };
         let quiet = AgentView {
             traits: Some(Traits::default().with(Trait::Talk, 20)),
-            workday: false,
+            shift_std: None,
             ..dv()
         };
         assert!(scores(&chatty, 600, &c)[&Rl::Talk] > scores(&quiet, 600, &c)[&Rl::Talk]);
@@ -931,7 +918,7 @@ mod tests {
         let evening = |awake: u32, cfg: &MindConfig| {
             scores(
                 &AgentView {
-                    workday: false,
+                    shift_std: None,
                     awake_min: Some(awake),
                     ..dv()
                 },

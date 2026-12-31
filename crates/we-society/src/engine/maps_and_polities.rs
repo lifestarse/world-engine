@@ -160,8 +160,7 @@ impl SocietyEngine {
 
     /// s04b F.4 step 2 population anchor for a Modern genesis world: total = round(8.2e9 x land_km2 /
     /// 1.49e8) (Earth 2026 density on land) at the home year, and total x pop(year) / pop(home_year) at
-    /// any other year so the same history follows. Other tiers keep the Emergent capacity (the \[NEW\]
-    /// generalisation of the spec).
+    /// any other year so the same history follows. On other tiers the land and its history say how many live.
     pub(super) fn genesis_total(
         &self,
         w: &World,
@@ -248,7 +247,7 @@ impl SocietyEngine {
         let scripted_total = w
             .civ
             .civ_fill(year.0)
-            .map(|f| civ_people(f, geo.sum_ks, tier))
+            .and_then(|f| civ_people(f, geo.sum_ks, tier))
             .or_else(|| {
                 (genesis.is_some() && tier == TechTier::Modern)
                     .then(|| self.genesis_total(w, &geo, &gk, sp.id, anchor_from, y))
@@ -439,10 +438,22 @@ impl SocietyEngine {
             .alive()
             .map(|s| (s, hist.states[s as usize].cap))
             .collect();
-        let cfg = crate::polity::SimConfig::new(&geo, &w.surface, sp, w.seed);
         let people = people
             .filter(|p| p.len() == geo.sites.len())
             .unwrap_or_else(|| hist.settlement_people());
+        let lives: f64 = people.iter().sum();
+        let machines = crate::tech::machine_yield(tier.index()).is_some();
+        let cfg = crate::polity::SimConfig {
+            machines_keep: if machines && lives > 0.0 {
+                lives / (geo.sum_ks * crate::hist::f0())
+            } else {
+                1.0
+            },
+            later: w
+                .civ
+                .tech_changes(sp.id, y, y.saturating_add(HORIZON_YEARS)),
+            ..crate::polity::SimConfig::new(&geo, &w.surface, sp, w.seed)
+        };
         let sim = crate::polity::PolitySim::from_owners(
             geo.clone(),
             cfg,

@@ -11,7 +11,7 @@ use we_core::time::STD_DAY_MINUTES;
 /// measured in days of 24 h; it does not follow the day of the planet.
 pub const ILL_DAY_MIN: f64 = STD_DAY_MINUTES as f64;
 
-/// \[NEW\] Season of the first cases of an illness.
+/// \[NEW\] Season in which an illness goes round.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IllnessSeason {
@@ -24,7 +24,7 @@ pub enum IllnessSeason {
 }
 
 impl IllnessSeason {
-    /// Share of the peak rate at a mean outside air of `air_c` C: a fifth at the wrong end of 0..20 C. // [unverified]
+    /// Share of the peak at a mean outside air of `air_c` C: a fifth at the wrong end of 0..20 C. // [unverified]
     pub fn factor(self, air_c: f64) -> f64 {
         let w = (air_c / 20.0).clamp(0.0, 1.0);
         match self {
@@ -43,8 +43,12 @@ pub struct IllnessSpec {
     pub incubation_days: u32,
     /// Course length range, days (lo, hi).
     pub days: (u32, u32),
-    /// 0..1.
+    /// The harm it does, 0..1: how hard the save of a body is that has caught it (mild or severe).
     pub virulence: f64,
+    /// \[NEW\] Chance to catch it from a day of closeness with who carries it, or from a drink of a foul well. 0 = it does
+    /// not go round (`contagion`).
+    #[serde(default)]
+    pub contagion: f64,
     /// Lifetime death chance of a severe case, 0..1.
     #[serde(default)]
     pub death_severe: f64,
@@ -57,71 +61,140 @@ pub struct IllnessSpec {
     /// \[NEW\] 8.6 diarrhoea episodes per sick day (enter the water ledger).
     #[serde(default)]
     pub diarrhea_per_day: u32,
-    /// \[NEW\] First cases without a sick contact, per person and standard year at the peak of the season.
+    /// \[NEW\] Chance that it leaps from a kept beast to a person in a day they live together; of a germ of the water: that the
+    /// dung of the beast fouls the well.
     #[serde(default)]
-    pub cases_per_year: f64,
-    /// \[NEW\] When those first cases come.
+    pub herd_leap: f64,
+    /// \[NEW\] Chance that it leaps from a wild beast to a person who comes close to it.
+    #[serde(default)]
+    pub wild_leap: f64,
+    /// \[NEW\] When it goes round best.
     #[serde(default)]
     pub season: IllnessSeason,
 }
 
-/// The common cold, the one Python entry: incubation 2 days, course 7-10 days, virulence 0.3; 1.2 first cases a year,
-/// in the cold. // [unverified]
+impl IllnessSpec {
+    /// Whether people give it to each other.
+    pub fn goes_round(&self) -> bool {
+        self.contagion > 0.0
+    }
+    /// What is left, 0..=1, of the safety of a body that had it, at `now`: whole on the day it recovered, less every day
+    /// until `until` (`Body::immune`; None = for life). Minutes.
+    pub fn protection(&self, until: Option<f64>, now: f64) -> f64 {
+        match (until, self.immunity_days) {
+            (None, _) => 1.0,
+            (Some(u), Some(d)) if d > 0 => {
+                ((u - now) / (f64::from(d) * ILL_DAY_MIN)).clamp(0.0, 1.0)
+            }
+            (Some(u), _) => f64::from(u8::from(u > now)),
+        }
+    }
+}
+
+/// The numbers of the table are those of germs of this world: invented, one consistent with the other \[A\]. The days,
+/// the harm and the safety of a germ belong together: what lives in people only (cold, pox) must leave its host on his feet
+/// long enough to be given on; what lives in beasts (plague) owes the people nothing.
+///
+/// The common cold: incubation 2 days, course 7-10 days, in closed rooms, safe for a year. It lives in people.
 pub fn common_cold() -> IllnessSpec {
     IllnessSpec {
         name: "common_cold".into(),
         incubation_days: 2,
         days: (7, 10),
         virulence: 0.3,
+        contagion: 0.06,
         death_severe: 0.0,
         immunity_days: Some(365),
         waterborne: false,
         diarrhea_per_day: 0,
-        cases_per_year: 1.2,
+        herd_leap: 1e-9,
+        wild_leap: 0.0,
         season: IllnessSeason::Cold,
     }
 }
 
-/// \[NEW\] 8.6 waterborne dysentery: incubation 1 day, 5-7 days, virulence 0.4, severe deaths 5 %,
-/// 4 diarrhoea episodes per day. Its source is foul water, so it has no first cases of its own. // [unverified]
+/// \[NEW\] 8.6 waterborne dysentery: incubation 1 day, 5-7 days, 4 diarrhoea episodes per day. It goes from the sick and from
+/// the dung of the herds into the water, and out of it.
 pub fn dysentery() -> IllnessSpec {
     IllnessSpec {
         name: "dysentery".into(),
         incubation_days: 1,
         days: (5, 7),
-        virulence: 0.4,
+        virulence: 0.5,
+        contagion: 0.3,
         death_severe: 0.05,
-        immunity_days: Some(180),
+        immunity_days: Some(365),
         waterborne: true,
         diarrhea_per_day: 4,
-        cases_per_year: 0.0,
+        herd_leap: 5e-6,
+        wild_leap: 0.0,
         season: IllnessSeason::Warm,
     }
 }
 
-/// \[NEW\] The fever of a pandemic: incubation 3 days, 7-14 days, a severe case kills in 95 of 100. The virulence is 0 on
-/// purpose: the cataclysm carries the spread, contacts must not spread it a second time. // [unverified]
-pub fn pandemic_fever() -> IllnessSpec {
+/// \[NEW\] A disease of crowds that came from the herds: who lived through it never has it again, so it needs the newborn
+/// of a whole land and is a disease of children there; where it has been away it takes every age at once.
+pub fn pox() -> IllnessSpec {
     IllnessSpec {
-        name: "pandemic_fever".into(),
+        name: "pox".into(),
+        incubation_days: 7,
+        days: (10, 16),
+        virulence: 0.6,
+        contagion: 0.05,
+        death_severe: 0.8,
+        immunity_days: None,
+        waterborne: false,
+        diarrhea_per_day: 0,
+        herd_leap: 2e-11,
+        wild_leap: 0.0,
+        season: IllnessSeason::Any,
+    }
+}
+
+/// \[NEW\] A fever of wild beasts. People are not what it lives on: it kills them fast, goes round while it finds fresh ones
+/// and is gone until it leaps again.
+pub fn plague() -> IllnessSpec {
+    IllnessSpec {
+        name: "plague".into(),
         incubation_days: 3,
         days: (7, 14),
-        virulence: 0.0,
+        virulence: 0.8,
+        contagion: 0.026,
         death_severe: 0.95,
         immunity_days: None,
         waterborne: false,
         diarrhea_per_day: 0,
-        cases_per_year: 0.0,
+        herd_leap: 0.0,
+        wild_leap: 5e-12,
         season: IllnessSeason::Any,
+    }
+}
+
+/// \[NEW\] The fever of a sickness set by hand on the schedule of cataclysms: incubation 3 days, 7-14 days, a severe case kills
+/// in 95 of 100. It does not go round: the event carries the spread, contacts must not spread it a second time.
+pub fn pandemic_fever() -> IllnessSpec {
+    IllnessSpec {
+        name: "pandemic_fever".into(),
+        virulence: 0.0,
+        contagion: 0.0,
+        immunity_days: None,
+        wild_leap: 0.0,
+        ..plague()
     }
 }
 
 /// The default table.
 pub fn default_illnesses() -> BTreeMap<IllnessId, IllnessSpec> {
-    [common_cold(), dysentery(), pandemic_fever()]
-        .into_iter()
-        .map(|s| (IllnessId::named(&s.name), s))
-        .collect()
+    [
+        common_cold(),
+        dysentery(),
+        pox(),
+        plague(),
+        pandemic_fever(),
+    ]
+    .into_iter()
+    .map(|s| (IllnessId::named(&s.name), s))
+    .collect()
 }
 
 /// \[NEW\] 8.6/8.11 the illness table as a data file: `[[illness]]` entries in TOML (or a JSON
@@ -163,9 +236,14 @@ fn illnesses_from_value(v: serde_json::Value) -> Result<BTreeMap<IllnessId, Illn
             || s.days.0 > s.days.1
             || !(0.0..=1.0).contains(&s.virulence)
             || !(0.0..=1.0).contains(&s.death_severe)
-            || !(s.cases_per_year.is_finite() && s.cases_per_year >= 0.0)
+            || ![s.contagion, s.herd_leap, s.wild_leap]
+                .iter()
+                .all(|x| (0.0..=1.0).contains(x))
         {
-            return Err(format!("illness '{}': empty name, days lo > hi, a share outside 0..1, or cases_per_year not a number from 0 up", s.name));
+            return Err(format!(
+                "illness '{}': empty name, days lo > hi, or a share outside 0..1",
+                s.name
+            ));
         }
         table.insert(IllnessId::named(&s.name), s);
     }
@@ -293,11 +371,6 @@ pub fn daily_death_p(spec: &IllnessSpec, days: u32) -> f64 {
     1.0 - we_core::math::powf(1.0 - spec.death_severe.min(1.0), 1.0 / f64::from(days))
 }
 
-/// v_eff = min(1, (1 - (1 - v)^n) * mult).
-pub fn effective_virulence(v: f64, n: u32, mult: f64) -> f64 {
-    ((1.0 - we_core::math::powi(1.0 - v, n as i32)) * mult).min(1.0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,7 +379,7 @@ mod tests {
     fn illness_table_from_data() {
         let src = "[[illness]]\nname = \"marsh_fever\"\nincubation_days = 7\ndays = [10, 21]\nvirulence = 0.2\ndeath_severe = 0.1\n\n[[illness]]\nname = \"common_cold\"\nincubation_days = 3\ndays = [5, 8]\nvirulence = 0.5\n";
         let t = illnesses_from_toml(src).unwrap();
-        assert_eq!(t.len(), 4);
+        assert_eq!(t.len(), default_illnesses().len() + 1);
         assert_eq!(t[&IllnessId::named("marsh_fever")].days, (10, 21));
         assert_eq!(
             t[&IllnessId::named("common_cold")].incubation_days,
@@ -324,11 +397,11 @@ mod tests {
         )
         .is_err());
         assert!(illnesses_from_toml("[[illness]]\nname=\"a\"\nincubation_days=1\ndays=[1,2]\nvirulence=0.1\n[[illness]]\nname=\"a\"\nincubation_days=1\ndays=[1,2]\nvirulence=0.1\n").is_err());
-        assert!(illnesses_from_toml("[[illness]]\nname=\"a\"\nincubation_days=1\ndays=[1,2]\nvirulence=0.1\ncases_per_year=-1.0\n").is_err());
-        let s = illnesses_from_json(r#"{"illness":[{"name":"x","incubation_days":1,"days":[1,2],"virulence":0.1,"cases_per_year":0.5,"season":"warm"}]}"#).unwrap();
+        assert!(illnesses_from_toml("[[illness]]\nname=\"a\"\nincubation_days=1\ndays=[1,2]\nvirulence=0.1\ncontagion=-1.0\n").is_err());
+        let s = illnesses_from_json(r#"{"illness":[{"name":"x","incubation_days":1,"days":[1,2],"virulence":0.1,"contagion":0.5,"season":"warm"}]}"#).unwrap();
         assert_eq!(
             (
-                s[&IllnessId::named("x")].cases_per_year,
+                s[&IllnessId::named("x")].contagion,
                 s[&IllnessId::named("x")].season
             ),
             (0.5, IllnessSeason::Warm)
@@ -395,6 +468,5 @@ mod tests {
         assert_eq!(illness_days(&s, 1.0), 10);
         assert_eq!(illness_days(&s, 0.999), 10);
         assert!(daily_death_p(&dysentery(), 5) > 0.0);
-        assert!((effective_virulence(0.3, 2, 1.0) - 0.51).abs() < 1e-12);
     }
 }

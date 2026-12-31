@@ -1,13 +1,17 @@
 //! Property tests of the invariants of s07 6 (bounds, conservation, determinism).
 
+use crate::agency::choose::{choose, urgency, AgentView};
+use crate::agency::queue::default_verbs;
 use crate::config::{MindConfig, MoodConfig, TieConfig};
-use crate::mind::mood::{decay, mood_at, shift, stress_add, stress_at, MoodAnchor, StressAnchor, Temper};
-use crate::mind::skills::{derived_sheet, all_skills};
+use crate::mind::mood::{
+    decay, mood_at, shift, stress_add, stress_at, MoodAnchor, StressAnchor, Temper,
+};
+use crate::mind::occupations::OccupationTable;
+use crate::mind::skills::all_skills;
+use crate::mind::MindState;
 use crate::person::money::{Accounts, Wallet};
 use crate::person::ties::{NoBases, TieAxis, TieBook};
 use crate::person::{apply_batch, total_cash, Econ};
-use crate::agency::choose::{choose, urgency, AgentView};
-use crate::agency::queue::default_verbs;
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 use we_contracts::effect::{Effect, Party};
@@ -73,8 +77,10 @@ proptest! {
     }
 
     #[test]
-    fn sheets_in_range(seed in 0u64..1000, pid in 0u64..1000, years in proptest::option::of(0.0f64..200.0)) {
-        let s = derived_sheet(WorldSeed(seed), PersonId(pid), Some("warrior"), years).unwrap();
+    fn sheets_in_range(seed in 0u64..1000, pid in 0u64..1000, years in 0.0f64..200.0) {
+        let mut m = MindState::fresh(WorldSeed(seed), PersonId(pid), 0);
+        m.worked_before(OccupationTable::builtin(), "warrior", years, 2500.0, 0).unwrap();
+        let s = m.sheet(0).unwrap();
         for sk in all_skills() {
             prop_assert!(s.level(sk) <= 100);
         }

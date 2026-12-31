@@ -3,7 +3,9 @@
 //! A pure function of (surface, seed, species, tech tier).
 
 use crate::surface::{arc, Surface};
-use crate::tech::{diet_factor, tech, Species, Tech, MAX_SETTLEMENTS};
+use crate::tech::{
+    diet_factor, machine_yield, tech, Species, Tech, MACHINES_FILL, MAX_SETTLEMENTS, TIERS,
+};
 use crate::{stream, DOM_CULTURE, DOM_SITE};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -156,7 +158,11 @@ pub struct Prov {
     pub main: u32,
     /// Score-descending.
     pub sites: Vec<u32>,
+    /// People its land keeps at the tier of the map (`keeps` of that tier).
     pub k: f64,
+    /// \[NEW\] The same by the ways of every tier, and what a head wins there of its need where land is free.
+    pub keeps: [f64; TIERS],
+    pub most: [f64; TIERS],
     pub cells: Vec<u32>,
     pub area_km2: f64,
     pub lang: u32,
@@ -176,7 +182,7 @@ pub struct Road {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PolityGeo {
     pub tier: TechTier,
-    /// Capacity per cell, people.
+    /// People each cell keeps in number (`crate::people`).
     pub k: Vec<f64>,
     /// Habitable for the species.
     pub terr: Vec<bool>,
@@ -255,6 +261,37 @@ pub trait ClimateTest: Send + Sync + Debug {
     fn lives(&self, species: SpeciesId, lat: f64, lon: f64) -> Option<bool>;
 }
 
+/// \[NEW\] The tiers whose people live by hands and beasts: their food is counted from the land (`FoodTest`). Over them stand
+/// the machines.
+pub const FED_TIERS: usize = 5;
+
+/// \[NEW\] What a km2 of a cell gives a people.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Board {
+    /// People it keeps in number: as many are born as die (`crate::people`).
+    pub keeps: f64,
+    /// What the hands of a head win of its need where land is free.
+    pub most: f64,
+}
+
+/// \[NEW\] The food of the land. The society knows neither plants nor beasts nor soil: its caller does.
+pub trait FoodTest: Send + Sync + Debug {
+    /// What a km2 of the cell gives the people of the species, by the ways of each of the first `FED_TIERS` tiers.
+    fn board(&self, species: SpeciesId, cell: u32) -> [Board; FED_TIERS];
+}
+
+/// \[NEW\] The outside world as a map of a people needs it.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct Outside<'a> {
+    /// None = no weather is known: it kills nobody.
+    pub climate: Option<&'a dyn ClimateTest>,
+    /// None = no food is known: nobody eats before the machines.
+    pub food: Option<&'a dyn FoodTest>,
+}
+
+/// \[NEW\] \[A\] What a head wins of its need with machines where land is free.
+const BY_MACHINES: f64 = 2.0;
+
 /// \[NEW\] Warmth of a deep dwelling over the yearly mean of the ground, K.
 const DEEP_WARMTH_K: f64 = 12.0;
 
@@ -281,15 +318,39 @@ pub(crate) fn habitable(
                 .unwrap_or(true))
 }
 
-/// Capacity and habitability of one cell (B.2 step 2).
-fn capacity(
+/// \[NEW\] What a cell gives by the ways of every tier, people of the whole cell, and whether it is of the medium of the
+/// species. Up to the machines the food of the land says it, over them the table of tiers.
+fn cell_board(s: &Surface, sp: &Species, out: Outside, i: usize) -> ([Board; TIERS], bool) {
+    let (area, terr) = machine_land(s, sp, out.climate, i);
+    let mut b = [Board::default(); TIERS];
+    if !(area > 0.0) {
+        return (b, terr);
+    }
+    if let Some(food) = out.food {
+        b[..FED_TIERS].copy_from_slice(&food.board(sp.id, i as u32));
+        let km2 = s.cell_area_km2(i);
+        b[..FED_TIERS].iter_mut().for_each(|b| b.keeps *= km2);
+    }
+    for (tier, b) in b.iter_mut().enumerate() {
+        if let Some(y) = machine_yield(tier) {
+            *b = Board {
+                keeps: area * y * MACHINES_FILL / crate::hist::f0(),
+                most: BY_MACHINES,
+            };
+        }
+    }
+    (b, terr)
+}
+
+/// Land of a cell as machines use it, km2 of the best (B.2 step 2), 0 where the species cannot live, and whether the
+/// cell is of its medium.
+fn machine_land(
     s: &Surface,
     sp: &Species,
-    t: &Tech,
     climate: Option<&dyn ClimateTest>,
     i: usize,
 ) -> (f64, bool) {
-    let y = t.yield_ * sp.density * diet_factor(&sp.diet);
+    let y = sp.density * diet_factor(&sp.diet);
     let area = s.cell_area_km2(i);
     let tm = s.t_mean_c[i];
     match sp.habitat {
@@ -375,22 +436,13 @@ fn travel_factor(s: &Surface, sp: &Species, t: &Tech, i: usize) -> f64 {
 }
 
 impl PolityGeo {
-    pub fn build(
-        s: &Surface,
-        seed: u64,
-        sp: &Species,
-        tier: TechTier,
-        climate: Option<&dyn ClimateTest>,
-    ) -> PolityGeo {
+    pub fn build(s: &Surface, seed: u64, sp: &Species, tier: TechTier, out: Outside) -> PolityGeo {
         let t = tech(tier);
         let n = s.n;
         let h = |name: &'static str, a: u64, b: u64| stream(seed, DOM_SITE).unit((name, a, b));
         // 2. capacity
-        let mut k = vec![0.0; n];
-        let mut terr = vec![false; n];
-        for i in 0..n {
-            (k[i], terr[i]) = capacity(s, sp, t, climate, i);
-        }
+        let (boards, terr): (Vec<_>, Vec<_>) = (0..n).map(|i| cell_board(s, sp, out, i)).unzip();
+        let k: Vec<f64> = boards.iter().map(|b| b[tier.index()].keeps).collect();
         // 3. travel and hard weights per (cell, neighbour slot)
         let tf: Vec<f64> = (0..n).map(|i| travel_factor(s, sp, t, i)).collect();
         let along = |i: usize, j: usize| s.next[i] == j as i32 || s.next[j] == i as i32;
@@ -563,15 +615,17 @@ impl PolityGeo {
         }
         let sum_ks = math::sum_neumaier(sites.iter().map(|x| x.ks));
         let m = sites.len();
+        // What wars and plagues leave of the people the land keeps.
+        let fill = crate::hist::f0();
         let harmonic: f64 = (0..m).map(|r| math::powf(r as f64 + 1.0, -0.85)).sum();
         let top = if m == 0 {
             0.0
         } else {
-            (0.55 * t.max_city as f64).min(t.urban * sum_ks * 0.62 / harmonic)
+            (0.55 * t.max_city as f64).min(t.urban * sum_ks * fill / harmonic)
         };
         for (r, st) in sites.iter_mut().enumerate() {
             let size = top * math::powf(r as f64 + 1.0, -0.85) * (0.8 + 0.4 * h("uf", r as u64, 0));
-            st.uf = (size / (0.62 * st.ks).max(1.0)).clamp(0.0005, 0.9);
+            st.uf = (size / (fill * st.ks).max(1.0)).clamp(0.0005, 0.9);
         }
         // 6. provinces
         let comp = |c: u32| {
@@ -647,6 +701,8 @@ impl PolityGeo {
                 main: 0,
                 sites: Vec::new(),
                 k: 0.0,
+                keeps: [0.0; TIERS],
+                most: [0.0; TIERS],
                 cells: Vec::new(),
                 area_km2: 0.0,
                 lang: 0,
@@ -661,6 +717,19 @@ impl PolityGeo {
             if terr[i] && pcell[i] >= 0 {
                 provs[pcell[i] as usize].cells.push(i as u32);
                 provs[pcell[i] as usize].area_km2 += s.cell_area_km2(i);
+            }
+            // A cell lies in the province of its settlement, by which its food is counted.
+            if pcell[i] >= 0 {
+                let pr = &mut provs[pcell[i] as usize];
+                for (tier, b) in boards[i].iter().enumerate() {
+                    pr.keeps[tier] += b.keeps;
+                    pr.most[tier] += b.keeps * b.most;
+                }
+            }
+        }
+        for pr in &mut provs {
+            for (m, k) in pr.most.iter_mut().zip(pr.keeps) {
+                *m = if k > 0.0 { *m / k } else { 0.0 };
             }
         }
         for (p, pr) in provs.iter_mut().enumerate() {
@@ -911,13 +980,35 @@ impl PolityGeo {
     }
 }
 
+/// \[NEW\] A made-up land for tests of what stands on it: every km2 that can be lived on feeds alike.
+pub mod fixtures {
+    use super::*;
+
+    /// People on a km2 by tier.
+    pub const EVEN_KM2: [f64; FED_TIERS] = [1.0, 4.0, 10.0, 20.0, 30.0];
+
+    #[derive(Debug)]
+    pub struct EvenFood;
+
+    impl FoodTest for EvenFood {
+        fn board(&self, _: SpeciesId, _: u32) -> [Board; FED_TIERS] {
+            EVEN_KM2.map(|keeps| Board { keeps, most: 1.6 })
+        }
+    }
+
+    pub const EVEN: Outside = Outside {
+        climate: None,
+        food: Some(&EvenFood),
+    };
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn geo(tier: TechTier) -> (Surface, PolityGeo) {
         let s = crate::surface::tests::earth_surface();
-        let g = PolityGeo::build(&s, 5, &Species::human(), tier, None);
+        let g = PolityGeo::build(&s, 5, &Species::human(), tier, fixtures::EVEN);
         (s, g)
     }
 
@@ -926,7 +1017,7 @@ pub(crate) mod tests {
         let (s, g) = geo(TechTier::Medieval);
         assert_eq!(
             g,
-            PolityGeo::build(&s, 5, &Species::human(), TechTier::Medieval, None)
+            PolityGeo::build(&s, 5, &Species::human(), TechTier::Medieval, fixtures::EVEN)
         );
         assert!(g.sites.len() > 50 && g.sites.len() <= MAX_SETTLEMENTS);
         assert!(g
@@ -939,6 +1030,11 @@ pub(crate) mod tests {
             "all capacity lands in a catchment: {} vs {ksum}",
             g.sum_ks
         );
+        for p in &g.provs {
+            let at = TechTier::Medieval.index();
+            assert!((p.keeps[at] - p.k).abs() <= 1e-6 * p.k.max(1.0));
+            assert!(p.keeps.windows(2).all(|w| w[0] <= w[1]));
+        }
         // Primary ids come first and in score order; ids are unique.
         let prim = g.sites.iter().take_while(|x| x.primary).count();
         assert!(g.sites[prim..].iter().all(|x| !x.primary));
@@ -989,7 +1085,7 @@ pub(crate) mod tests {
                 },
             )
             .unwrap();
-            let g = PolityGeo::build(&s, 5, &Species::human(), TechTier::Medieval, None);
+            let g = PolityGeo::build(&s, 5, &Species::human(), TechTier::Medieval, fixtures::EVEN);
             (s, g)
         };
         let ((hs, heavy), (_, light)) = (build(2.0), build(0.05));
@@ -1117,7 +1213,7 @@ pub(crate) mod tests {
     #[test]
     fn other_habitats() {
         let s = crate::surface::tests::earth_surface();
-        let w = PolityGeo::build(&s, 5, &Species::aquatic(), TechTier::Bronze, None);
+        let w = PolityGeo::build(&s, 5, &Species::aquatic(), TechTier::Bronze, fixtures::EVEN);
         assert!(
             w.has_sites()
                 && w.sites
@@ -1125,7 +1221,7 @@ pub(crate) mod tests {
                     .all(|x| s.sea[x.cell as usize] || s.lake[x.cell as usize])
         );
         assert!(w.roads.iter().all(|r| r.kind == RoadKind::Current));
-        let c = PolityGeo::build(&s, 5, &Species::cave(), TechTier::Bronze, None);
+        let c = PolityGeo::build(&s, 5, &Species::cave(), TechTier::Bronze, fixtures::EVEN);
         assert!(c.sites.iter().all(|x| !s.sea[x.cell as usize]));
     }
 }

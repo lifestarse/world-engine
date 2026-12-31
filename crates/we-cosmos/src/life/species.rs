@@ -4,7 +4,9 @@
 use super::biology;
 use super::perception::medium_factor;
 use super::tables::*;
-use super::tree::{Kind, Traits, Tree, DEAD, DRIFT, FLESH, FOODS, GREEN, HAS, RICH};
+use super::tree::{
+    company, learnt, Kind, Traits, Tree, DEAD, DRIFT, FLESH, FOODS, GREEN, HAS, RICH,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -12,7 +14,7 @@ use we_body::needs::kleiber_kcal_day;
 use we_contracts::animals::{table, AnimalCard, Kinds, Medium as Way};
 use we_contracts::keys::{PropKey, SpeciesId};
 use we_contracts::scales::{Communication, Habitat as ProfileHabitat};
-use we_contracts::world::{PlanetConditions, SpeciesProfile, FINE_GRIP, TECH_CAP_MAX};
+use we_contracts::world::{MindCard, PlanetConditions, SpeciesProfile, FINE_GRIP, TECH_CAP_MAX};
 use we_core::id::{derive_id, WorldSeed};
 use we_core::math::{self, clamp, round_to};
 use we_core::rng::{Domain, Stream};
@@ -134,6 +136,9 @@ pub struct Species {
     /// Yearly means it lives in, C.
     pub warmth_c: (f64, f64),
     pub limits: Vec<Limit>,
+    /// \[NEW\] What its body gives its minds.
+    #[serde(default)]
+    pub mind: MindCard,
     /// The fixed template record (not generated).
     pub template: bool,
 }
@@ -187,6 +192,7 @@ pub fn human() -> Species {
         abundance: 1.0,
         warmth_c: (-12.0, 38.0),
         limits: Vec::new(),
+        mind: MindCard::default(),
         template: true,
     }
 }
@@ -271,6 +277,7 @@ impl Species {
             run: biology::can(self, Capability::Run, None).is_ok(),
             swim: biology::can(self, Capability::Swim, None).is_ok(),
             dig: biology::can(self, Capability::Dig, None).is_ok(),
+            mind: self.mind,
         }
     }
     pub fn has(&self, s: Sense) -> bool {
@@ -348,6 +355,41 @@ fn signals_of(t: &Traits, senses: &BTreeMap<Sense, f64>, habitat: Habitat) -> Ve
         .collect();
     out.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     out.into_iter().take(3).map(|x| x.1).collect()
+}
+
+/// \[A\] How much of a thought a signal carries: what is quick and can be cut into many pieces carries all of it.
+fn words_of(s: Signal) -> f64 {
+    match s {
+        Signal::Speech => 1.0,
+        Signal::Whistle | Signal::Gesture => 0.8,
+        Signal::SkinPattern => 0.6,
+        Signal::ElectricSignal | Signal::EchoSignal => 0.5,
+        Signal::VibrationSignal => 0.4,
+        Signal::Scent => 0.15,
+    }
+}
+
+/// What the body of a kind gives its minds. What a day teaches it is the learning that made its brain worth its food in the
+/// tree, by the same rule, over that of a man: a warm body with free hands, one child at a time and his brain in his herd.
+fn mind_of(t: &Traits, comm: &[Signal]) -> MindCard {
+    let man = MindCard::default();
+    let learns = |hold, herd, ln_litter, q| learnt(hold, company(herd), ln_litter, 1.0, q);
+    MindCard {
+        quotient: round_to(t.quotient(), 3),
+        herd: round_to(t.herd(), 1).max(1.0),
+        hunts: round_to(t.food[FLESH], 3),
+        learns: round_to(
+            learns(t.hold(), t.herd(), t.ln_litter, t.quotient())
+                / learns(1.0, man.herd, 0.0, man.quotient),
+            3,
+        )
+        .max(0.01),
+        words: comm.iter().map(|s| words_of(*s)).fold(0.0, f64::max),
+        mixes: !matches!(
+            t.sexes,
+            SexSystem::Unisex | SexSystem::Swarm | SexSystem::Colony
+        ),
+    }
 }
 
 /// Name of a cover.
@@ -524,7 +566,8 @@ pub fn animals_of(tree: &Tree) -> Kinds {
             digs: t.digs,
             above: t.above(g.gravity_g),
             grip: t.grip,
-            sea: false,
+            sea: t.at_sea() && !t.in_rivers(),
+            fresh: t.in_rivers() && !t.at_sea(),
         };
         let word = match habitat {
             _ if card.hunts() => "hunter",
@@ -640,6 +683,7 @@ pub fn make_species(kind: &Kind, c: &PlanetConditions) -> Species {
     // The growth that keeps one human keeps so many of them: what a human burns against what they do.
     let human_kcal = kleiber_kcal_day(HUMAN.mass_kg) * table().web.active * 365.25;
     let (name_seed, name) = species_name(seed, world, kind.born, kind.number);
+    let mind = mind_of(t, &comm);
     let pairs = |n: u8| n.saturating_mul(2);
     Species {
         id: species_id(seed, world, kind.born, kind.number),
@@ -668,6 +712,7 @@ pub fn make_species(kind: &Kind, c: &PlanetConditions) -> Species {
         old_y: old,
         stages: stages_of(t, habitat),
         repro: (mode, litter),
+        mind,
         sex_system: t.sexes,
         diet: diet_of(t),
         social,
@@ -694,7 +739,7 @@ pub(crate) mod tests {
     use super::*;
     use we_contracts::scales::HUMAN_SIGNALS;
     use we_contracts::validate::Record;
-    use we_contracts::world::{CosmicYear, PlanetCalendar, TECH_CAP_MAX};
+    use we_contracts::world::{CosmicYear, PlanetCalendar, PlanetRef, TECH_CAP_MAX};
     use we_core::canon::Hash128;
     use we_core::id::PlanetId;
 
@@ -729,6 +774,7 @@ pub(crate) mod tests {
             green_land_from: Some(CosmicYear(4.3e9)),
             minds_from: Some(CosmicYear(4.4e9)),
             life_until: Some(CosmicYear(9.0e9)),
+            dyings: 1.0,
             fingerprint: Hash128([i as u8; 16]),
             air_gas_constant: 287.05,
             air_cp_j_kg_k: 1004.0,
@@ -793,6 +839,7 @@ pub(crate) mod tests {
             run: true,
             swim: true,
             dig: true,
+            mind: MindCard::default(),
         };
         assert_eq!(p, want);
         for s in Sense::ALL {
@@ -858,6 +905,7 @@ pub(crate) mod tests {
             assert!(sp.scene_group >= 2 && sp.tech_cap <= TECH_CAP_MAX && sp.speed > 0.0);
             assert!((0.4..=1.8).contains(&sp.growth) && sp.abundance > 0.0);
             assert!(!sexes_of(sp.sex_system).is_empty() && sp.name.len() >= 4);
+            assert!(sp.mind.learns > 0.0 && sp.mind.herd >= 1.0 && sp.mind.words > 0.0);
             if sp.habitat == Habitat::Water {
                 assert!(!sp.fire && sp.tech_cap == 0 && sp.limited(Limit::NoFireUnderwater));
             }

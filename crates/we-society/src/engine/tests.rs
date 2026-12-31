@@ -47,6 +47,7 @@ pub(crate) fn conditions(h: &SurfaceHandle) -> PlanetConditions {
         green_land_from: Some(CosmicYear(3.5e9)),
         minds_from: Some(CosmicYear(4.0e9)),
         life_until: None,
+        dyings: 1.0,
         fingerprint: PlanetHandle::fingerprint(h),
         air_gas_constant: h.card.atmosphere.gas_constant(),
         air_cp_j_kg_k: h.card.atmosphere.heat_capacity(),
@@ -92,6 +93,7 @@ fn profile(id: u64, human: bool, habitat: Habitat) -> SpeciesProfile {
         run: habitat != Habitat::Water,
         swim: true,
         dig: false,
+        mind: Default::default(),
     }
 }
 
@@ -111,7 +113,12 @@ pub(crate) fn biosphere(c: &PlanetConditions, two: bool) -> Biosphere {
 }
 
 fn engine() -> SocietyEngine {
-    SocietyEngine::new(Arc::new(NameService::default_service()))
+    fed(Arc::new(NameService::default_service()))
+}
+
+/// An engine whose land bears the even food of the fixtures.
+fn fed(names: Arc<NameService>) -> SocietyEngine {
+    SocietyEngine::new(names).with_food(Arc::new(crate::geo::fixtures::EvenFood))
 }
 
 /// The port's view of a test world.
@@ -670,7 +677,7 @@ fn every_name_comes_from_the_given_names_service() {
         svc.generator_hash().unwrap(),
         NameService::default_service().generator_hash().unwrap()
     );
-    let e = SocietyEngine::new(svc.clone());
+    let e = fed(svc.clone());
     assert!(Arc::ptr_eq(e.names(), &svc));
     let (m2, home2, _) = e
         .genesis_home(&w, &spec, CosmicYear(Y), &adult, None)
@@ -1662,6 +1669,10 @@ fn the_port_polity_facade_and_coexistence_follow_the_engine() {
             },
             "nothing came from outside"
         );
+        // The run starts with the people of the map.
+        let n = q.settlement_people(s.settlement_id).unwrap();
+        assert_eq!((n.people, n.kept), (s.population, 1.0));
+        assert_eq!(n.urban, v.urban);
         assert_eq!(
             q.language_of(s.cell),
             Some(own.sim.geo.provs[v.province as usize].lang)
@@ -1692,6 +1703,10 @@ fn the_port_polity_facade_and_coexistence_follow_the_engine() {
     );
     assert_eq!(
         q.people_factor(nowhere).unwrap_err(),
+        SocietyFault::UnknownSettlement
+    );
+    assert_eq!(
+        q.settlement_people(nowhere).unwrap_err(),
         SocietyFault::UnknownSettlement
     );
     assert_eq!(q.language_of(nowhere.cell), None);

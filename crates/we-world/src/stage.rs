@@ -364,13 +364,6 @@ pub struct PlannedScene {
 /// Sampling step of the life agent's schedule for the day plan, local minutes (\[NEW\]).
 pub const SCHEDULE_STEP_MIN: u32 = 10;
 
-/// Hours of sleep in a standard day (\[NEW\] \[unverified\]: the usual adult 8 h).
-pub const SLEEP_STD_MIN: u32 = 480;
-/// Minutes from waking to leaving for work (\[NEW\] \[unverified\]).
-pub const MORNING_STD_MIN: u32 = 60;
-/// Wake-up on a free day, standard minute (\[NEW\] \[unverified\]: 07:00).
-pub const FREE_WAKE_STD: u32 = 420;
-
 #[cfg(test)]
 mod tests;
 

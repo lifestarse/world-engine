@@ -192,7 +192,7 @@ pub(super) fn s11_rent_is_not_marked_paid_when_the_payment_fails() {
     );
 }
 
-/// spec-mind-perc:F2: sleep rolls and clears the success marks and reports the gains.
+/// spec-mind-perc:F2: sleep makes the hours of the day last and reports the gains.
 #[test]
 pub(super) fn f2_sleep_grows_marked_skills() {
     let or = oracles(false);
@@ -207,11 +207,12 @@ pub(super) fn f2_sleep_grows_marked_skills() {
         SkillId::INSIGHT,
         SkillId::WRESTLING,
     ];
-    st.people.get_mut(me).expect("me").mind.marks.extend(marked);
+    let hours = marked.map(|s| (s, 400.0));
+    st.people.get_mut(me).expect("me").mind.today.extend(hours);
     let (out, ev) = action::run(&mut st, &or, &mut NoExecutor, &req(me, "sleep"), None);
     assert!(out.done, "{:?}", out.verdict);
     let p = st.people.get(me).expect("me");
-    assert!(p.mind.marks.is_empty(), "marks cleared");
+    assert!(p.mind.today.is_empty(), "the hours of the day are kept");
     let gains: Vec<_> = ev
         .iter()
         .filter_map(|e| match e {
@@ -219,9 +220,9 @@ pub(super) fn f2_sleep_grows_marked_skills() {
             _ => None,
         })
         .collect();
-    assert!(!gains.is_empty(), "six marked skills, none grew");
+    assert!(!gains.is_empty(), "six practised skills, none grew");
     for (s, g) in gains {
-        assert!(g > 0 && p.mind.learned.contains_key(&s));
+        assert!(g > 0 && p.mind.hours.contains_key(&s));
     }
 }
 
@@ -434,21 +435,24 @@ pub(super) fn c6_a_contest_verb_records_the_contest_that_decided_it() {
     let or = oracles(false);
     let (mut st, ids) = world(27, &or);
     let (me, other) = (ids[2], ids[1]);
-    st.people.get_mut(me).expect("me").mind.learned.extend([
-        (SkillId::STEALTH, 60),
-        (SkillId::DECEPTION, 60),
-        (SkillId::WRESTLING, 50),
-    ]);
-    st.people
-        .get_mut(other)
-        .expect("other")
-        .mind
-        .learned
-        .extend([
+    crate::tests::skilled(
+        &mut st,
+        me,
+        &[
+            (SkillId::STEALTH, 60),
+            (SkillId::DECEPTION, 60),
+            (SkillId::WRESTLING, 50),
+        ],
+    );
+    crate::tests::skilled(
+        &mut st,
+        other,
+        &[
             (SkillId::ATTENTION, 40),
             (SkillId::INSIGHT, 40),
             (SkillId::WRESTLING, 50),
-        ]);
+        ],
+    );
     sees_the_well(&mut st, &or, me);
     for verb in ["lie", "wrestle", "hide"] {
         let mut wins = 0;
@@ -673,7 +677,7 @@ pub(super) fn f3_f4_the_npc_view_has_traits_decayed_fear_and_closeness() {
     };
     let actors = crate::agents::actors(&st, None);
     let v = crate::agents::agent_view(&st, &or, &actors, me, pm);
-    assert_eq!(v.traits, Some(we_mind::traits_of(st.seed, me)));
+    assert_eq!(v.traits, Some(st.traits(me)));
     assert!(
         v.fear < 1.0,
         "an hour-old fear has decayed (half-life 10 min): {}",
@@ -900,13 +904,10 @@ pub(super) fn nobody_talks_to_a_sleeper_or_across_the_town() {
     assert!(out.done, "he is up again: {:?}", out.verdict);
 }
 
-/// Watched work teaches as work off screen does: one mark of the first skill of the trade a local day, which the
-/// next sleep turns into growth.
+/// Watched work teaches as work off screen does: its hours go to the skills of the trade, and the next sleep makes them last.
 #[test]
 pub(super) fn watched_work_teaches() {
-    use we_checks::{DiceScope, DiceSource};
     use we_core::time::Span;
-    use we_mind::mind::skills::{grow_on_sleep_keyed, skill_sheet};
     let or = oracles(false);
     let (mut st, ids) = world(21, &or);
     let me = ids[0];
@@ -921,81 +922,41 @@ pub(super) fn watched_work_teaches() {
     let start = clock.day_start(day).saturating_add(Span::minutes(540));
     {
         let p = st.people.get_mut(me).expect("me");
-        p.mind.marks.clear();
+        p.mind.today.clear();
         let job = p.econ.job.as_mut().expect("a job");
         job.shift = Some(we_mind::person::work::Shift {
             start: 540,
             end: 1020,
         });
-        job.workdays = we_mind::person::work::WeekMask(0x7f);
     }
-    let marks = |st: &WorldState| {
+    let today = |st: &WorldState| {
         st.people
             .get(me)
             .expect("me")
             .mind
-            .marks
-            .iter()
+            .today
+            .get(&trade)
             .copied()
-            .collect::<Vec<_>>()
     };
     let hour = |verb: &str| with_args(req(me, verb), serde_json::json!({"minutes": 60}));
 
     let (out, _) = action::run(&mut st, &or, &mut NoExecutor, &hour("work"), Some(start));
     assert!(out.done, "{:?}", out.verdict);
-    assert_eq!(marks(&st), [trade]);
-    assert_eq!(st.people.get(me).expect("me").ext.practised, Some(day));
-
-    // The growth of the sleep is the one its start minute keys.
-    let p = st.people.get(me).expect("me");
-    let s = p.plan.busy_until;
-    let (mut m, mut learned) = (p.mind.marks.clone(), p.mind.learned.clone());
-    let sheet = skill_sheet(
-        st.seed,
-        me,
-        p.core.occupation.as_deref(),
-        p.econ.job.as_ref().and_then(|j| j.years),
-        &learned,
-    )
-    .expect("sheet");
-    let want = grow_on_sleep_keyed(
-        &mut m,
-        &mut learned,
-        &sheet,
-        &DiceSource::new(st.seed, DiceScope::Daily),
-        me,
-        s,
+    let one = today(&st).expect("an hour of work");
+    assert!(one > 0.0 && one <= 1.0, "{one}");
+    let kept = |st: &WorldState| {
+        let mind = &st.people.get(me).expect("me").mind;
+        mind.hours.get(&trade).map_or(0.0, |s| s.h)
+    };
+    let before = kept(&st);
+    let tired = Some(Instant::at_minute(
+        st.people.get(me).expect("me").plan.busy_until,
+    ));
+    let (out, _) = action::run(&mut st, &or, &mut NoExecutor, &hour("sleep"), tired);
+    assert!(out.done, "{:?}", out.verdict);
+    assert!(
+        (kept(&st) - before - one).abs() < 0.1,
+        "less what an hour forgets"
     );
-    let tired = Some(Instant::at_minute(s));
-    let (out, ev) = action::run(&mut st, &or, &mut NoExecutor, &hour("sleep"), tired);
-    assert!(out.done, "{:?}", out.verdict);
-    let got: Vec<_> = ev
-        .iter()
-        .filter_map(|e| match e {
-            SimEvent::Mind(we_mind::events::MindEvent::SkillGained(g)) if g.pid == me => {
-                Some((g.skill, g.gain))
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(got, want);
-    assert_eq!(st.people.get(me).expect("me").mind.learned, learned);
-    assert!(marks(&st).is_empty());
-
-    // The second shift of the same local day teaches nothing more, the first one of the next day does.
-    let again = Instant::at_minute(st.people.get(me).expect("me").plan.busy_until);
-    assert_eq!(clock.local(again).day, day);
-    let (out, _) = action::run(&mut st, &or, &mut NoExecutor, &hour("work"), None);
-    assert!(out.done, "{:?}", out.verdict);
-    assert!(marks(&st).is_empty());
-    let next = clock
-        .day_start(LocalDay(day.0 + 1))
-        .saturating_add(Span::minutes(600));
-    let (out, _) = action::run(&mut st, &or, &mut NoExecutor, &hour("work"), Some(next));
-    assert!(out.done, "{:?}", out.verdict);
-    assert_eq!(marks(&st), [trade]);
-    assert_eq!(
-        st.people.get(me).expect("me").ext.practised,
-        Some(LocalDay(day.0 + 1))
-    );
+    assert_eq!(today(&st), None);
 }

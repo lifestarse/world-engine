@@ -1188,7 +1188,10 @@ fn a_prisoner_does_not_walk_out() {
             (Feel::Refused, Some(RefuseReason::LawCustody)),
             "{intent:?}"
         );
-        assert_eq!(e.st.whereabouts.bound_for(ActorId::Person(head)), Some(home));
+        assert_eq!(
+            e.st.whereabouts.bound_for(ActorId::Person(head)),
+            Some(home)
+        );
         assert_eq!(busy_until(&e, head), now.minute().0 + 1);
     }
 
@@ -1504,18 +1507,15 @@ fn a_nod_is_seen_in_its_minute() {
 /// What the world does to him or his country is told once, in its order, and only to him it concerns.
 #[test]
 fn news_are_told_once_to_whom_they_concern() {
-    use we_contracts::effect::{Effect, Party};
-    use we_core::units::Money;
+    use we_contracts::effect::Party;
     use we_mind::events::{MindEvent, WorkIncident};
     use we_mind::person::work::WorkEvent;
     let (mut e, head) = world();
     let other = others(&e, head)[0];
     let c = e.attach(head, ControlMode::External).expect("attach");
     let d = e.attach(other, ControlMode::External).expect("attach");
-    let (at, me) = (e.now(), Party::Person(head));
-    let boss = Party::Person(other);
+    let (at, boss) = (e.now(), Party::Person(other));
     let work = |event| SimEvent::Mind(MindEvent::WorkIncident(WorkIncident { event }));
-    let fine = Money(42);
     let evs = [
         work(WorkEvent::Late {
             who: head,
@@ -1527,19 +1527,10 @@ fn news_are_told_once_to_whom_they_concern() {
             who: head,
             minutes: 60,
         }),
-        work(WorkEvent::Deduction {
-            amount: fine,
-            effect: Effect::Money {
-                from: me,
-                to: boss,
-                amount: fine,
-            },
-        }),
-        SimEvent::FineUnpaid {
+        work(WorkEvent::Warning {
             who: head,
-            to: boss,
-            amount: Money(12),
-        },
+            strikes: 1,
+        }),
     ];
     e.note_news(evs.iter().map(|x| (at, x)));
     let news = e.observe(c).expect("observation").news;
@@ -1549,8 +1540,7 @@ fn news_are_told_once_to_whom_they_concern() {
         what,
         vec![
             NewsKind::WorkLate { minutes: 60 },
-            NewsKind::WorkFined { amount: 42 },
-            NewsKind::WorkOwed { amount: 12 },
+            NewsKind::WorkWarned { strikes: 1 },
         ]
     );
     assert!(

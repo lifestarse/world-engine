@@ -512,12 +512,11 @@ pub fn by_schedule(
         here == Some(to) || (conscious(p) && !action::cannot_walk(st, or, pid, to, at))
     };
     let lt = st.clock_of(pid).local(at);
-    let cal = crate::time::week_calendar(st.seed);
     let work = p
         .econ
         .job
         .as_ref()
-        .filter(|j| we_mind::person::work::on_shift(j, &cal, lt.day, lt.minute, lt.day_minutes))
+        .filter(|j| we_mind::person::work::on_shift(j, lt.minute, lt.day_minutes))
         .and_then(|j| j.place)
         .filter(|w| !crate::hazards::place_ruined(st, p.core.site, *w) && fit(*w));
     if work.is_some() {
@@ -677,7 +676,6 @@ pub(crate) fn agent_view(
 ) -> AgentView {
     let at = Instant::at_minute(pm);
     let lt = st.clock_of(pid).local(at);
-    let cal = crate::time::week_calendar(st.seed);
     let p = st.people.get(pid);
     let site = p.map(|p| p.core.site);
     let ruined = |place: PlaceId| site.is_some_and(|s| crate::hazards::place_ruined(st, s, place));
@@ -711,7 +709,7 @@ pub(crate) fn agent_view(
         seed: st.seed,
         pm,
         day_minutes: lt.day_minutes,
-        workday: job.is_some_and(|j| cal.is_workday(lt.day, j.workdays)),
+        waking: crate::lacks::waking(st, or, pid, at),
         shift_std: job
             .and_then(|j| j.shift.as_ref())
             .map(|s| s.to_std(lt.day_minutes)),
@@ -721,7 +719,7 @@ pub(crate) fn agent_view(
         mood_p: p
             .map(|p| {
                 p.mind
-                    .mood_at(we_mind::mind::mood::temper(st.seed, pid), pm, &cfg.mood)
+                    .mood_at(we_mind::mind::mood::temper(&p.mind.nature), pm, &cfg.mood)
                     .0
             })
             .unwrap_or(0),
@@ -734,7 +732,7 @@ pub(crate) fn agent_view(
         partners: near,
         refused: Default::default(),
         // Personality (s07 8.4) and the trait-scaled social need (8.3), on by default.
-        traits: Some(we_mind::mind::traits::traits_of(st.seed, pid)),
+        traits: Some(st.traits(pid)),
         stress: p.map(|p| p.mind.stress_at(pm, &cfg.mood)).unwrap_or(0),
         sleep_pressure_min: p.and_then(|p| sleep_pressure(p, at)),
         wash_min: p.and_then(|p| since(p.ext.last_wash)),
@@ -889,7 +887,8 @@ impl DailyWorld for Daily<'_> {
         PlanInputs {
             prices,
             meal_kcal,
-            cal: crate::time::week_calendar(self.st.seed),
+            light: crate::lacks::light_at(self.st, pid),
+            raw: crate::action::eats_raw(self.st, self.or, pid),
             day: lt.day,
             minute: lt.minute,
             day_minutes: lt.day_minutes,
@@ -1479,7 +1478,6 @@ mod tests {
 
     /// The first minute from now on at which the person is on shift, and still is two hours later.
     fn on_shift(st: &WorldState, pid: PersonId) -> i64 {
-        let cal = crate::time::week_calendar(st.seed);
         let job = st
             .people
             .get(pid)
@@ -1487,7 +1485,7 @@ mod tests {
             .expect("job");
         let works = |m: i64| {
             let lt = st.clock_of(pid).local(Instant::at_minute(m));
-            we_mind::person::work::on_shift(job, &cal, lt.day, lt.minute, lt.day_minutes)
+            we_mind::person::work::on_shift(job, lt.minute, lt.day_minutes)
         };
         let now = st.now.minute().0;
         (now..now + 8 * 1440)
@@ -2082,7 +2080,7 @@ mod wspec06_tests {
     use we_contracts::effect::{Effect, Location};
     use we_core::id::{ActorId, PlaceId};
     use we_mind::agency::queue::AgencyEvent;
-    use we_mind::person::work::{Shift, WeekMask};
+    use we_mind::person::work::Shift;
 
     const HOME: PlaceId = PlaceId(71);
     const WORK: PlaceId = PlaceId(70);
@@ -2099,7 +2097,7 @@ mod wspec06_tests {
     }
 
     /// A cook who decides now, with no need and nothing owed, standing at `stands`; the shift begins
-    /// in `to_shift` minutes, today is a workday, and nobody else has a turn for a day.
+    /// in `to_shift` minutes, and nobody else has a turn for a day.
     fn worker(road: f64, to_shift: u32, stands: PlaceId) -> (WorldState, WorldOracles, PersonId) {
         let mut or = oracles(false);
         or.roads = Some(Arc::new(Road(road)));
@@ -2120,7 +2118,6 @@ mod wspec06_tests {
             lt.minute + to_shift + 480,
             lt.day_minutes,
         );
-        job.workdays = WeekMask(0x7f);
         let stand = [Effect::Move {
             who: ActorId::Person(me),
             to: Location {
@@ -2612,7 +2609,7 @@ mod wspec06_tests {
             (
                 v.partners.clone(),
                 v.partner_value.keys().copied().collect::<Vec<_>>(),
-                v.workday
+                v.shift_std.is_some()
             ),
             (vec![other], vec![other], true)
         );

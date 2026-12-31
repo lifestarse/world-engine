@@ -2,9 +2,8 @@
 
 use super::site::{nearest_km, Site};
 use super::types::HazardEvent;
-use crate::physics::quake::{
-    quake_rate_above, radius_for_mmi, BoundaryKind, EARTH_BOUNDARY_WEIGHT, FELT_MMI,
-};
+use crate::physics::quake::{moment_from_mw, radius_for_mmi, BoundaryKind, FELT_MMI};
+use crate::physics::Bursts;
 use crate::physics::EARTH_DAY_MIN;
 use serde::{Deserialize, Serialize};
 
@@ -40,26 +39,25 @@ pub fn year_days(day_min: f64) -> f64 {
     365.25 * EARTH_DAY_MIN / day_min
 }
 
-fn seg_rate(kind: BoundaryKind, lo: f64, hi: f64, length_km: f64, plate_mm_yr: f64) -> f64 {
-    let top = kind.max_mw();
-    if lo >= top {
-        return 0.0;
-    }
-    let share = length_km * plate_mm_yr * kind.weight() / EARTH_BOUNDARY_WEIGHT;
-    (quake_rate_above(lo) - quake_rate_above(hi.min(top))).max(0.0) * share
-}
-
-/// Quake rows of a site (rates per world day).
+/// Quake rows of a site (rates per world day): the small shocks, each source spending on them the share that the law of
+/// its kind of border leaves them of what the plates store in it.
 pub fn quake_table(site: &Site, year_days: f64) -> Vec<QuakeRow> {
     let mut out = Vec::new();
     for s in &site.quake_sources {
+        let q = site.heat_flow_w_m2;
+        let top = s.kind.max_mw(q);
+        let law = Bursts {
+            fills: s.stores_nm_yr,
+            most: moment_from_mw(top),
+        };
         for (k, &lo) in MW_BINS.iter().enumerate() {
             let hi = MW_BINS.get(k + 1).copied().unwrap_or(LOCAL_MW_TOP);
-            let mw = 0.5 * (lo + hi.min(s.kind.max_mw()));
+            let mw = 0.5 * (lo + hi.min(top));
             if nearest_km(s.dist_km, s.length_km, s.along) > radius_for_mmi(mw, FELT_MMI) {
                 continue;
             }
-            let rate = seg_rate(s.kind, lo, hi, s.length_km, site.plate_mm_yr) / year_days;
+            let above = |mw: f64| law.rate_above(moment_from_mw(mw));
+            let rate = (above(lo) - above(hi)) / year_days;
             if rate > 0.0 {
                 out.push(QuakeRow {
                     mw,
@@ -100,6 +98,7 @@ mod tests {
             kind: BoundaryKind::Subduction,
             sea: true,
             length_km: 100.0,
+            stores_nm_yr: 2e19,
             along: 0.0,
         }];
         let t = quake_table(&s, 365.25);
@@ -115,6 +114,7 @@ mod tests {
             kind: BoundaryKind::Ridge,
             sea: true,
             length_km: 100.0,
+            stores_nm_yr: 2e19,
             along: 0.0,
         }];
         assert!(quake_table(&s, 365.25).is_empty());

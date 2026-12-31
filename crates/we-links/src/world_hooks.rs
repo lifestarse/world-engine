@@ -11,6 +11,7 @@ use we_contracts::scales::{PlaceKind, TravelMode};
 use we_contracts::space::{Address, Place, PlaceGraph, Transit};
 use we_core::id::{ActorId, PersonId};
 use we_core::time::{Instant, Span};
+use we_mind::person::verbs::OpenKind;
 use we_sim::oracles::{walk_minutes, WalkPace};
 use we_sim::{WorldOracles, WorldState};
 use we_space::graph::PathOpts;
@@ -110,15 +111,22 @@ impl<'a> WorldActionContext<'a> {
     /// The local calendar moment of the person's settlement.
     pub fn day_at(&self, actor: PersonId, at: Instant) -> DayAt {
         let lt = self.st.clock_of(actor).local(at);
+        let light = we_sim::lacks::light_at(self.st, actor);
+        let hours = |kind: OpenKind| {
+            let minute = |part: f64| (part * f64::from(lt.day_minutes)).round() as u32;
+            let (from, to) = kind.hours(light).unwrap_or(light);
+            (minute(from), minute(to))
+        };
         DayAt {
             day: lt.day.0,
             minute: lt.minute,
             day_min: lt.day_minutes,
-            week_offset: we_sim::time::week_calendar(self.st.seed).offset,
+            stalls: hours(OpenKind::Shop),
+            cookshops: hours(OpenKind::Cafe),
         }
     }
 
-    /// Is the place open now (opening hours of its kind, work days for shift kinds).
+    /// Is the place open now (opening hours of its kind).
     pub fn open_now(&self, actor: PersonId, place: &Place, at: Instant) -> bool {
         we_space::public::open_at(place.kind, &self.day_at(actor, at), &self.space)
     }

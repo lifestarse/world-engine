@@ -9,7 +9,7 @@ use we_contracts::effect::Location;
 use we_contracts::scales::WoundKind;
 use we_core::id::{PlaceId, WoundId};
 use we_core::scale::BodyPart;
-use we_mind::person::work::{Shift, WeekMask};
+use we_mind::person::work::Shift;
 
 const HOME: PlaceId = PlaceId(91);
 const WORK: PlaceId = PlaceId(92);
@@ -32,7 +32,6 @@ fn postman(or: &WorldOracles, here: PlaceId) -> (WorldState, PersonId) {
     p.ext.home = Some(HOME);
     let job = p.econ.job.as_mut().expect("a postman has a job");
     job.place = Some(WORK);
-    job.workdays = WeekMask(0x7f);
     job.shift = Shift::new(
         local.minute,
         local.minute + local.day_minutes / 3,

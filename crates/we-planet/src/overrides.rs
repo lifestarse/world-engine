@@ -94,6 +94,9 @@ pub struct PlanetOverrides {
     /// 0.0..=100.0, radiogenic abundance relative to Earth.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rad_factor: Option<f64>,
+    /// [NEW] Gyr, 0.0..=14.0: age from which another planet of the star has life and its rocks can bring it here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neighbour_life_gyr: Option<f64>,
     /// Amendment of ARCHITECTURE.md 12.4: luminosity from `we_astro::stars`, Lsun. [unverified range 1e-6..=1e7]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub star_luminosity: Option<f64>,
@@ -128,6 +131,7 @@ pub const RANGES: &[(&str, f64, f64)] = &[
     ("co2_factor", 0.0, 1000.0),
     ("continental_fraction", 0.0, 1.0),
     ("rad_factor", 0.0, 100.0),
+    ("neighbour_life_gyr", 0.0, 14.0),
     ("star_luminosity", 1e-6, 1e7),
     ("star_radius", 1e-3, 2000.0),
     ("star_teff", 500.0, 1e5),
@@ -159,6 +163,7 @@ pub const KEYS: &[&str] = &[
     "continental_fraction",
     "n_plates",
     "rad_factor",
+    "neighbour_life_gyr",
     "star_luminosity",
     "star_radius",
     "star_teff",
@@ -267,6 +272,7 @@ impl PlanetOverrides {
         check("co2_factor", self.co2_factor)?;
         check("continental_fraction", self.continental_fraction)?;
         check("rad_factor", self.rad_factor)?;
+        check("neighbour_life_gyr", self.neighbour_life_gyr)?;
         check("star_luminosity", self.star_luminosity)?;
         check("star_radius", self.star_radius)?;
         check("star_teff", self.star_teff)?;
@@ -389,6 +395,7 @@ impl PlanetOverrides {
         ov.co2_factor = num("co2_factor")?;
         ov.continental_fraction = num("continental_fraction")?;
         ov.rad_factor = num("rad_factor")?;
+        ov.neighbour_life_gyr = num("neighbour_life_gyr")?;
         ov.star_luminosity = num("star_luminosity")?;
         ov.star_radius = num("star_radius")?;
         ov.star_teff = num("star_teff")?;

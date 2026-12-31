@@ -1,7 +1,7 @@
 //! Planet input, technology epochs, rate injection and validation (p5 2.2, 2.3, 3.13, 8.4).
 
 use crate::physics::geo::{along_arc, arc_length_km};
-use crate::physics::quake::{BoundaryKind, EARTH_BOUNDARY_WEIGHT};
+use crate::physics::quake::BoundaryKind;
 use crate::physics::{
     EARTH_CO2_BASE_PPM, EARTH_CP_J_KG_K, EARTH_O2_BAR, EARTH_ORBITAL_SPEED_KMS, EARTH_PRESSURE_BAR,
     EARTH_R_DRY, G0, R_EARTH_KM,
@@ -85,9 +85,12 @@ pub struct PlateBoundary {
     pub a: (f64, f64),
     pub b: (f64, f64),
     pub rate_mm_yr: f64,
-    /// Derived on validation: arc length km x rate x kind weight.
+    /// Length of the border the segment stands for, km; 0 = that of its arc.
     #[serde(default)]
-    pub weight: f64,
+    pub length_km: f64,
+    /// Derived on validation: the seismic moment its faults store a year, N m.
+    #[serde(default)]
+    pub stores_nm_yr: f64,
 }
 
 /// Volcano kind (anything not a caldera is an arc volcano).
@@ -158,6 +161,16 @@ impl Region {
     }
 }
 
+/// \[NEW\] One swing of the ice of a planet: its period, years, its share of the whole swing, and its phase at the start of
+/// the world, radians of a sine that is high when it is cold.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IceSwing {
+    pub period_yr: f64,
+    pub weight: f64,
+    pub phase: f64,
+}
+
 /// The planet as the cataclysms see it. Every number of the planet is required: a missing one is an error, not
 /// the Earth's ([`PlanetInput::earthlike`] is the named Earth).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -169,8 +182,11 @@ pub struct PlanetInput {
     pub ocean_fraction: f64,
     pub ocean_depth_m: f64,
     pub star: StarInput,
-    /// 1 = the Earth's glacial cycle; 0 = a planet whose cycle is not known has none.
+    /// How far the ice of the land answers the swings of the orbit, the Earth = 1; 0 = no land where ice could come and go.
     pub glacial_sensitivity: f64,
+    /// The swings themselves, in the order of their weight; none = no cycle.
+    #[serde(default)]
+    pub ice_swings: Vec<IceSwing>,
     /// Surface pressure of the whole air, of its oxygen and of its CO2, bar; 0 = none.
     pub pressure_bar: f64,
     pub o2_bar: f64,
@@ -181,16 +197,22 @@ pub struct PlanetInput {
     /// Mean orbital speed, km/s, and distance from the star, AU.
     pub orbital_speed_kms: f64,
     pub a_au: f64,
-    /// Volcanism per unit of surface relative to the Earth's (rate of eruptions; the tiers multiply by the area).
+    /// Melt that comes up under each unit of surface against the Earth's.
     pub volcanism_index: f64,
+    /// Heat the ground lets out, W/m2: how deep the rock is cold enough to break.
+    pub heat_flow_w_m2: f64,
     #[serde(default)]
     pub boundaries: Vec<PlateBoundary>,
     #[serde(default)]
     pub volcanoes: Vec<VolcanoInput>,
     pub regions: Vec<Region>,
 }
-/// Ocean share of the Earth's surface (reference of [`PlanetInput::land`]).
+/// Ocean share of the Earth's surface.
 const EARTH_OCEAN_FRACTION: f64 = 0.71;
+/// Heat the ground of the Earth lets out, W/m2 (Pollack et al. 1993).
+pub const EARTH_HEAT_FLOW: f64 = 0.087;
+/// Seismic moment the borders of the Earth store a year, N m: the measure of [`example_planet`].
+pub const EARTH_STORES_NM_YR: f64 = 9.0e21;
 
 impl PlanetInput {
     /// The named Earth preset, with the given regions and no tectonics: the only place of this crate where a
@@ -203,6 +225,17 @@ impl PlanetInput {
             ocean_depth_m: 3700.0,
             star: StarInput::earth(),
             glacial_sensitivity: 1.0,
+            ice_swings: [
+                (100_000.0, 0.5, -1.6),
+                (41_000.0, 0.3, 0.5),
+                (23_000.0, 0.2, 2.6),
+            ]
+            .map(|(period_yr, weight, phase)| IceSwing {
+                period_yr,
+                weight,
+                phase,
+            })
+            .to_vec(),
             pressure_bar: EARTH_PRESSURE_BAR,
             o2_bar: EARTH_O2_BAR,
             co2_bar: EARTH_CO2_BASE_PPM * 1e-6 * EARTH_PRESSURE_BAR,
@@ -211,12 +244,13 @@ impl PlanetInput {
             orbital_speed_kms: EARTH_ORBITAL_SPEED_KMS,
             a_au: 1.0,
             volcanism_index: 1.0,
+            heat_flow_w_m2: EARTH_HEAT_FLOW,
             boundaries: Vec::new(),
             volcanoes: Vec::new(),
             regions,
         }
     }
-    /// Validate every number (errors name the field) and derive boundary weights and default ids.
+    /// Validate every number (errors name the field) and derive what the borders store and default ids.
     pub fn validated(mut self) -> Result<PlanetInput, InputError> {
         positive(self.radius_km, "planet.radius_km")?;
         positive(self.g, "planet.g")?;
@@ -234,6 +268,13 @@ impl PlanetInput {
         positive(self.orbital_speed_kms, "planet.orbital_speed_kms")?;
         positive(self.a_au, "planet.a_au")?;
         nonneg(self.volcanism_index, "planet.volcanism_index")?;
+        positive(self.heat_flow_w_m2, "planet.heat_flow_w_m2")?;
+        for (i, s) in self.ice_swings.iter().enumerate() {
+            let f = |n: &str| format!("planet.ice_swings[{i}].{n}");
+            positive(s.period_yr, &f("period_yr"))?;
+            range(s.weight, 0.0, 1.0, &f("weight"))?;
+            finite(s.phase, &f("phase"))?;
+        }
         for (i, b) in self.boundaries.iter_mut().enumerate() {
             let f = |n: &str| format!("planet.boundaries[{i}].{n}");
             range(b.a.0, -90.0, 90.0, &f("a.lat"))?;
@@ -241,7 +282,13 @@ impl PlanetInput {
             range(b.b.0, -90.0, 90.0, &f("b.lat"))?;
             finite(b.b.1, &f("b.lon"))?;
             nonneg(b.rate_mm_yr, &f("rate_mm_yr"))?;
-            b.weight = arc_length_km(b.a, b.b, self.radius_km) * b.rate_mm_yr * b.kind.weight();
+            nonneg(b.length_km, &f("length_km"))?;
+            if b.length_km == 0.0 {
+                b.length_km = arc_length_km(b.a, b.b, self.radius_km);
+            }
+            b.stores_nm_yr = b
+                .kind
+                .stores(b.length_km, b.rate_mm_yr, self.heat_flow_w_m2);
         }
         for (i, v) in self.volcanoes.iter_mut().enumerate() {
             range(v.lat, -90.0, 90.0, &format!("planet.volcanoes[{i}].lat"))?;
@@ -285,10 +332,6 @@ impl PlanetInput {
     pub fn area(&self) -> f64 {
         let x = self.radius_km / R_EARTH_KM;
         x * x
-    }
-    /// Land area relative to Earth's: area (1 - ocean) / (1 - 0.71).
-    pub fn land(&self) -> f64 {
-        self.area() * (1.0 - self.ocean_fraction) / (1.0 - EARTH_OCEAN_FRACTION)
     }
     /// The planet has air: a blast wave, an airburst and a veil of dust, soot or sulfate need it.
     pub fn has_air(&self) -> bool {
@@ -410,38 +453,37 @@ pub struct StellarInput {
     pub dose_gy: Option<f64>,
 }
 
-/// [NEW] Injected rates replacing the built-in laws (which remain the fallback).
+/// [NEW] What the planet and its system tell of the schedule beside the `PlanetInput`.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct RateInjection {
-    /// Impactor survivor from the orbits subsystem (e.g. 1.5e-6 D^-2.2); per Earth area, still scaled
-    /// by the planet area.
+    /// The small bodies of the system that meet the planet (e.g. 1.5e-6 D^-2.2); per Earth area, still scaled by the
+    /// planet area. None = nobody counted them: nothing falls.
     pub impact: Option<PowerLaw>,
     /// Multiplier of the flare rate (distance to the star, stellar activity model).
     pub flare_factor: Option<f64>,
-    /// Multiplier of the volcano rate per unit of surface, in place of the planet's `volcanism_index`; still scaled
-    /// by the planet area.
-    pub volcano_factor: Option<f64>,
-    /// Multiplier of the pandemic rate (population density, livestock).
-    pub pandemic_factor: Option<f64>,
     /// Replaces the supernova tiers when given (a galaxy is attached).
     pub stellar: Option<Vec<StellarInput>>,
 }
 
 impl RateInjection {
+    /// The small bodies that meet the Earth: for the named Earth of fixtures.
+    pub fn earth() -> RateInjection {
+        RateInjection {
+            impact: Some(PowerLaw {
+                coeff: 1.4e-6,
+                slope: 2.15,
+            }),
+            ..RateInjection::default()
+        }
+    }
     pub fn validate(&self) -> Result<(), InputError> {
         if let Some(p) = self.impact {
             positive(p.coeff, "rates.impact.coeff")?;
             positive(p.slope, "rates.impact.slope")?;
         }
-        for (v, n) in [
-            (self.flare_factor, "rates.flare_factor"),
-            (self.volcano_factor, "rates.volcano_factor"),
-            (self.pandemic_factor, "rates.pandemic_factor"),
-        ] {
-            if let Some(x) = v {
-                nonneg(x, n)?;
-            }
+        if let Some(x) = self.flare_factor {
+            nonneg(x, "rates.flare_factor")?;
         }
         if let Some(s) = &self.stellar {
             for (i, e) in s.iter().enumerate() {
@@ -544,22 +586,23 @@ pub fn example_planet(seed: u64, population: f64, n_regions: usize) -> PlanetInp
         let blon = blon_raw - 360.0 * (blon_raw / 360.0).floor() - 180.0;
         let b = (to_deg(blat).clamp(-80.0, 80.0), blon);
         let rate = rng.range_f64(20.0, 90.0);
-        let weight = arc_length_km(a, b, radius) * rate * kind.weight();
+        let length_km = arc_length_km(a, b, radius);
         boundaries.push(PlateBoundary {
             id: format!("b{i:02}"),
             kind: *kind,
             a,
             b,
             rate_mm_yr: rate,
-            weight,
+            length_km,
+            stores_nm_yr: kind.stores(length_km, rate, EARTH_HEAT_FLOW),
         });
     }
-    let sum: f64 = boundaries.iter().map(|b| b.weight).sum();
+    let sum: f64 = boundaries.iter().map(|b| b.stores_nm_yr).sum();
     if sum > 0.0 {
-        let k = EARTH_BOUNDARY_WEIGHT / sum;
+        let k = EARTH_STORES_NM_YR / sum;
         for b in &mut boundaries {
             b.rate_mm_yr *= k;
-            b.weight *= k;
+            b.stores_nm_yr *= k;
         }
     }
     let arcs: Vec<&PlateBoundary> = boundaries
@@ -619,8 +662,8 @@ impl From<&we_cosmos::assembly::CataclysmRegion> for Region {
 }
 
 /// The cosmos planet record (`PlanetModel::cataclysm_planet`) as the cataclysm input. Field for
-/// field; a cosmos volcano's `caldera` flag becomes `VolcanoKind::Caldera`, boundary weights
-/// are left 0 (derived by [`PlanetInput::validated`]).
+/// field; a cosmos volcano's `caldera` flag becomes `VolcanoKind::Caldera`, and what the borders store
+/// is left 0 (derived by [`PlanetInput::validated`]).
 impl From<&we_cosmos::assembly::CataclysmPlanet> for PlanetInput {
     fn from(p: &we_cosmos::assembly::CataclysmPlanet) -> PlanetInput {
         PlanetInput {
@@ -634,6 +677,15 @@ impl From<&we_cosmos::assembly::CataclysmPlanet> for PlanetInput {
                 albedo: p.star.albedo,
             },
             glacial_sensitivity: p.glacial_sensitivity,
+            ice_swings: p
+                .ice_swings
+                .iter()
+                .map(|s| IceSwing {
+                    period_yr: s.period_yr,
+                    weight: s.weight,
+                    phase: s.phase,
+                })
+                .collect(),
             pressure_bar: p.pressure_bar,
             o2_bar: p.o2_bar,
             co2_bar: p.co2_bar,
@@ -642,6 +694,7 @@ impl From<&we_cosmos::assembly::CataclysmPlanet> for PlanetInput {
             orbital_speed_kms: p.orbital_speed_kms,
             a_au: p.a_au,
             volcanism_index: p.volcanism_index,
+            heat_flow_w_m2: p.heat_flow_w_m2,
             boundaries: p
                 .boundaries
                 .iter()
@@ -651,7 +704,8 @@ impl From<&we_cosmos::assembly::CataclysmPlanet> for PlanetInput {
                     a: b.a,
                     b: b.b,
                     rate_mm_yr: b.rate_mm_yr,
-                    weight: 0.0,
+                    length_km: b.length_km,
+                    stores_nm_yr: 0.0,
                 })
                 .collect(),
             volcanoes: p
@@ -700,6 +754,11 @@ mod adapter_tests {
                 albedo: 0.31,
             },
             glacial_sensitivity: 0.9,
+            ice_swings: vec![we_cosmos::assembly::CataclysmSwing {
+                period_yr: 5e4,
+                weight: 0.7,
+                phase: 1.0,
+            }],
             pressure_bar: 0.6,
             o2_bar: 0.1,
             co2_bar: 0.02,
@@ -708,12 +767,14 @@ mod adapter_tests {
             orbital_speed_kms: 35.0,
             a_au: 0.7,
             volcanism_index: 1.4,
+            heat_flow_w_m2: 0.1,
             boundaries: vec![CataclysmBoundary {
                 id: "b1".into(),
                 kind: CataclysmBoundaryKind::Ridge,
                 a: (0.0, 0.0),
                 b: (5.0, 5.0),
                 rate_mm_yr: 30.0,
+                length_km: 80.0,
             }],
             volcanoes: vec![
                 CataclysmVolcano {
@@ -768,6 +829,11 @@ mod adapter_tests {
             }
         );
         assert_eq!(p.boundaries[0].kind, BoundaryKind::Ridge);
+        assert_eq!((p.boundaries[0].length_km, p.heat_flow_w_m2), (80.0, 0.1));
+        assert_eq!(
+            (p.ice_swings[0].period_yr, p.ice_swings[0].weight),
+            (5e4, 0.7)
+        );
         assert_eq!(p.volcanoes[0].kind, VolcanoKind::Caldera);
         assert_eq!(p.volcanoes[1].kind, VolcanoKind::Arc);
         assert_eq!(
@@ -810,6 +876,7 @@ mod adapter_tests {
             "orbital_speed_kms",
             "a_au",
             "volcanism_index",
+            "heat_flow_w_m2",
         ] {
             let mut v = whole.clone();
             v.as_object_mut().unwrap().remove(key).unwrap();

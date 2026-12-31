@@ -4,6 +4,7 @@ use super::chain::{self, build_chain, field_at, ChainCtx, Shock};
 use super::fill::{fill_event, max_lead, validate_forced, Fix, ForcedEventSpec};
 use super::glacial::{Glacial, ICE_GRID_YEARS};
 use super::input::*;
+use super::stock::{measure, stores, Burst, Store};
 use super::tiers::{build_tiers, invert_survivor, Tier};
 use super::types::*;
 use crate::physics::{geo::distance_km, DAY_YEARS, HOUR_YEARS};
@@ -16,7 +17,7 @@ use we_core::rng::Stream;
 use we_core::store::Lru;
 
 /// Version of the persisted state.
-pub const STATE_VERSION: u32 = 2;
+pub const STATE_VERSION: u32 = 3;
 /// Default event limit of a query.
 pub const DEFAULT_LIMIT: f64 = 2e6;
 /// Expected-count budget of an automatic skip.
@@ -37,6 +38,8 @@ pub const FALSE_SIGNS: [(Sign, f64); 9] = [
 ];
 const BUCKET_CACHE: usize = 4096;
 const CHAIN_CACHE: usize = 16384;
+/// Blocks of bursts kept beside one of each store.
+const BURST_CACHE: usize = 1024;
 /// Years whose temperature chains are kept.
 const THERMAL_CACHE: usize = 64;
 
@@ -207,6 +210,7 @@ fn moves_temperature(k: Kind) -> bool {
 /// Chains that move the temperature, by the year they are asked for.
 type ThermalCache = Lru<i64, Arc<Vec<Arc<Chain>>>>;
 type BucketCache = Lru<(TierKey, i64), Arc<Vec<Event>>>;
+type BurstCache = Lru<(usize, i64), Arc<Vec<Burst>>>;
 
 /// One planet's cataclysms. Queries take `&self`; caches never change results.
 pub struct CataclysmWorld {
@@ -216,10 +220,13 @@ pub struct CataclysmWorld {
     forced_specs: Vec<ForcedEventSpec>,
     options: WorldOptions,
     root: Stream,
+    /// What the ground gathers and spends.
+    stores: Vec<Store>,
     tiers: Vec<Tier>,
     fixed: Vec<Event>,
     glacial: Glacial,
     max_lookback: f64,
+    bursts: Mutex<BurstCache>,
     buckets: Mutex<BucketCache>,
     chains: Mutex<Lru<EventId, Arc<Chain>>>,
     thermal: Mutex<ThermalCache>,
@@ -244,10 +251,12 @@ impl Clone for CataclysmWorld {
             forced_specs: self.forced_specs.clone(),
             options: self.options.clone(),
             root: self.root,
+            stores: self.stores.clone(),
             tiers: self.tiers.clone(),
             fixed: self.fixed.clone(),
-            glacial: self.glacial,
+            glacial: self.glacial.clone(),
             max_lookback: self.max_lookback,
+            bursts: Mutex::new(Lru::new(self.stores.len() + BURST_CACHE)),
             buckets: Mutex::new(Lru::new(BUCKET_CACHE)),
             chains: Mutex::new(Lru::new(CHAIN_CACHE)),
             thermal: Mutex::new(Lru::new(THERMAL_CACHE)),
@@ -260,14 +269,19 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl CataclysmWorld {
-    /// A world with default options.
+    /// A world under the small bodies that meet the Earth (`RateInjection::earth`): for fixtures. The planets of the
+    /// chain bring their own ([`CataclysmWorld::with_options`]).
     pub fn new(
         seed: u64,
         planet: PlanetInput,
         tech: Vec<TechEpoch>,
         forced: Vec<ForcedEventSpec>,
     ) -> Result<CataclysmWorld, InputError> {
-        CataclysmWorld::with_options(seed, planet, tech, forced, WorldOptions::default())
+        let options = WorldOptions {
+            rates: RateInjection::earth(),
+            ..WorldOptions::default()
+        };
+        CataclysmWorld::with_options(seed, planet, tech, forced, options)
     }
 
     /// A world with [NEW] options (cascade mode, injected rates, aftershocks).
@@ -285,7 +299,8 @@ impl CataclysmWorld {
             validate_forced(i, f, &planet)?;
         }
         let root = Stream::root(WorldSeed(seed)).domain(super::DOMAIN);
-        let mut tiers = build_tiers(&planet, &tech, &options.rates);
+        let stores = stores(&planet, root.sub("stores"));
+        let mut tiers = build_tiers(&planet, &stores, &tech, &options.rates);
         // p5 8.10 / 7.3: the candidate window must cover each tier's effective duration on this planet,
         // arrival delays included, or far regions of a big planet lose slow pandemics.
         for t in &mut tiers {
@@ -369,7 +384,7 @@ impl CataclysmWorld {
                 fixed.push(ev);
             }
         }
-        let glacial = Glacial::new(root, planet.glacial_sensitivity);
+        let glacial = Glacial::new(planet.ice_swings.clone(), planet.glacial_sensitivity);
         let max_lookback = tiers.iter().map(|t| t.lookback).fold(0.0, f64::max);
         Ok(CataclysmWorld {
             seed,
@@ -378,6 +393,8 @@ impl CataclysmWorld {
             forced_specs: forced,
             options,
             root,
+            bursts: Mutex::new(Lru::new(stores.len() + BURST_CACHE)),
+            stores,
             tiers,
             fixed,
             glacial,
@@ -396,6 +413,10 @@ impl CataclysmWorld {
     }
     pub fn tiers(&self) -> &[Tier] {
         &self.tiers
+    }
+    /// \[NEW\] The stores behind the quakes, the eruptions and the floods of basalt.
+    pub fn stores(&self) -> &[Store] {
+        &self.stores
     }
     pub fn options(&self) -> &WorldOptions {
         &self.options
@@ -441,6 +462,39 @@ impl CataclysmWorld {
         })
     }
 
+    fn bursts(&self, si: usize, index: i64) -> Arc<Vec<Burst>> {
+        if let Some(v) = lock(&self.bursts).get(&(si, index)) {
+            return v.clone();
+        }
+        let seeds = self.root.sub(("store", si as u64));
+        let v = Arc::new(self.stores[si].bursts(seeds, index));
+        lock(&self.bursts).insert((si, index), v.clone());
+        v
+    }
+
+    /// The bursts of a tier in [a, b) in order of time: when, the store and the measure.
+    fn spent(&self, tier: &Tier, a: f64, b: f64) -> Vec<(f64, usize, f64)> {
+        let mut out = Vec::new();
+        for (si, s) in self.stores.iter().enumerate() {
+            // A store that never gives so much is not asked.
+            if s.kind() != tier.kind || measure(tier.kind, s.never_above()) <= tier.lo {
+                continue;
+            }
+            for index in s.block_at(a)..=s.block_at(b) {
+                let v = self.bursts(si, index);
+                let from = v.partition_point(|x| x.0 < a);
+                for &(t, size) in v[from..].iter().take_while(|x| x.0 < b) {
+                    let x = measure(tier.kind, size).max(super::stock::least(tier.kind));
+                    if tier.lo <= x && x < tier.hi {
+                        out.push((t, si, x));
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        out
+    }
+
     fn bucket(&self, ti: usize, index: i64) -> Arc<Vec<Event>> {
         let tier = &self.tiers[ti];
         let key = (tier.key, index);
@@ -449,14 +503,23 @@ impl CataclysmWorld {
         }
         let kp = tier.key.key_part();
         let l = tier.bucket_years;
-        let mut rng = self.root.sub(("bucket", kp, index)).seq();
-        let count = rng.poisson(tier.rate * l);
-        let mut times: Vec<f64> = (0..count)
-            .map(|_| index as f64 * l + rng.unit() * l)
-            .collect();
-        times.sort_by(f64::total_cmp);
+        // When, and what is spent then; what comes from outside is drawn below.
+        let when: Vec<(f64, Option<(usize, f64)>)> = if tier.survivor.is_some() {
+            let mut rng = self.root.sub(("bucket", kp, index)).seq();
+            let count = rng.poisson(tier.rate * l);
+            let mut times: Vec<f64> = (0..count)
+                .map(|_| index as f64 * l + rng.unit() * l)
+                .collect();
+            times.sort_by(f64::total_cmp);
+            times.into_iter().map(|t| (t, None)).collect()
+        } else {
+            self.spent(tier, index as f64 * l, (index + 1) as f64 * l)
+                .into_iter()
+                .map(|(t, si, x)| (t, Some((si, x))))
+                .collect()
+        };
         let mut out = Vec::new();
-        for (i, &t) in times.iter().enumerate() {
+        for (i, &(t, burst)) in when.iter().enumerate() {
             let mut er = self.root.sub(("event", kp, index, i as u64)).seq();
             er.unit(); // reserved draw: keeps the stream layout stable
             if let Some((w0, w1)) = tier.tech_window {
@@ -464,7 +527,16 @@ impl CataclysmWorld {
                     continue; // p5 7.7: the index is still consumed (ids have gaps)
                 }
             }
-            let x = invert_survivor(&tier.survivor, tier.lo, tier.hi, er.unit());
+            let u = er.unit();
+            let mut fix = Fix::default();
+            let x = match (burst, &tier.survivor) {
+                (Some((si, x)), _) => {
+                    fix.place = Some(self.stores[si].place.clone());
+                    x
+                }
+                (None, Some(law)) => invert_survivor(law, tier.lo, tier.hi, u),
+                (None, None) => continue,
+            };
             let id = EventId::Tier {
                 tier: tier.key,
                 bucket: index,
@@ -481,7 +553,7 @@ impl CataclysmWorld {
                 &mut er,
                 &self.planet,
                 &self.tech,
-                &Fix::default(),
+                &fix,
             );
             deflect(self.root, &self.tech, &mut ev);
             out.push(ev);

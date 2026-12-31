@@ -1,7 +1,7 @@
 //! we-mind: the inside of a person, the household economy and ties, and the default daily NPC policy
 //! (spec s07; ARCHITECTURE.md section 3 row 15, 9.5 items 3 and 4).
 //!
-//! * `mind`: traits, skills and learning marks, mood, stress, event memory, morale and fear.
+//! * `mind`: nature, traits, hours of practice, mood, stress, event memory, morale and fear; the knowledge of a settlement.
 //! * `person`: wallet (integer Money, double entry), prices, stock, larder, verbs, work, household, obligations,
 //!   exchange, the TieBook, languages and literacy.
 //! * `agency`: schedule windows, quadratic need urgency, deterministic utility choice with a keyed
@@ -37,9 +37,10 @@ pub const KIND_AUDIENCES: &[(&str, we_core::event::Audience)] = events::KIND_AUD
 
 pub use agency::choose::{choose, scores, urgency, AgentView, Chosen};
 pub use agency::queue::{step_people, DailyWorld, Plan};
-pub use agency::schedule::{schedule_window, Role};
+pub use agency::schedule::{schedule_window, Light, Role, Waking};
 pub use effects::{apply_action_effects, apply_mind_effects, EffectSource, MindStores, MindTable};
+pub use mind::nature::Nature;
 pub use mind::occupations::{OccupationData, OccupationTable};
-pub use mind::traits::{traits_of, Traits};
+pub use mind::traits::Traits;
 pub use person::obligations::ObligationStore;
 pub use person::ties::TieBook;

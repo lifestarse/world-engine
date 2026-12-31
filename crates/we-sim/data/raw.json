@@ -1,0 +1,22 @@
+{
+ "wood_mj_kg": 14,
+ "coal_mj_kg": 26,
+ "of": {
+  "firewood": {"wood": 1},
+  "willow_bark": {"wood": 1.1},
+  "wood": {"trunks": 1},
+  "plank": {"trunks": 1.6},
+  "bucket": {"trunks": 2},
+  "tub": {"trunks": 2},
+  "arrows": {"trunks": 2.5},
+  "clay": {"earth": 1},
+  "clay_pot": {"earth": 1.2, "heat_mj": 8},
+  "jar": {"earth": 1.25, "heat_mj": 8},
+  "iron": {"rock": 8, "charred": 40},
+  "copper": {"rock": 40, "charred": 60},
+  "knife": {"trunks": 0.3, "charred": 10},
+  "axe": {"trunks": 0.5, "charred": 10},
+  "needle": {"charred": 10},
+  "flint_steel": {"rock": 0.8, "charred": 20}
+ }
+}

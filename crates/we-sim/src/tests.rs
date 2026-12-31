@@ -139,6 +139,19 @@ pub(crate) fn housed(st: &mut WorldState, site: SiteId) {
     }
 }
 
+/// Gives a person the practice that makes these levels now.
+pub(crate) fn skilled(
+    st: &mut WorldState,
+    who: PersonId,
+    levels: &[(we_core::scale::SkillId, u8)],
+) {
+    let now = st.now.minute().0;
+    let mind = &mut st.people.get_mut(who).expect("a person").mind;
+    for (s, level) in levels {
+        mind.set_level(*s, *level, now);
+    }
+}
+
 pub(crate) fn req(actor: PersonId, verb: &str) -> ActionRequest {
     ActionRequest::new(ActorId::Person(actor), VerbKey::new(verb).expect("verb"))
 }

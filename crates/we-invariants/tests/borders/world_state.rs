@@ -63,7 +63,7 @@ fn life(seed: u64) -> Lives {
 fn free_food(st: &WorldState, rows: &[(Instant, SimEvent)]) -> Vec<String> {
     let fed_by_work = |p| {
         let job = st.people.get(p).and_then(|p| p.econ.job.as_ref());
-        job.is_some_and(|j| j.food.is_some())
+        job.is_some_and(|j| j.wage.0 == 0)
     };
     // Coins and grams of food that came from outside at an instant.
     let mut deals: BTreeMap<_, (i64, i64)> = BTreeMap::new();
@@ -80,7 +80,8 @@ fn free_food(st: &WorldState, rows: &[(Instant, SimEvent)]) -> Vec<String> {
         };
         let (who, sign) = match (from, to) {
             (Party::World, Party::Person(p)) => (p, 1),
-            (Party::Person(p), Party::World) => (p, -1),
+            // What he buys on the stall is paid into the till of the settlement.
+            (Party::Person(p), Party::World | Party::Place(_)) => (p, -1),
             _ => continue,
         };
         let deal = deals.entry(at).or_default();
@@ -144,7 +145,5 @@ fn food_from_outside_has_its_price() {
 #[test]
 fn what_comes_from_outside_is_known() {
     let seen = &lives().outside;
-    let buys = "cash: person > world";
-    assert!(seen.contains(buys), "nobody buys anything: {seen:?}");
     none("not in the list of known sources and sinks", &unknown(seen));
 }

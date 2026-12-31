@@ -20,7 +20,7 @@ use we_contracts::perception::PerceptSource;
 use we_contracts::scales::{Feel, HearLevel, ItemKind, PersonSlot, Sense, Volume};
 use we_contracts::social::{SideSign, SideSpec};
 use we_core::id::{ActorId, PlaceId};
-use we_mind::mind::traits::{traits_of, Trait, Traits};
+use we_mind::mind::traits::Trait;
 use we_society::address::{
     address_group, AddressKind, AddressOutcome, Ground, GroundKind, Hearer, PersuadeError,
     PersuadeVerdict, Persuader,
@@ -711,9 +711,7 @@ impl Persuader for ChecksPersuader {
 /// Conformity T-score of a listener (s07 3.1), the crowd ground of s04b E.4. Only persons have
 /// traits: a creature counts as the average listener (T 50, crowd weight 0.5).
 fn conformity_t(s: &Scene, a: ActorId) -> f64 {
-    let traits = a
-        .person()
-        .map_or_else(Traits::default, |p| traits_of(s.seed, p));
+    let traits = s.actor(a).and_then(|x| x.traits).unwrap_or_default();
     f64::from(traits.get(Trait::Conformity))
 }
 
@@ -975,6 +973,10 @@ mod tests {
     use we_core::scale::{BodyPart, SkillId};
     use we_society::culture::Estate;
 
+    fn traits_of(seed: WorldSeed, p: PersonId) -> we_mind::Traits {
+        we_mind::Nature::born(seed, p, None, 0, [None; 2]).traits(seed, p)
+    }
+
     /// The first person of the fixture world whose conformity T-score passes the test.
     fn person_with(ok: impl Fn(u8) -> bool) -> u64 {
         (10..10_000)
@@ -987,7 +989,8 @@ mod tests {
         let mut s = scene(key);
         let boss = add_side(&mut s, 1, 5.0, 5.0, 1);
         for (i, n) in men.iter().enumerate() {
-            add_side(&mut s, *n, 6.0, 5.0 + i as f64, 1);
+            let man = add_side(&mut s, *n, 6.0, 5.0 + i as f64, 1);
+            s.actor_mut(man).unwrap().traits = Some(traits_of(SEED, PersonId(*n)));
         }
         add_side(&mut s, 3, 12.0, 5.0, 2);
         assert!(crate::fight::open_fight(&mut s));

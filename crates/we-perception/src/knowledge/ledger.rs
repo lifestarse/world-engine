@@ -99,7 +99,7 @@ pub struct Record {
     /// Sorted, unique; only moments after `t` count.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rehearsals: Vec<Instant>,
-    /// \[NEW\] Instants of repeated Seen learns folded into this record (a subset of
+    /// \[NEW\] Instants of repeated learns from the same source folded into this record (a subset of
     /// `rehearsals`); kept so the merge can be re-canonicalised order-independently.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repeats: Vec<Instant>,
@@ -135,6 +135,9 @@ pub struct KnowerMemory {
     /// \[NEW\] Archival memory that never forgets (written records).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub immortal: bool,
+    /// \[NEW\] How long this mind keeps things, over how long a man does (`MindCard::keeps`); None = as a man.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keeps: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub card: Option<SelfCard>,
     /// \[NEW\] (bug B7) Visits to each evidence (by its text id), keying fresh notice rolls.
@@ -297,6 +300,8 @@ pub(crate) struct Mind<'a> {
     pub(crate) actor: ActorId,
     pub(crate) mem: &'a KnowerMemory,
     pub(crate) tl: Timeline,
+    /// The last forgetting pass: a cold record was gone by then.
+    passed: Option<Instant>,
     cfg: &'a KnowledgeConfig,
     forget: Stream,
     distort: Stream,
@@ -309,6 +314,9 @@ impl<'a> Mind<'a> {
         let start0 = self.tl.sub_years(rec.t);
         let (smin, smax) = (self.cfg.s_min_years, self.cfg.s_max_years);
         let mut s = smin * math::powf(smax / smin, rec.imp);
+        if let Some(k) = self.mem.keeps {
+            s *= k;
+        }
         let mut start = start0;
         let mut segments = vec![(start, s)];
         if self.mem.immortal {
@@ -352,6 +360,9 @@ impl<'a> Mind<'a> {
 
     /// (alive, R, distorted) of a record at subjective years `sub`.
     pub(crate) fn state_sub(&self, rec: &Record, sub: f64) -> (bool, f64, bool) {
+        if rec.cold && self.passed.is_some_and(|m| sub >= self.tl.sub_years(m)) {
+            return (false, 0.0, true);
+        }
         let f = self.fate(rec);
         if sub >= f.forget_at {
             return (false, 0.0, true);

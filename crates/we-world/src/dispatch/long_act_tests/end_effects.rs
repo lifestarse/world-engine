@@ -74,7 +74,7 @@ pub(super) fn defer_cooking(
     let id = TargetRef::Item(loaf);
     let cut = StateKey::new("cut").unwrap();
     e.st.entity_states.insert(id.clone(), cut.clone());
-    e.st.people.get_mut(p).unwrap().mind.marks.clear();
+    e.st.people.get_mut(p).unwrap().mind.today.clear();
     let pid = e.going_acts(me)[0];
     let run = e.st.acts.processes.get_mut(&pid).unwrap();
     run.plan
@@ -193,8 +193,8 @@ pub(super) fn rest_applied(e: &Engine<MemStore>, p: PersonId, finish: bool) {
         .get(p)
         .unwrap()
         .mind
-        .marks
-        .contains(&we_core::scale::SkillId::CRAFT));
+        .today
+        .contains_key(&we_core::scale::SkillId::CRAFT));
     let left = if finish { "clean" } else { "half" };
     assert_eq!(
         state_of(e, TargetRef::Actor(ActorId::Person(p))),

@@ -5,7 +5,7 @@ pub mod chronicle;
 pub mod space;
 pub mod tree;
 
-use crate::tech::{tech, tier_from_rung, Species, CIV_BASE_YIELD};
+use crate::tech::{machine_yield, tier_from_rung, Species, CIV_BASE_YIELD, MACHINES_FILL};
 use crate::{stream, DOM_CIV, DOM_CIV_STEP};
 use chronicle::{
     fade, simulate, Chronicle, CivProfile, Gift, Heritage, SimInput, BIO_EPOCH, RUIN_EPOCHS,
@@ -169,14 +169,13 @@ impl CivWorld {
             fuel: self.fuel,
             rare,
             fertile: self.fertile,
-            growth: self
+            pace: self
                 .species
                 .iter()
-                .map(|s| (25.0 / s.maturity_y).clamp(0.3, 1.4))
+                .map(|s| crate::people::pace(s.maturity_y))
                 .sum::<f64>()
                 / n,
             war: 1.0,
-            plague: 1.0,
             gravity_g: self.gravity_g,
             kinds: self.species.len() as u32,
             life_y: self.species.iter().map(|s| s.lifespan_y).sum::<f64>() / n,
@@ -515,9 +514,16 @@ impl Civ {
     }
 }
 
-/// civ_people = max(0, round(fill * sum(Ks) / yield(tier) * CIV_BASE_YIELD)).
-pub fn civ_people(fill: f64, sum_ks: f64, tier: TechTier) -> u64 {
-    math::round_half_even(fill * sum_ks / tech(tier).yield_ * CIV_BASE_YIELD).max(0.0) as u64
+/// People of a land whose civilisation stands at `fill`: nobody without one, and with machines
+/// max(0, round(fill * sum(Ks) / yield(tier) * CIV_BASE_YIELD)). None = the history of the land says it.
+pub fn civ_people(fill: f64, sum_ks: f64, tier: TechTier) -> Option<u64> {
+    if !(fill > 0.0) {
+        return Some(0);
+    }
+    let y = machine_yield(tier.index())?;
+    // `sum_ks` counts the people the land keeps, the table its capacity.
+    let table = sum_ks * crate::hist::f0() / MACHINES_FILL;
+    Some(math::round_half_even(fill * table / y * CIV_BASE_YIELD).max(0.0) as u64)
 }
 
 #[cfg(test)]
@@ -1000,10 +1006,10 @@ pub(crate) mod tests {
         assert_eq!((p.cap, p.bio), (16, 0));
         assert!(p.tags & Tag::Fire.bit() != 0 && p.tags & Tag::Bio.bit() == 0);
         assert!((0.30..=3.33).contains(&p.drive));
-        assert_eq!(
-            civ_people(0.5, 1000.0, TechTier::Medieval),
-            (0.5 * 1000.0 / tech(TechTier::Medieval).yield_ * 20.0_f64).round() as u64
-        );
+        assert_eq!(civ_people(0.5, 1000.0, TechTier::Medieval), None);
+        assert_eq!(civ_people(0.0, 1000.0, TechTier::Medieval), Some(0));
+        let kept = 1000.0 * MACHINES_FILL / crate::hist::f0();
+        assert_eq!(civ_people(0.5, kept, TechTier::Industrial), Some(83));
         // A gift is said, then absorbed or forgotten, never both ways.
         let g = vec![Gift {
             year: 1_000_000.0 + 5000.0,

@@ -757,18 +757,16 @@ fn contests_use_opposed_rolls() {
     let or = WorldOracles::bare();
     let (mut st, ids) = small_world(8, &or, 2);
     let (me, other) = (ids[0], ids[1]);
-    st.people
-        .get_mut(me)
-        .expect("me")
-        .mind
-        .learned
-        .extend([(SkillId::DECEPTION, 60), (SkillId::WRESTLING, 50)]);
-    st.people
-        .get_mut(other)
-        .expect("other")
-        .mind
-        .learned
-        .extend([(SkillId::INSIGHT, 50), (SkillId::WRESTLING, 50)]);
+    crate::tests::skilled(
+        &mut st,
+        me,
+        &[(SkillId::DECEPTION, 60), (SkillId::WRESTLING, 50)],
+    );
+    crate::tests::skilled(
+        &mut st,
+        other,
+        &[(SkillId::INSIGHT, 50), (SkillId::WRESTLING, 50)],
+    );
     // Who lies says something else than he knows.
     let now = st.now;
     crate::effects::apply_effects(

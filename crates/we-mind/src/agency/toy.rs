@@ -12,7 +12,7 @@ use crate::mind::MindState;
 use crate::person::fixtures::{move_food, SITE};
 use crate::person::money::{rent_owed, Accounts, SitePrices};
 use crate::person::verbs::{finish_verb, outcome_effects, precheck, NeedGain, OpenCtx, VerbArgs};
-use crate::person::work::{start_econ, StartEcon, WeekCalendar};
+use crate::person::work::{start_econ, StartEcon};
 use crate::person::{apply_batch, total_cash, Econ};
 use std::collections::BTreeMap;
 use we_body::needs::plate_kcal;
@@ -36,7 +36,6 @@ struct Person {
 
 struct Toy {
     seed: WorldSeed,
-    cal: WeekCalendar,
     people: BTreeMap<PersonId, Person>,
     acc: Accounts,
     cfg: MindConfig,
@@ -91,7 +90,6 @@ impl Toy {
         acc.cash.insert(Party::Place(PlaceId(9)), Money(10_000_000));
         Toy {
             seed,
-            cal: WeekCalendar::of_seed(seed),
             people,
             acc,
             cfg,
@@ -113,10 +111,8 @@ impl Toy {
 impl DailyWorld for Toy {
     fn view(&self, pid: PersonId, pm: i64) -> AgentView {
         let p = &self.people[&pid];
-        let day = Toy::day(pm);
         let job = p.econ.job.as_ref();
         let mut v = AgentView::new(pid, self.seed, pm, 1440);
-        v.workday = job.is_some_and(|j| self.cal.is_workday(day, j.workdays));
         v.shift_std = job.and_then(|j| j.shift).map(|s| s.to_std(1440));
         v.awake_min = Some(if pm < p.slept_until {
             0
@@ -127,7 +123,7 @@ impl DailyWorld for Toy {
         v.drink_min = Some((pm - p.drink_m).max(0) as u32);
         v.wash_min = Some((pm - p.wash_m).max(0) as u32);
         v.talk_min = Some((pm - p.talk_m).max(0) as u32);
-        let t = temper(self.seed, pid);
+        let t = temper(&p.mind.nature);
         v.mood_p = p.mind.mood_at(t, pm, &self.cfg.mood).0;
         v.stress = p.mind.stress_at(pm, &self.cfg.mood);
         v.rent_overdue_min = p
@@ -160,7 +156,8 @@ impl DailyWorld for Toy {
         let w = wake(sh.map(|s| s.to_std(1440))) as u32;
         PlanInputs {
             prices: SitePrices::normal(Money(9000)),
-            cal: self.cal,
+            light: crate::agency::schedule::EVEN_LIGHT,
+            raw: false,
             day: Toy::day(pm),
             minute: m,
             day_minutes: 1440,
@@ -174,14 +171,14 @@ impl DailyWorld for Toy {
     fn run(&mut self, pid: PersonId, req: &ActionRequest, at: i64) -> Result<u32, String> {
         let args = VerbArgs::from_simple(&req.args).map_err(|e| e.to_string())?;
         let day = Toy::day(at);
-        let cal = self.cal;
         let ctx = OpenCtx {
             who: pid,
             site: Some(SITE),
             minute: at.rem_euclid(1440) as u32,
             day_minutes: 1440,
             day,
-            cal: &cal,
+            light: crate::agency::schedule::EVEN_LIGHT,
+            raw: false,
             prices: SitePrices::normal(Money(9000)),
             meal_kcal: plate_kcal(),
         };
@@ -212,9 +209,9 @@ impl DailyWorld for Toy {
                 h.paid_to = LocalDay(h.paid_to.0 + 30);
             }
         }
-        let t = temper(self.seed, pid);
         let mcfg = self.cfg.mood.clone();
         let p = self.people.get_mut(&pid).expect("person");
+        let t = temper(&p.mind.nature);
         p.econ = econs.remove(&pid).expect("econ");
         move_food(&mut p.econ.larder, &fx);
         let end = at + i64::from(o.minutes);

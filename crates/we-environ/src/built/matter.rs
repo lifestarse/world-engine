@@ -20,6 +20,8 @@ pub enum HousePart {
 pub struct HousePartKg {
     pub kg: f64,
     pub rots_y: f64,
+    /// \[NEW\] Heat of the kiln in a kg of it, MJ: the country gives the fuel.
+    pub heat_mj_kg: f64,
 }
 
 /// Rafters and laths under a square metre of a light roof and of one that carries earth, tiles or stones, kg \[A\].
@@ -34,6 +36,11 @@ const DAUB_STRAW: f64 = 20.0;
 /// Part of a wattle wall that is wood \[A\].
 const WATTLE_WOOD: f64 = 0.2;
 
+/// Heat of the fuel that fires a kg of brick or tile, and of a masonry laid in lime, MJ \[A\]: clay is dried and brought to
+/// 950 C in a clamp that loses the half and more; of a stone or brick wall 4 % is lime, which takes 9 MJ a kg in its kiln.
+const FIRED_MJ_KG: f64 = 3.5;
+const LIMED_MJ_KG: f64 = 0.36;
+
 /// Floor of a dwelling and the side of a square house as large, m2 and m.
 pub(super) fn house_size(b: &Build) -> (f64, f64) {
     let one = |k: AreaKey| b.area(k).unwrap_or(0.0);
@@ -42,8 +49,8 @@ pub(super) fn house_size(b: &Build) -> (f64, f64) {
     (floor, math::sqrt(floor.max(ROOM_MIN_M2)))
 }
 
-/// The matter of a whole house. Bricks and tiles are earth, concrete and metal are rock; what it took to burn or smelt
-/// them is left out \[OPEN\].
+/// The matter of a whole house. Bricks and tiles are earth, concrete and metal are rock. Up to the Renaissance the kilns
+/// stand by the house and burn what the country around has; what a later industry burnt elsewhere is left out \[OPEN\].
 pub fn house_matter(b: &Build) -> BTreeMap<HousePart, HousePartKg> {
     use HousePart::{Earth, Rock, Straw, Wood};
     let (floor, side) = house_size(b);
@@ -81,13 +88,31 @@ pub fn house_matter(b: &Build) -> BTreeMap<HousePart, HousePartKg> {
         RoofMat::Metal => vec![light, (Rock, 8.0, MASONRY_LIFE_Y)],
         RoofMat::Concrete => vec![(Rock, 450.0, MASONRY_LIFE_Y)],
     };
+    // Kg fired and kg laid in lime: walls by the m3, tiles by the m2 of the roof.
+    let by_house = b.tech < TechTier::Industrial;
+    let limed = by_house && b.tech >= TechTier::Iron;
+    let heat = |part: HousePart, wall: bool| {
+        let fired = match (wall, part) {
+            (true, Earth) => b.walls.material == WallMat::Brick,
+            (false, Earth) => b.roof.material == RoofMat::Tiles,
+            _ => false,
+        };
+        let stands = matches!(b.walls.material, WallMat::Brick | WallMat::Stone);
+        let lime = wall && limed && stands && matches!(part, Earth | Rock);
+        let of = |is: bool, mj: f64| if is { mj } else { 0.0 };
+        of(fired && by_house, FIRED_MJ_KG) + of(lime, LIMED_MJ_KG)
+    };
     let mut out: BTreeMap<HousePart, HousePartKg> = BTreeMap::new();
-    let all = (walls.into_iter().map(|(p, kg, y)| (p, kg * wall_m3, y)))
-        .chain(roof.into_iter().map(|(p, kg, y)| (p, kg * roof_m2, y)));
-    for (part, kg, life_y) in all {
+    let all = (walls.into_iter()).map(|(p, kg, y)| (p, kg * wall_m3, y, heat(p, true)));
+    let all = all.chain(
+        roof.into_iter()
+            .map(|(p, kg, y)| (p, kg * roof_m2, y, heat(p, false))),
+    );
+    for (part, kg, life_y, mj) in all {
         let row = out.entry(part).or_default();
         // Of a sum goes as much as of its members.
         row.rots_y = (row.rots_y * row.kg + kg / life_y) / (row.kg + kg);
+        row.heat_mj_kg = (row.heat_mj_kg * row.kg + kg * mj) / (row.kg + kg);
         row.kg += kg;
     }
     out

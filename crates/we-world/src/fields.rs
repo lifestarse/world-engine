@@ -165,13 +165,18 @@ impl<S: EventStore> Engine<S> {
             plot.area_m2 = HAND_M2 * who.len() as f64;
             plot.owners = who.iter().map(|p| ActorId::Person(*p)).collect();
             self.with_plots(|p| p.insert(TargetRef::Place(place), plot));
+            // The seed was kept of the last harvest: this ground gave it.
+            let kg = crop.seed_kg_m2 * HAND_M2 * who.len() as f64;
+            let field = TargetRef::Place(place);
+            let gave = self.with_land(|x| x.draw(&field, crop.fruit(kg), |g, m| g.gave(m)));
             for pid in who {
-                self.seed_at_home(pid, &crop.good, crop.seed_kg_m2 * HAND_M2);
+                let kg = crop.seed_kg_m2 * HAND_M2 * gave.unwrap_or(0.0);
+                self.seed_at_home(pid, &crop.good, kg);
             }
         }
     }
 
-    /// Lays seed out of the stores of the country at the home of a farmer.
+    /// Lays the seed of the last harvest at the home of a farmer.
     fn seed_at_home(&mut self, who: PersonId, good: &str, kg: f64) {
         let home = self.st.people.get(who).and_then(|p| p.ext.home);
         let (Some(home), Ok(spec)) = (home, SpecKey::new(good)) else {
@@ -264,12 +269,14 @@ impl<S: EventStore> Engine<S> {
                     let sow = sow.as_ref().map(|(id, c)| (id.as_str(), c));
                     let (kg, left) = land::work_plot(plot, seconds, sow, day);
                     // The hours the crop did not ask for bring it the dung of the yards.
-                    land::carry_dung(x, &yard, &key, left, crate::places::FIELD_ROAD_M);
-                    Some((food?, kg))
+                    let left = land::carry_dung(x, &yard, &key, left, crate::places::FIELD_ROAD_M);
+                    Some((food, kg, left))
                 });
-                let Some(Some((food, kg))) = grain else {
+                let Some(Some((food, kg, left))) = grain else {
                     continue;
                 };
+                we_sim::lacks::ground_took(&mut self.st, site, &trade, seconds, left);
+                let Some(food) = food else { continue };
                 if let Ok(spec) = SpecKey::new(&food) {
                     we_sim::larder::bring_in(&mut self.st, &self.or, site, &spec, kg, at);
                 }

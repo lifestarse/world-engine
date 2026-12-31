@@ -1,13 +1,11 @@
 //! Work attendance bridge (w1 3.25): judges the previous local day from the persisted
 //! `arrived_work` field (fixes w1 7.14) exactly once per day (fixes w1 7.5).
-use crate::effects::apply_effects;
 use crate::events::SimEvent;
 use crate::law::held_at;
 use crate::oracles::WorldOracles;
 use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use we_contracts::effect::{Effect, ObligationOp, Party};
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::time::{DayClock, Instant, LocalDay, Span};
 use we_core::units::Money;
@@ -112,6 +110,21 @@ pub(crate) fn mate_of(st: &WorldState, ids: &[PersonId], trade: &str) -> Option<
         .copied()
 }
 
+/// \[NEW\] What a month of work of this trade brings somebody at a site: the pay of the place, whatever he works at; from
+/// the industrial level on by the table of the trades.
+pub(crate) fn pay_of(
+    who: (we_core::id::WorldSeed, PersonId),
+    site: &crate::state::SiteState,
+    trade: Option<&str>,
+    cfg: &we_mind::config::WorkConfig,
+) -> Money {
+    if trade.is_some() && site.tech >= we_contracts::genesis::TechTier::Industrial {
+        we_mind::person::work::trade_pay(who, site.ref_income, trade, cfg)
+    } else {
+        site.ref_income
+    }
+}
+
 /// \[NEW\] The economy a person of this trade starts with, drawn as at his creation, at the workplace and for the hirer of
 /// `mate`. None = he lives nowhere; Err = the draw was refused.
 pub(crate) fn econ_of_trade(
@@ -122,7 +135,9 @@ pub(crate) fn econ_of_trade(
     mate: Option<PersonId>,
     at: Instant,
 ) -> Option<Result<we_mind::Econ, we_mind::MindError>> {
-    let s = st.sites.get(st.people.get(pid)?.core.site)?;
+    let site = st.people.get(pid)?.core.site;
+    let s = st.sites.get(site)?;
+    let till = crate::prices::till(st, site);
     let lt = s.clock(st.epoch).local(at);
     let there = mate.and_then(|m| st.people.get(m)?.econ.job.as_ref());
     let start = we_mind::person::work::StartEcon {
@@ -130,11 +145,11 @@ pub(crate) fn econ_of_trade(
         pid,
         day: lt.day,
         day_minutes: lt.day_minutes,
-        median: s.ref_income,
+        median: pay_of((st.seed, pid), s, occupation, &or.mind.work),
         occupation,
         workplace: there.and_then(|j| j.place),
-        hirer: there.map_or(Party::World, |j| j.hirer),
-        landlord: Party::World,
+        hirer: there.map_or(till, |j| j.hirer),
+        landlord: till,
         home: None,
         money: s.tech >= we_contracts::genesis::TechTier::Bronze,
         given: None,
@@ -143,8 +158,8 @@ pub(crate) fn econ_of_trade(
 }
 
 /// \[NEW\] The post a person without work finds in his settlement at `at`: in his own trade when somebody works in it there,
-/// else in one drawn by how many work in each (`pick_occupation`). None = he has work, is too young for it, or nobody
-/// works there. The world counts no free posts: wherever people work, one more finds a place \[unverified\].
+/// else in the one that lacks a pair of hands most (`lacks::lacking_trade`). None = he has work, is too young for it, or
+/// nobody works there.
 pub fn open_post(st: &WorldState, or: &WorldOracles, pid: PersonId, at: Instant) -> Option<Post> {
     let p = st.people.get(pid).filter(|p| p.core.alive)?;
     if p.econ.job.as_ref().is_some_and(Job::employed) {
@@ -164,9 +179,9 @@ pub fn open_post(st: &WorldState, or: &WorldOracles, pid: PersonId, at: Instant)
     let (trade, beside) = own
         .and_then(|t| Some((t.to_string(), mate_of(st, &ids, t)?)))
         .or_else(|| {
-            let demand = trades_of(st, &ids);
-            let t = we_mind::person::work::pick_occupation(st.seed, pid, &demand)?;
-            Some((t.to_string(), mate_of(st, &ids, t)?))
+            let t = crate::lacks::lacking_trade(st, or, pid, &ids, p.core.site, at)?;
+            let beside = mate_of(st, &ids, &t)?;
+            Some((t, beside))
         })?;
     let econ = econ_of_trade(st, or, pid, Some(&trade), Some(beside), at)?.ok()?;
     Some(Post {
@@ -177,8 +192,7 @@ pub fn open_post(st: &WorldState, or: &WorldOracles, pid: PersonId, at: Instant)
 }
 
 /// \[NEW\] He takes the post: from now on it is his work. False = he has work meanwhile, or is no more.
-pub fn take_post(st: &mut WorldState, pid: PersonId, post: &Post, at: Instant) -> bool {
-    let day = st.clock_of(pid).local(at).day;
+pub fn take_post(st: &mut WorldState, pid: PersonId, post: &Post) -> bool {
     let Some(p) = st
         .people
         .get_mut(pid)
@@ -187,8 +201,9 @@ pub fn take_post(st: &mut WorldState, pid: PersonId, post: &Post, at: Instant) -
         return false;
     };
     let mut job = post.job.clone();
-    // Paid from the day he begins.
-    job.paid_to = job.paid_to.max(day);
+    // The same hirer still owes him for the work before.
+    let before = p.econ.job.as_ref().filter(|j| j.hirer == job.hirer);
+    job.owed_s = before.map_or(0.0, |j| j.owed_s);
     p.core.occupation = Some(job.occupation.clone());
     p.econ.job = Some(job);
     p.econ.income = post.income;
@@ -215,8 +230,8 @@ fn kept(st: &WorldState, pid: PersonId, day: LocalDay, begins: Instant) -> Optio
         .map(|_| NoWork::Service)
 }
 
-/// \[NEW\] No work, no wage: the local day `day` does not count into the pay period of a resident of `site` who was kept
-/// from his shift (`NoWork`). The reason is noted in `ext.no_work`, which the background day and the attendance read.
+/// \[NEW\] What kept a resident of `site` from his shift of the local day `day` (`NoWork`) is noted in `ext.no_work`, which
+/// the background day and the attendance read. No work, no wage: he is paid by the hours he did (`Job::owed_s`).
 pub(crate) fn withhold(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay) {
     let Some(clock) = st.sites.get(site).map(|s| s.clock(st.epoch)) else {
         return;
@@ -245,9 +260,6 @@ pub(crate) fn withhold(st: &mut WorldState, or: &WorldOracles, site: SiteId, day
             .or(noted)
             .or_else(|| (!came && unfit(st, or, pid)).then_some(NoWork::Unfit));
         if let Some(p) = st.people.get_mut(pid) {
-            if let Some(job) = p.econ.job.as_mut() {
-                job.paid_to.0 += i64::from(why.is_some());
-            }
             // A burial of a later day stays noted.
             let later = p.ext.no_work.filter(|(on, _)| *on > day);
             p.ext.no_work = why.map(|w| (day, w)).or(later);
@@ -290,17 +302,15 @@ pub(crate) fn note_present(st: &mut WorldState, site: SiteId, day: LocalDay) {
 
 /// Judges local day `day` for every employed resident with a shift that began when the person already
 /// decided for itself (`PlanExt::acts_from`). Who was in custody when the shift began, served in a war or found his
-/// workplace shut (`NoWork`) is not judged; a day of illness is a row without a strike or a fine. The wages of all
-/// these days are withheld already (`withhold`).
+/// workplace shut (`NoWork`) is not judged; a day of illness is a row without a strike. Nobody is paid for hours he did
+/// not work.
 pub fn judge_day(
     st: &mut WorldState,
     or: &WorldOracles,
     site: SiteId,
     day: LocalDay,
-    at: Instant,
 ) -> Vec<SimEvent> {
     let mut out = Vec::new();
-    let cal = crate::time::week_calendar(st.seed);
     let Some(day_min) = st.sites.get(site).map(|s| s.day_min()) else {
         out.extend(st.gap(crate::state::UNKNOWN_SITE_GAP, format!("{site:?}")));
         return out;
@@ -317,10 +327,8 @@ pub fn judge_day(
     };
     for pid in st.residents(site) {
         let captive = st.society.captives.get(&pid);
-        let mut fx: Vec<Effect> = Vec::new();
         let mut row = None;
         let mut incidents = Vec::new();
-        let mut unpaid: Option<(Party, i64)> = None;
         // Where the person is is known only through place events (w1 3.25, line 1215): a person
         // the world has not placed, or whose job has no workplace to arrive at, is "unknown": the
         // day is not judged (integration v2, spec-world:WSPEC-10).
@@ -337,10 +345,6 @@ pub fn judge_day(
             let Some(shift) = job.shift.filter(|_| job.state == JobState::Employed) else {
                 continue;
             };
-            let workday = cal.is_workday(day, job.workdays);
-            if !workday {
-                continue;
-            }
             let reason = p.ext.no_work.filter(|(d, _)| *d == day).map(|(_, why)| why);
             if reason.is_some_and(|why| why != NoWork::Unfit) {
                 continue;
@@ -386,42 +390,15 @@ pub fn judge_day(
                 Some((d, m)) if d == day => Some(m),
                 _ => None,
             };
-            // Cash on hand: a fine takes at most what the person holds (the engine refuses an
-            // overdraft); the rest is owed (below).
-            let mut cash = p.econ.wallet.cash.0.max(0);
             let Some(job) = p.econ.job.as_mut() else {
                 continue;
             };
-            let workday = true;
             let hirer = job.hirer;
-            let events = attendance(job, arrived, workday, hirer, day_min, &or.mind.work);
+            let events = attendance(job, arrived, hirer, day_min, &or.mind.work);
             let mut fired = false;
             for e in events {
-                match &e {
-                    WorkEvent::Deduction {
-                        effect: Effect::Money { from, to, amount },
-                        ..
-                    } => {
-                        let take = amount.0.min(cash);
-                        if take > 0 {
-                            cash -= take;
-                            fx.push(Effect::Money {
-                                from: *from,
-                                to: *to,
-                                amount: we_core::units::Money(take),
-                            });
-                        }
-                        // The part of the fine the worker cannot pay is owed, not forgiven
-                        // (integration v2, stubs:S8).
-                        if amount.0 > take {
-                            unpaid = Some((*to, amount.0 - take));
-                        }
-                    }
-                    WorkEvent::Deduction { effect, .. } => fx.push(effect.clone()),
-                    WorkEvent::Fired { .. } => fired = true,
-                    _ => {}
-                }
-                // Late, absent, displeasure, deduction, warning, fired: every incident is in the journal.
+                fired |= matches!(e, WorkEvent::Fired { .. });
+                // Late, absent, displeasure, warning, fired: every incident is in the journal.
                 incidents.push(SimEvent::Mind(we_mind::events::MindEvent::WorkIncident(
                     we_mind::events::WorkIncident { event: e },
                 )));
@@ -440,35 +417,6 @@ pub fn judge_day(
                 sick,
             });
         }
-        if let Some((to, short)) = unpaid {
-            // Owed to a boss who is a person: an obligation (s07 obligations); owed to the world
-            // (a hirer outside the simulation): a recorded shortfall.
-            if let Party::Person(boss) = to {
-                if boss != pid {
-                    let id = we_contracts::keys::ObligationId(st.obligations.next.max(1));
-                    fx.push(Effect::Obligation {
-                        op: ObligationOp::Create {
-                            id,
-                            debtor: Party::Person(pid),
-                            creditor: to,
-                            amount: we_core::units::Money(short),
-                            due: None,
-                        },
-                    });
-                }
-            }
-            incidents.push(SimEvent::FineUnpaid {
-                who: pid,
-                to,
-                amount: we_core::units::Money(short),
-            });
-        }
-        if !fx.is_empty() {
-            match apply_effects(st, or, &fx, None, at) {
-                Ok(ev) => out.extend(ev),
-                Err(e) => out.extend(st.gap("sim.work.deduction_failed", e)),
-            }
-        }
         out.extend(incidents);
         out.extend(row);
     }
@@ -479,15 +427,15 @@ pub fn judge_day(
 mod tests {
     use super::*;
     use crate::action::NoExecutor;
+    use crate::effects::apply_effects;
     use crate::law::{in_custody, law_custody, step, LawCase, LawStep, LawStepKind, RawCase};
     use crate::state::ControlKind;
     use crate::tests::{oracles, site_a, world};
     use we_contracts::effect::Location;
-    use we_contracts::effect::OffenceKind;
+    use we_contracts::effect::{Effect, OffenceKind};
     use we_core::id::PlaceId;
     use we_core::sched::Lod;
     use we_core::units::Money;
-    use we_mind::person::work::WeekMask;
     use we_society::culture::LawCode;
 
     /// The days `who` was judged for.
@@ -523,7 +471,6 @@ mod tests {
         p.ext.home = Some(PlaceId(61));
         let job = p.econ.job.as_mut().expect("job");
         job.place = Some(PlaceId(60));
-        job.workdays = WeekMask(0x7f);
         job.shift = Shift::new(day_minutes / 3, day_minutes * 2 / 3, day_minutes);
         apply_effects(
             &mut st,
@@ -580,7 +527,7 @@ mod tests {
         p.ext.home = Some(PlaceId(61));
         let job = p.econ.job.as_mut().expect("job");
         job.place = Some(PlaceId(60));
-        let (shift, workdays) = (job.shift.expect("a shift"), job.workdays);
+        let shift = job.shift.expect("a shift");
         let now = st.now;
         apply_effects(
             &mut st,
@@ -598,13 +545,8 @@ mod tests {
         .expect("move");
 
         let clock = st.clock_of(me);
-        let cal = crate::time::week_calendar(st.seed);
-        let today = clock.local(now).day.0;
         let next = |d: LocalDay| LocalDay(d.0 + 1);
-        let day = (today + 1..today + 15)
-            .map(LocalDay)
-            .find(|d| cal.is_workday(*d, workdays) && cal.is_workday(next(*d), workdays))
-            .expect("two workdays in a row");
+        let day = LocalDay(clock.local(now).day.0 + 1);
         let begins = clock
             .day_start(day)
             .saturating_add(Span::minutes(i64::from(shift.start)));
@@ -624,8 +566,7 @@ mod tests {
         assert!(
             !ev.iter().any(|e| matches!(
                 e,
-                SimEvent::FineUnpaid { .. }
-                    | SimEvent::Mind(we_mind::events::MindEvent::WorkIncident(_))
+                SimEvent::Mind(we_mind::events::MindEvent::WorkIncident(_))
             )),
             "{ev:?}"
         );
@@ -661,8 +602,7 @@ mod tests {
             assert!(
                 !ev.iter().any(|e| matches!(
                     e,
-                    SimEvent::FineUnpaid { .. }
-                        | SimEvent::Mind(we_mind::events::MindEvent::WorkIncident(_))
+                    SimEvent::Mind(we_mind::events::MindEvent::WorkIncident(_))
                 )),
                 "{control:?}: {ev:?}"
             );
@@ -802,57 +742,41 @@ mod tests {
         }
     }
 
-    /// DECISIONS 66: no work, no wage. Three shifts missed in prison put the payday off by three days, in focus and
-    /// out of it, and it then pays one wage.
+    /// DECISIONS 66: no work, no wage. Three shifts missed in prison bring nothing, in focus and out of it.
     #[test]
     fn a_prisoner_draws_no_wage_for_the_days_in_custody() {
-        const WAGE: Money = Money(9000);
         let mut or = oracles(true);
         or.cfg.prison_days = 3;
-        for lod in [Lod::Active, Lod::Background] {
-            // The wages of twelve days, each with the number of its day.
-            let wages = |custody: bool| -> Vec<(i64, i64)> {
-                let (mut st, me, offend) = offender(
-                    &or,
-                    ControlKind::External(we_contracts::keys::ControllerId(1)),
-                );
-                st.set_site_lod(site_a(), lod).expect("lod");
-                let clock = st.clock_of(me);
-                let today = clock.local(st.now).day.0;
-                let job = st
-                    .people
-                    .get_mut(me)
-                    .and_then(|p| p.econ.job.as_mut())
-                    .expect("job");
-                (job.hirer, job.wage, job.period_days, job.paid_to) =
-                    (Party::World, WAGE, 30, LocalDay(today - 27));
-                // One minute after the shift of today began, so today is no day in custody.
-                let at = shift_begins(clock, LocalDay(today), job.shift)
-                    .saturating_add(Span::minutes(1));
-                run(&mut st, &or, at);
-                if custody {
-                    offend(&mut st, true);
-                }
-                let mut paid = Vec::new();
-                for d in 1..=12 {
-                    let ev = run(&mut st, &or, clock.day_start(LocalDay(today + d)));
-                    paid.extend(ev.iter().filter_map(|e| match e {
-                        SimEvent::Mind(we_mind::events::MindEvent::Transfer(t))
-                            if t.from == Party::World
-                                && t.to == Party::Person(me)
-                                && t.amount == WAGE.0 =>
-                        {
-                            Some((d, t.amount))
-                        }
-                        _ => None,
-                    }));
-                }
-                assert!(!in_custody(&st, me));
-                paid
-            };
-            let free = wages(false);
-            assert_eq!(free.len(), 1, "{lod:?}: {free:?}");
-            assert_eq!(wages(true), [(free[0].0 + 3, WAGE.0)], "{lod:?}");
-        }
+        // The seconds of work of twelve days that were paid or are owed.
+        let worked = |custody: bool| -> f64 {
+            let external = ControlKind::External(we_contracts::keys::ControllerId(1));
+            let (mut st, me, offend) = offender(&or, external);
+            st.set_site_lod(site_a(), Lod::Background).expect("lod");
+            let clock = st.clock_of(me);
+            let today = clock.local(st.now).day.0;
+            // One minute after the shift of today began, so today is no day in custody.
+            let shift = |st: &WorldState| st.people.get(me)?.econ.job.as_ref()?.shift;
+            let at =
+                shift_begins(clock, LocalDay(today), shift(&st)).saturating_add(Span::minutes(1));
+            run(&mut st, &or, at);
+            // Nothing is paid out of an empty till: all he did stays owed.
+            let till = crate::prices::till(&st, site_a());
+            st.accounts.cash.insert(till, Money::ZERO);
+            for (_, p) in st.people.iter_mut() {
+                p.econ.wallet.cash = Money::ZERO;
+                p.econ.home = None;
+            }
+            if custody {
+                offend(&mut st, true);
+            }
+            run(&mut st, &or, clock.day_start(LocalDay(today + 12)));
+            assert!(!in_custody(&st, me));
+            let job = |st: &WorldState| st.people.get(me)?.econ.job.clone();
+            job(&st).expect("job").owed_s
+        };
+        let (free, held) = (worked(false), worked(true));
+        let day = free / 12.0;
+        assert!(day > 0.0, "{free}");
+        assert!(((free - held) / day - 3.0).abs() < 0.5, "{free}, {held}");
     }
 }

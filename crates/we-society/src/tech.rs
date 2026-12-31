@@ -10,8 +10,6 @@ use we_contracts::world::SpeciesProfile;
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Tech {
     pub name: &'static str,
-    /// People per km2 of ideal land.
-    pub yield_: f64,
     /// Urban share.
     pub urban: f64,
     pub max_city: u64,
@@ -29,7 +27,6 @@ pub struct Tech {
 
 const fn t(
     name: &'static str,
-    yield_: f64,
     urban: f64,
     max_city: u64,
     kmd: f64,
@@ -41,7 +38,6 @@ const fn t(
 ) -> Tech {
     Tech {
         name,
-        yield_,
         urban,
         max_city,
         kmd,
@@ -57,7 +53,6 @@ const fn t(
 pub const TECHS: [Tech; 7] = [
     t(
         "neolithic",
-        1.5,
         0.02,
         4_000,
         20.0,
@@ -68,17 +63,14 @@ pub const TECHS: [Tech; 7] = [
         0.05,
     ),
     t(
-        "bronze", 6.0, 0.05, 50_000, 25.0, 0.25, 500.0, 0.020, 120.0, 0.08,
+        "bronze", 0.05, 50_000, 25.0, 0.25, 500.0, 0.020, 120.0, 0.08,
     ),
+    t("iron", 0.09, 250_000, 30.0, 0.45, 900.0, 0.018, 150.0, 0.10),
     t(
-        "iron", 14.0, 0.09, 250_000, 30.0, 0.45, 900.0, 0.018, 150.0, 0.10,
-    ),
-    t(
-        "medieval", 25.0, 0.12, 400_000, 32.0, 0.60, 1200.0, 0.014, 180.0, 0.12,
+        "medieval", 0.12, 400_000, 32.0, 0.60, 1200.0, 0.014, 180.0, 0.12,
     ),
     t(
         "early_modern",
-        40.0,
         0.20,
         900_000,
         42.0,
@@ -90,7 +82,6 @@ pub const TECHS: [Tech; 7] = [
     ),
     t(
         "industrial",
-        120.0,
         0.50,
         6_000_000,
         300.0,
@@ -101,9 +92,25 @@ pub const TECHS: [Tech; 7] = [
         0.22,
     ),
     t(
-        "modern", 300.0, 0.75, 30_000_000, 900.0, 1.00, 12000.0, 0.005, 6000.0, 0.38,
+        "modern", 0.75, 30_000_000, 900.0, 1.00, 12000.0, 0.005, 6000.0, 0.38,
     ),
 ];
+
+/// Number of tiers.
+pub const TIERS: usize = 7;
+
+/// People that a km2 of ideal land feeds with machines, by tier index; None = no machines there: the food of the land says how
+/// many live on it (`crate::geo::FoodTest`).
+pub fn machine_yield(tier: usize) -> Option<f64> {
+    match tier {
+        5 => Some(120.0),
+        6 => Some(300.0),
+        _ => None,
+    }
+}
+
+/// People of a land with machines against its capacity in this table.
+pub const MACHINES_FILL: f64 = 0.62;
 
 /// The TECHS row of a tier.
 pub fn tech(tier: TechTier) -> &'static Tech {
@@ -133,7 +140,7 @@ pub const MAX_SETTLEMENTS: usize = 2400;
 /// People per unit Ks at unit fill (s04 A.1 civ_base / s04b CIV_BASE_YIELD).
 pub const CIV_BASE_YIELD: f64 = 20.0;
 
-/// DIET factor (s04 B.1). Unknown diets count as omnivore \[NEW\] (Python rejects unknown keys).
+/// DIET factor (s04 B.1) of a land with machines. Unknown diets count as omnivore \[NEW\] (Python rejects unknown keys).
 pub fn diet_factor(diet: &str) -> f64 {
     match diet {
         "omnivore" => 1.0,

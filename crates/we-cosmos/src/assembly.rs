@@ -22,7 +22,7 @@ use we_core::event::{Audience, EventPayload};
 use we_core::id::WorldSeed;
 use we_core::math;
 use we_core::rng::{Domain, Stream};
-use we_planet::{Boundary, Gas, Planet};
+use we_planet::{Biome, Boundary, Gas, Planet};
 use we_sky::calendar::{Calendar, CalendarConfig};
 use we_sky::weather::climate::ClimateColumns;
 use we_sky::weather::engine::WeatherEngine;
@@ -253,6 +253,18 @@ pub struct CataclysmBoundary {
     pub a: (f64, f64),
     pub b: (f64, f64),
     pub rate_mm_yr: f64,
+    /// Length of the border the segment stands for, km ([`plate_border`]).
+    pub length_km: f64,
+}
+
+/// \[NEW\] One swing of the ice of a planet: its period, years, its share of the whole, and its phase at the snapshot,
+/// radians of a sine that is high when it is cold.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CataclysmSwing {
+    pub period_yr: f64,
+    pub weight: f64,
+    pub phase: f64,
 }
 
 /// One volcano.
@@ -306,8 +318,10 @@ pub struct CataclysmPlanet {
     pub ocean_fraction: f64,
     pub ocean_depth_m: f64,
     pub star: CataclysmStar,
-    /// 1 for the Earth, whose ice-age record the glacial model is fitted to; 0 where no such record exists.
+    /// How far the ice of the land answers the swings of the orbit, the Earth = 1 ([`PlanetModel::ice_swings`]).
     pub glacial_sensitivity: f64,
+    /// Those swings; none where nothing swings.
+    pub ice_swings: Vec<CataclysmSwing>,
     /// Surface pressure and partial pressures of the air, bar.
     pub pressure_bar: f64,
     pub o2_bar: f64,
@@ -320,6 +334,8 @@ pub struct CataclysmPlanet {
     pub a_au: f64,
     /// Volcanism index of the interior (Earth about 1).
     pub volcanism_index: f64,
+    /// Heat the ground lets out, W/m2.
+    pub heat_flow_w_m2: f64,
     pub boundaries: Vec<CataclysmBoundary>,
     pub volcanoes: Vec<CataclysmVolcano>,
     /// At least one, unique ids (p5 2.2).
@@ -410,6 +426,7 @@ impl CataclysmPlanet {
         for (k, v) in [
             ("r_dry", self.r_dry),
             ("cp_j_kg_k", self.cp_j_kg_k),
+            ("heat_flow_w_m2", self.heat_flow_w_m2),
             ("orbital_speed_kms", self.orbital_speed_kms),
             ("a_au", self.a_au),
         ] {
@@ -578,6 +595,26 @@ pub fn landmass_regions(p: &Planet) -> Vec<CataclysmRegion> {
 pub const VOLCANO_LISTED: f64 = 0.5;
 pub const VOLCANO_CALDERA: f64 = 0.9;
 
+/// \[A\] Ice of a cold time flows as far as land whose warmest season is this cool, C.
+const ICE_REACHES_C: f64 = 14.0;
+/// \[A\] What `ice_would_cover` finds on a planet made like the Earth (the mean of twelve), share of the surface.
+const ICE_OF_EARTH: f64 = 0.035;
+/// Swing of the summer light on the Earth as its ice follows it, W/m2.
+const ICE_LIGHT_OF_EARTH: f64 = 15.0;
+/// \[A\] The most an ice cover answers, against the Earth.
+const ICE_ANSWERS_MOST: f64 = 1.5;
+/// Latitude whose summer decides over the ice, degrees, and the years looked at with their step.
+const ICE_LATITUDE_DEG: f64 = 65.0;
+const ICE_LOOKS_YR: f64 = 400_000.0;
+const ICE_STEP_YR: f64 = 1000.0;
+/// \[A\] Years in which a sheet of ice goes two thirds of the way to where its light would have it.
+const ICE_FOLLOWS_YR: f64 = 10_000.0;
+/// \[A\] Years a sheet needs to gather until it breaks down by its own weight at the pull of the Earth, 3 km of ice at 3 cm
+/// a year; a stronger pull flattens it sooner. Half of the whole swing is that.
+const ICE_GATHERS_YR: f64 = 100_000.0;
+const ICE_OWN_SHARE: f64 = 0.5;
+const STANDARD_GRAVITY: f64 = 9.80665;
+
 /// [NEW] Relative speed of two plates at the unit point `r` of a planet of radius `radius_km`,
 /// mm/yr: |(w_a - w_b) x r| R.
 pub fn relative_rate_mm_yr(wa: [f64; 3], wb: [f64; 3], r: [f64; 3], radius_km: f64) -> f64 {
@@ -588,6 +625,28 @@ pub fn relative_rate_mm_yr(wa: [f64; 3], wb: [f64; 3], r: [f64; 3], radius_km: f
         d[0] * r[1] - d[1] * r[0],
     ];
     math::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]) * radius_km * 1.0e6
+}
+
+/// \[NEW\] The border of the plates in cell `i`: how fast they pass each other there, mm/yr, and how many km of border the
+/// cell stands for (each side of a border counts half of it). None: no other plate touches the cell, or nothing moves.
+pub fn plate_border(p: &Planet, i: usize) -> Option<(f64, f64)> {
+    let g = p.grid();
+    let plates = p.columns.plate.as_slice();
+    let own = p.plate_euler(plates[i])?;
+    let (mut rate, mut n) = (0.0, 0.0);
+    for k in p.neighbors(i as u32) {
+        let other = plates[*k as usize];
+        if other == plates[i] {
+            continue;
+        }
+        if let Some(w) = p.plate_euler(other) {
+            rate += relative_rate_mm_yr(own, w, g.xyz[i], p.body.radius_km);
+            n += 1.0;
+        }
+    }
+    // Cells are hexagons: two of the six neighbours of a cell on a straight border lie beyond it.
+    let step_km = math::sqrt(2.0 / math::sqrt(3.0) * g.frac[i] * p.body.area_km2);
+    (n > 0.0).then(|| (rate / n, n * step_km / 4.0))
 }
 
 fn boundary_kind(b: Boundary) -> Option<CataclysmBoundaryKind> {
@@ -870,6 +929,86 @@ impl PlanetModel {
         (sea_w > 0.0).then(|| depth_w / sea_w)
     }
 
+    /// Share of the planet that is land without ice, yet so cool in its summer that ice would come over it in a cold time.
+    fn ice_would_cover(&self) -> f64 {
+        let c = &self.planet.columns;
+        let warmest =
+            |i: usize| c.t_north_summer_c.as_slice()[i].max(c.t_south_summer_c.as_slice()[i]);
+        let frac = &self.planet.grid().frac;
+        (0..frac.len())
+            .filter(|&i| !c.sea.as_slice()[i] && c.biome.as_slice()[i] != Biome::IceSheet)
+            .filter(|&i| warmest(i) < ICE_REACHES_C)
+            .map(|i| frac[i])
+            .sum()
+    }
+
+    /// \[NEW\] How the ice of the land swings: with the tilt and the turning of the axis of this planet, as its neighbours,
+    /// its moons and its star pull it (`we_astro::orbits::secular`), and with the ice itself, which gathers for long and
+    /// then breaks down in step with the stretching of the orbit. The first number is how far it answers, the Earth = 1:
+    /// by the land the ice would come over, and by how much more or less summer light the orbit gives.
+    pub fn ice_swings(&self) -> (f64, Vec<CataclysmSwing>) {
+        let still = (0.0, Vec::new());
+        let land = self.ice_would_cover();
+        // Ice grows of snow, and snow comes from a sea.
+        if !(land > 0.0) || self.sea_mean_depth_m().is_none() {
+            return still;
+        }
+        let (Ok(cycles), Ok(light)) = (
+            self.system.cycle_periods(4),
+            self.system
+                .forcing_series(0.0, ICE_LOOKS_YR, ICE_STEP_YR, ICE_LATITUDE_DEG),
+        ) else {
+            return still;
+        };
+        let n = light.len().max(1) as f64;
+        let mean = light.iter().map(|x| x.summer_insolation_w_m2).sum::<f64>() / n;
+        let mut swings = Vec::new();
+        for period_yr in [cycles.obliquity_yr.first(), cycles.precession_yr.first()]
+            .into_iter()
+            .flatten()
+            .copied()
+        {
+            let w = std::f64::consts::TAU / period_yr;
+            let (mut up, mut on) = (0.0, 0.0);
+            for x in &light {
+                let q = 2.0 / n * (x.summer_insolation_w_m2 - mean);
+                up += q * math::cos(w * x.t_yr);
+                on += q * math::sin(w * x.t_yr);
+            }
+            // Ice follows the light late, and a quick swing less than a slow one.
+            let late = w * ICE_FOLLOWS_YR;
+            swings.push(CataclysmSwing {
+                period_yr,
+                weight: math::hypot(up, on) / math::sqrt(1.0 + late * late),
+                phase: -math::atan2(on, up) - math::atan(late) - std::f64::consts::FRAC_PI_2,
+            });
+        }
+        let all: f64 = swings.iter().map(|s| s.weight).sum();
+        if !(all > 0.0) {
+            return still;
+        }
+        for s in &mut swings {
+            s.weight *= (1.0 - ICE_OWN_SHARE) / all;
+        }
+        let own = ICE_GATHERS_YR * STANDARD_GRAVITY / self.planet.body.gravity_ms2;
+        let far = |p: f64| math::ln(p / own).abs();
+        let period_yr = (cycles.eccentricity_yr.iter().copied())
+            .filter(|p| far(*p) < std::f64::consts::LN_2)
+            .min_by(|a, b| far(*a).total_cmp(&far(*b)))
+            .unwrap_or(own);
+        // The map of the planet is that of a warm time.
+        swings.insert(
+            0,
+            CataclysmSwing {
+                period_yr,
+                weight: ICE_OWN_SHARE,
+                phase: -std::f64::consts::FRAC_PI_2,
+            },
+        );
+        let answers = land / ICE_OF_EARTH * (all / ICE_LIGHT_OF_EARTH);
+        (answers.min(ICE_ANSWERS_MOST), swings)
+    }
+
     /// Planet -> cataclysm planet input (critic C1). `years_since_snapshot` picks the star's
     /// activity epoch.
     pub fn cataclysm_planet(&self, years_since_snapshot: f64) -> CataclysmPlanet {
@@ -901,33 +1040,30 @@ impl PlanetModel {
             let Some(kind) = boundary_kind(c.boundary.as_slice()[i]) else {
                 continue;
             };
-            // One segment per boundary cell: to its first higher-indexed neighbour of the same kind.
-            let Some(j) = p.neighbors(i as u32).iter().copied().find(|j| {
-                *j as usize > i && boundary_kind(c.boundary.as_slice()[*j as usize]) == Some(kind)
-            }) else {
+            // The speed of a border is that of its plates; without plates there is none.
+            let Some((rate, length_km)) = plate_border(p, i) else {
                 continue;
             };
-            // The rate from the Euler poles of this cell's plate and a neighbouring other plate. A cell no
-            // other plate touches (or a planet without plates) has no such speed: no segment.
-            let plates = c.plate.as_slice();
-            let Some(other) = p
-                .neighbors(i as u32)
+            // One segment per boundary cell, to the next cell of the same kind: its first higher-indexed neighbour, at the
+            // end of a border any other, and a lone cell points at its first neighbour.
+            let near = p.neighbors(i as u32);
+            let same = |j: &u32| boundary_kind(c.boundary.as_slice()[*j as usize]) == Some(kind);
+            let Some(j) = near
                 .iter()
-                .map(|k| plates[*k as usize])
-                .find(|q| *q != plates[i])
+                .find(|j| **j as usize > i && same(j))
+                .or_else(|| near.iter().find(|j| same(j)))
+                .or(near.first())
+                .copied()
             else {
                 continue;
             };
-            let (Some(wa), Some(wb)) = (p.plate_euler(plates[i]), p.plate_euler(other)) else {
-                continue;
-            };
-            let rate = relative_rate_mm_yr(wa, wb, g.xyz[i], p.body.radius_km);
             boundaries.push(CataclysmBoundary {
                 id: format!("b{i}"),
                 kind,
                 a: (g.lat[i], g.lon[i]),
                 b: (g.lat[j as usize], g.lon[j as usize]),
                 rate_mm_yr: rate,
+                length_km,
             });
         }
         // Every place that can erupt: the rate is that of the planet, the list only says where.
@@ -951,6 +1087,7 @@ impl PlanetModel {
                 lon: g.lon[i],
             })
             .collect();
+        let (glacial_sensitivity, ice_swings) = self.ice_swings();
         CataclysmPlanet {
             radius_km: p.body.radius_km,
             g: p.body.gravity_ms2,
@@ -961,11 +1098,8 @@ impl PlanetModel {
                 flux_w_m2: self.sky.mean_flux_w_m2(),
                 albedo: p.atmosphere.albedo,
             },
-            glacial_sensitivity: if self.origin == Origin::Earth {
-                1.0
-            } else {
-                0.0
-            },
+            glacial_sensitivity,
+            ice_swings,
             pressure_bar: p.atmosphere.pressure_bar,
             o2_bar: p.atmosphere.partial(Gas::O2).min(p.atmosphere.pressure_bar),
             co2_bar: p
@@ -979,6 +1113,7 @@ impl PlanetModel {
                 / 1000.0,
             a_au: p.body.a_au,
             volcanism_index: p.interior.volcanism_index,
+            heat_flow_w_m2: p.interior.heat_flow_w_m2,
             boundaries,
             volcanoes,
             regions: landmass_regions(p),
@@ -1077,22 +1212,17 @@ mod tests {
             assert_eq!(c.ocean_depth_m, m.sea_mean_depth_m().unwrap_or(0.0));
             // Every segment moves at the speed of the planet's own plates.
             let g = p.grid();
-            let plates = p.columns.plate.as_slice();
             for b in &c.boundaries {
                 let i: usize = b.id[1..].parse().unwrap();
-                let other = p
-                    .neighbors(i as u32)
-                    .iter()
-                    .map(|k| plates[*k as usize])
-                    .find(|q| *q != plates[i])
-                    .expect("a second plate");
-                let want = relative_rate_mm_yr(
-                    p.plate_euler(plates[i]).unwrap(),
-                    p.plate_euler(other).unwrap(),
-                    g.xyz[i],
-                    p.body.radius_km,
+                let (rate, km) = plate_border(p, i).expect("a second plate");
+                assert_eq!((b.rate_mm_yr, b.length_km), (rate, km), "{}", b.id);
+                // Half of the border on this side, at most all round the cell.
+                let across = math::sqrt(g.frac[i] * p.body.area_km2);
+                assert!(
+                    rate > 0.0 && km > 0.2 * across && km < 2.0 * across,
+                    "{}",
+                    b.id
                 );
-                assert_eq!(b.rate_mm_yr, want, "{}", b.id);
             }
         }
         let (ce, co) = (e.cataclysm_planet(0.0), o.cataclysm_planet(0.0));
@@ -1102,10 +1232,18 @@ mod tests {
             "{}",
             ce.orbital_speed_kms
         );
-        assert_eq!(
-            (ce.glacial_sensitivity, co.glacial_sensitivity),
-            (1.0, 0.0),
-            "the glacial record is the Earth's"
+        // The ice of the Earth swings with its tilt (41 000 years), its axis (19 to 24 thousand) and by itself.
+        let s = &ce.ice_swings;
+        assert!(
+            (0.4..=1.5).contains(&ce.glacial_sensitivity),
+            "{}",
+            ce.glacial_sensitivity
+        );
+        assert!((s[1].period_yr / 41_000.0 - 1.0).abs() < 0.1, "{s:?}");
+        assert!((18_000.0..=25_000.0).contains(&s[2].period_yr), "{s:?}");
+        assert!(
+            (s.iter().map(|x| x.weight).sum::<f64>() - 1.0).abs() < 1e-9,
+            "{s:?}"
         );
         assert_ne!(ce.pressure_bar, co.pressure_bar);
         assert_ne!(
@@ -1164,6 +1302,7 @@ mod tests {
                 albedo: 0.3,
             },
             glacial_sensitivity: 1.0,
+            ice_swings: vec![],
             pressure_bar: 1.0,
             o2_bar: 0.2095,
             co2_bar: 0.0004,
@@ -1172,6 +1311,7 @@ mod tests {
             orbital_speed_kms: 29.78,
             a_au: 1.0,
             volcanism_index: 1.0,
+            heat_flow_w_m2: 0.087,
             boundaries: vec![],
             volcanoes: vec![],
             regions: vec![r("a"), r("b")],

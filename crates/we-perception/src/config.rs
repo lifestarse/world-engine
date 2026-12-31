@@ -19,8 +19,8 @@ pub struct KnowledgeConfig {
     pub view_max: usize,
     /// Char budget of a view (canonical JSON code points, card included).
     pub view_max_chars: usize,
-    /// \[NEW\] (bug B18) A Seen record repeating the latest record of the fact (same value, confidence and
-    /// importance) becomes a rehearsal of it instead of a new record.
+    /// \[NEW\] (bug B18) What is seen, or heard from the same people, again (same value, confidence and
+    /// importance) becomes a rehearsal of the record instead of a new one.
     pub merge_seen_repeats: bool,
     /// \[NEW\] (bug B8) Evidence already believed with the same value is rehearsed, not re-learned.
     pub evidence_rehearse_known: bool,

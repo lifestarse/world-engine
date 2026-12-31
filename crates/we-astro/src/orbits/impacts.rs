@@ -59,10 +59,21 @@ pub fn impact_rate(sys: &StarSystem, target: &str, kind: SmallKind, d_km: f64, t
         None => sys.planet(target)?.a_au,
     };
     let v_esc = math::sqrt(2.0 * super::consts::G_SI * m / (r_km * 1000.0)) / 1000.0;
+    let scale = (sys.belts.home_a / a) * (sys.belts.home_a / a);
+    Ok(meets(kind, d_km, r_km, v_esc) * scale)
+}
+
+/// Impacts per year of bodies of a family larger than D on a home planet of this radius, km, and speed of escape, km/s.
+fn meets(kind: SmallKind, d_km: f64, r_km: f64, v_esc: f64) -> f64 {
     let v = typical_v_inf_kms(kind);
     let focus = 1.0 + (v_esc / v) * (v_esc / v);
-    let scale = (sys.belts.home_a / a) * (sys.belts.home_a / a);
-    Ok(count_larger(kind, d_km) * crossing_fraction(kind) * INTRINSIC_P_KM2_YR * math::PI * r_km * r_km * focus * scale)
+    count_larger(kind, d_km) * crossing_fraction(kind) * INTRINSIC_P_KM2_YR * math::PI * r_km * r_km * focus
+}
+
+/// \[NEW\] How often bodies larger than D hit the home planet of a system, the Earth = 1.
+pub fn hits_against_earth(d_km: f64, r_km: f64, v_esc: f64) -> f64 {
+    let all = |r: f64, v: f64| IMPACT_FAMILIES.iter().map(|&k| meets(k, d_km, r, v)).sum::<f64>();
+    all(r_km, v_esc) / all(6371.0, 11.186)
 }
 
 /// Total rate over the impact families.

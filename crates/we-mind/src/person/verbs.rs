@@ -4,11 +4,10 @@
 //! MET values from the Compendium of Physical Activities (Ainsworth 2011) [UNVERIFIED], stored as
 //! met10 = round(MET * 10). Every verb also reports met_min = met10 * minutes (the body converts it).
 
+use crate::agency::schedule::Light;
 use crate::error::{bad, MindError, MindResult};
-use crate::person::money::{
-    food_price, grams_for, meal_price, rent_owed, unit_price, SitePrices, OUTSIDE_TIMES,
-};
-use crate::person::work::{on_shift, WeekCalendar};
+use crate::person::money::{food_price, grams_for, rent_owed, unit_price, SitePrices};
+use crate::person::work::on_shift;
 use crate::person::Econ;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -55,8 +54,6 @@ pub fn too_tired(verb: &str, exhausted: u8) -> bool {
 
 /// Count range of a purchase; of food so many pieces.
 pub const BUY_MAX: u32 = 20;
-/// \[NEW\] \[unverified\] Energy of a meal at a cookshop, kcal.
-pub const EAT_OUT_KCAL: f64 = 900.0;
 /// \[NEW\] \[unverified\] Minutes of handwork of cooking. The laws tell how long it takes to heat through; the world adds that.
 pub const COOK_MIN: u32 = 20;
 
@@ -64,20 +61,26 @@ pub const COOK_MIN: u32 = 20;
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OpenKind {
-    /// 8..21 local hours.
+    /// While buyer and seller see the wares.
     Shop,
-    /// 8..22 local hours.
+    /// The same, and the evening after it.
     Cafe,
-    /// The person's own shift.
+    /// The person's own hours of work.
     Shift,
 }
 
+/// \[A\] The least part of a day a stall is open on either side of noon where the sun hardly rises: by lamp and twilight.
+const LAMP: f64 = 1.0 / 12.0;
+/// \[A\] A cookshop has its fire on so much of the day longer than the light.
+const CAFE_EVENING: f64 = 1.0 / 8.0;
+
 impl OpenKind {
-    /// Opening hours (lo, hi) in local hours of a 24-part day.
-    pub fn hours(self) -> Option<(u32, u32)> {
+    /// Opening hours (from, to), shares of the day; None = those of his work.
+    pub fn hours(self, light: Light) -> Option<(f64, f64)> {
+        let (from, to) = (light.0.min(0.5 - LAMP), light.1.max(0.5 + LAMP));
         match self {
-            OpenKind::Shop => Some((8, 21)),
-            OpenKind::Cafe => Some((8, 22)),
+            OpenKind::Shop => Some((from, to)),
+            OpenKind::Cafe => Some((from, (to + CAFE_EVENING).min(1.0))),
             OpenKind::Shift => None,
         }
     }
@@ -178,6 +181,11 @@ fn ready(lot: &Lot) -> bool {
     makeup::of(lot.spec.as_str()).is_some_and(|m| m.ready) || lot.lump.has("cooked")
 }
 
+/// \[NEW\] Whether a mouth takes this lot as it is: a kind that never cooked (`raw`) eats what grows as it grows.
+pub fn ready_for(lot: &Lot, raw: bool) -> bool {
+    raw || ready(lot)
+}
+
 /// \[NEW\] So rotten that people throw it away.
 fn rotten(lot: &Lot) -> bool {
     lot.lump.rot() >= market().throw_at
@@ -272,8 +280,9 @@ fn bought_grams(args: &VerbArgs, spec: &SpecKey, meal_kcal: f64, day_min: f64) -
         (Some(_), Some(_)) => return Err(bad("args.grams", "beside a count")),
         (None, Some(_)) => return Err(bad("args.count", "1..=20")),
     };
-    // Who eats more carries more.
+    // Who eats more carries more, and of a watery food whatever feeds him until the next trip.
     let most = piece * f64::from(BUY_MAX) * (meal_kcal / plate_kcal()).max(1.0);
+    let most = most.max(shop_grams(spec, meal_kcal, day_min).map_or(0.0, f64::from));
     if grams == 0 || f64::from(grams) > most {
         return Err(bad("args.grams", "out of range"));
     }
@@ -292,7 +301,7 @@ fn food_of(
     verb: &VerbKey,
     args: &VerbArgs,
     econ: &Econ,
-    ctx: &OpenCtx<'_>,
+    ctx: &OpenCtx,
 ) -> Result<Option<FoodPlan>, ResourceLaw> {
     let data = market();
     let mine = FoodAt::Of(Party::Person(ctx.who));
@@ -303,16 +312,21 @@ fn food_of(
         verb::EAT if args.where_.unwrap_or_default() == EatWhere::Home => (
             mine,
             FoodAt::Out(Sink::Eaten),
-            from_larder(&econ.larder, ready, ctx.meal_kcal, ctx.meal_kcal)
-                .ok_or(ResourceLaw::CostThings)?,
+            from_larder(
+                &econ.larder,
+                |l| ready_for(l, ctx.raw),
+                ctx.meal_kcal,
+                ctx.meal_kcal,
+            )
+            .ok_or(ResourceLaw::CostThings)?,
         ),
         verb::EAT => {
-            let kcal = eat_out_kcal(ctx.meal_kcal);
-            let grams = grams_for(&data.cookshop, kcal).ok_or(ResourceLaw::CostThings)?;
+            let dish = &data.cookshop;
+            let grams = grams_for(dish, ctx.meal_kcal).ok_or(ResourceLaw::CostThings)?;
             (
                 stall()?,
                 FoodAt::Out(Sink::Eaten),
-                (data.cookshop.clone(), grams, kcal),
+                (dish.clone(), grams, ctx.meal_kcal),
             )
         }
         // The meals of a day at one fire.
@@ -347,15 +361,12 @@ fn food_of(
     }))
 }
 
-/// \[NEW\] Energy of a meal at a cookshop for who eats `meal_kcal` at home.
-pub fn eat_out_kcal(meal_kcal: f64) -> f64 {
-    EAT_OUT_KCAL * meal_kcal / plate_kcal()
-}
-
-/// \[NEW\] Price of a meal at a cookshop for who eats `meal_kcal` at home: a larger plate costs more.
+/// \[NEW\] Price of a meal at a cookshop for who eats so much at a meal: the dish and the work in it. A larger plate costs
+/// more.
 pub fn eat_out_price(prices: SitePrices, meal_kcal: f64) -> MindResult<Money> {
-    let one = (OUTSIDE_TIMES * meal_price(prices)?.0) as f64;
-    Ok(Money((one * meal_kcal / plate_kcal()).ceil() as i64))
+    let dish = &market().cookshop;
+    let grams = grams_for(dish, meal_kcal).ok_or_else(|| bad("cookshop", "feeds nobody"))?;
+    food_price(dish, grams, prices)
 }
 
 /// Plan a household verb for who eats the meals of the table (`plate_kcal`); see `plan_for`.
@@ -404,7 +415,7 @@ fn plan_for(
             EatWhere::Out => {
                 p.minutes = 45;
                 p.met10 = 15;
-                p.needs = vec![NeedGain::Kcal(eat_out_kcal(meal_kcal).round() as i32)];
+                p.needs = vec![NeedGain::Kcal(meal_kcal.round() as i32)];
                 p.mood = (15, 0);
                 p.open = Some(OpenKind::Cafe);
                 p.money = eat_out_price(prices, meal_kcal)?;
@@ -583,21 +594,17 @@ pub fn finish_verb(
     Ok(o)
 }
 
-/// Opening hours: lo * dm // 24 <= minute < hi * dm // 24; Shift = the person's own shift.
+/// Whether a stall, a cookshop or his own work is open at a minute of the day.
 pub fn is_open(
     kind: OpenKind,
     minute: u32,
     day_minutes: u32,
     job: Option<&crate::person::work::Job>,
-    cal: &WeekCalendar,
-    day: LocalDay,
+    light: Light,
 ) -> bool {
-    match kind.hours() {
-        Some((lo, hi)) => {
-            let dm = day_minutes.max(1);
-            lo * dm / 24 <= minute && minute < hi * dm / 24
-        }
-        None => job.is_some_and(|j| on_shift(j, cal, day, minute, day_minutes)),
+    match kind.hours(light) {
+        Some((lo, hi)) => (lo..hi).contains(&(f64::from(minute) / f64::from(day_minutes.max(1)))),
+        None => job.is_some_and(|j| on_shift(j, minute, day_minutes)),
     }
 }
 
@@ -626,9 +633,9 @@ impl ResourceLaw {
     }
 }
 
-/// Context of the pre-check: who, where, time and calendar.
+/// Context of the pre-check: who, where, time and light.
 #[derive(Copy, Clone, Debug)]
-pub struct OpenCtx<'a> {
+pub struct OpenCtx {
     /// \[NEW\] Who does it.
     pub who: PersonId,
     /// \[NEW\] The settlement he is in; None = there is no market.
@@ -636,7 +643,10 @@ pub struct OpenCtx<'a> {
     pub minute: u32,
     pub day_minutes: u32,
     pub day: LocalDay,
-    pub cal: &'a WeekCalendar,
+    /// \[NEW\] The part of the day the sun is up in.
+    pub light: Light,
+    /// \[NEW\] His kind eats raw (`ready_for`).
+    pub raw: bool,
     pub prices: SitePrices,
     /// \[NEW\] What he eats at a meal, kcal.
     pub meal_kcal: f64,
@@ -649,7 +659,7 @@ pub fn precheck(
     args: &VerbArgs,
     econ: Option<&Econ>,
     exhausted: u8,
-    ctx: &OpenCtx<'_>,
+    ctx: &OpenCtx,
 ) -> Result<VerbPlan, ResourceLaw> {
     let econ = econ.ok_or(ResourceLaw::ActorEcon)?;
     if too_tired(verb.as_str(), exhausted) {
@@ -665,14 +675,7 @@ pub fn precheck(
     )
     .map_err(|_| ResourceLaw::ArgsValue)?;
     if let Some(k) = plan.open {
-        if !is_open(
-            k,
-            ctx.minute,
-            ctx.day_minutes,
-            econ.job.as_ref(),
-            ctx.cal,
-            ctx.day,
-        ) {
+        if !is_open(k, ctx.minute, ctx.day_minutes, econ.job.as_ref(), ctx.light) {
             return Err(ResourceLaw::PlaceClosed);
         }
     }
@@ -800,9 +803,10 @@ pub fn outcome_effects(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agency::schedule::EVEN_LIGHT;
     use crate::person::fixtures::{larder, spec, SITE};
-    use crate::person::money::{good, Home, Housing, Stock, Wallet};
-    use crate::person::work::{Job, JobState, Shift, WeekMask};
+    use crate::person::money::{good, meal_price, Home, Housing, Stock, Wallet};
+    use crate::person::work::{Job, JobState, Shift};
     use we_core::id::PlaceId;
 
     fn econ() -> Econ {
@@ -845,7 +849,6 @@ mod tests {
     fn plans_spec() {
         let e = econ();
         let inc = SitePrices::normal(Money(9000));
-        let meal = meal_price(inc).unwrap().0;
         let buy = plan_verb(
             &vkey("buy"),
             &VerbArgs {
@@ -874,7 +877,7 @@ mod tests {
             LocalDay(0),
         )
         .unwrap();
-        assert_eq!(out.money, Money(3 * meal));
+        assert_eq!(out.money, meal_price(inc).unwrap());
         assert_eq!(out.open, Some(OpenKind::Cafe));
         assert!(out.uses.is_empty());
         assert_eq!(
@@ -956,14 +959,15 @@ mod tests {
         assert!(plan_verb(&vkey("fly"), &VerbArgs::default(), &e, inc, LocalDay(0)).is_err());
     }
 
-    fn at_noon(cal: &WeekCalendar, prices: SitePrices, meal_kcal: f64) -> OpenCtx<'_> {
+    fn at_noon(prices: SitePrices, meal_kcal: f64) -> OpenCtx {
         OpenCtx {
             who: PersonId(1),
             site: Some(SITE),
             minute: 600,
             day_minutes: 1440,
             day: LocalDay(0),
-            cal,
+            light: EVEN_LIGHT,
+            raw: false,
             prices,
             meal_kcal,
         }
@@ -972,8 +976,7 @@ mod tests {
     #[test]
     fn finish_spec() {
         let e = econ();
-        let cal = WeekCalendar { offset: 0 };
-        let ctx = at_noon(&cal, SitePrices::normal(Money(9000)), plate_kcal());
+        let ctx = at_noon(SitePrices::normal(Money(9000)), plate_kcal());
         let cook = precheck(&vkey("cook"), &VerbArgs::default(), Some(&e), 0, &ctx).unwrap();
         let st = Stock::default();
         let o1 = finish_verb(&cook, Some(1), &st).unwrap();
@@ -1018,7 +1021,6 @@ mod tests {
     /// Every number of a meal goes with the eater: what he eats at home and out, buys and pays.
     #[test]
     fn a_meal_is_of_the_size_of_the_eater() {
-        let cal = WeekCalendar { offset: 0 };
         let e = Econ {
             larder: larder(&[("portion", 9000.0)]),
             ..econ()
@@ -1026,14 +1028,7 @@ mod tests {
         let table = plate_kcal();
         let prices = SitePrices::normal(Money(9000));
         let plan = |verb: &str, args: &VerbArgs, x: f64| {
-            precheck(
-                &vkey(verb),
-                args,
-                Some(&e),
-                0,
-                &at_noon(&cal, prices, x * table),
-            )
-            .unwrap()
+            precheck(&vkey(verb), args, Some(&e), 0, &at_noon(prices, x * table)).unwrap()
         };
         let out = VerbArgs {
             where_: Some(EatWhere::Out),
@@ -1044,12 +1039,14 @@ mod tests {
             ..VerbArgs::default()
         };
         let kcal = |p: &VerbPlan| p.food.as_ref().unwrap().kcal;
+        let plate = meal_price(prices).unwrap().0 as f64;
         for x in [0.15, 1.0, 2.2] {
             let home = plan("eat", &VerbArgs::default(), x);
             assert!((kcal(&home) - x * table).abs() < 5.0, "{x}: {home:?}");
             let outside = plan("eat", &out, x);
-            assert!((kcal(&outside) - x * EAT_OUT_KCAL).abs() < 1e-6);
-            assert_eq!(outside.money, Money((39.0 * x).ceil() as i64), "{x}");
+            assert!((kcal(&outside) - x * table).abs() < 1e-6);
+            let paid = outside.money.0 as f64;
+            assert!((paid - x * plate).abs() <= 1.0 + x, "{x}: {paid}");
             let bag = kcal(&plan("buy", &trip, x));
             assert!((bag / (6.0 * x * table) - 1.0).abs() < 0.01, "{x}: {bag}");
         }
@@ -1057,57 +1054,38 @@ mod tests {
 
     #[test]
     fn opening_and_precheck() {
-        let cal = WeekCalendar { offset: 0 };
-        assert!(!is_open(OpenKind::Shop, 60, 1440, None, &cal, LocalDay(0)));
-        assert!(is_open(OpenKind::Shop, 600, 1440, None, &cal, LocalDay(0)));
+        assert!(!is_open(OpenKind::Shop, 60, 1440, None, EVEN_LIGHT));
+        assert!(is_open(OpenKind::Shop, 600, 1440, None, EVEN_LIGHT));
         let job = Job {
             person: PersonId(1),
-            occupation: "clerk".into(),
+            occupation: "scribe".into(),
             place: Some(PlaceId(1)),
             hirer: Party::Place(PlaceId(1)),
             shift: Some(Shift {
                 start: 480,
                 end: 960,
             }),
-            workdays: WeekMask::STANDARD,
+            since: None,
             duties: vec![],
             wage: Money(9000),
-            food: None,
-            period_days: 30,
-            paid_to: LocalDay(0),
+            owed_s: 0.0,
             rank: 0,
             strikes: 0,
             state: JobState::Employed,
             years: None,
             lang: None,
         };
-        assert!(is_open(
-            OpenKind::Shift,
-            500,
-            1440,
-            Some(&job),
-            &cal,
-            LocalDay(0)
-        ));
-        assert!(!is_open(
-            OpenKind::Shift,
-            500,
-            1440,
-            Some(&job),
-            &cal,
-            LocalDay(5)
-        ));
+        assert!(is_open(OpenKind::Shift, 500, 1440, Some(&job), EVEN_LIGHT));
         assert!(!is_open(
             OpenKind::Shift,
             1000,
             1440,
             Some(&job),
-            &cal,
-            LocalDay(0)
+            EVEN_LIGHT
         ));
         let ctx = OpenCtx {
             minute: 60,
-            ..at_noon(&cal, SitePrices::normal(Money(9000)), plate_kcal())
+            ..at_noon(SitePrices::normal(Money(9000)), plate_kcal())
         };
         let e = econ();
         assert_eq!(
@@ -1156,11 +1134,10 @@ mod tests {
     }
 
     #[test]
-    fn dear_grain_makes_groceries_and_a_meal_out_dear() {
-        let cal = WeekCalendar { offset: 0 };
+    fn a_lack_of_food_makes_groceries_and_a_meal_out_dear() {
         let dear = SitePrices {
             ref_income: Money(9000),
-            grain: 10.0794,
+            food: 10.0,
         };
         // Two days of meals.
         let trip = VerbArgs {
@@ -1175,21 +1152,15 @@ mod tests {
         let cost = |v: &str, a: &VerbArgs, p: SitePrices| {
             plan_verb(&vkey(v), a, &e, p, LocalDay(0)).unwrap().money
         };
-        assert_eq!(
-            (
-                cost("buy", &trip, SitePrices::normal(Money(9000))).0 / 2,
-                cost("buy", &trip, dear).0 / 10
-            ),
-            (39, 36)
-        );
-        assert_eq!(
-            (
-                cost("eat", &out, SitePrices::normal(Money(9000))),
-                cost("eat", &out, dear)
-            ),
-            (Money(39), Money(180))
-        );
-        let ctx = at_noon(&cal, dear, plate_kcal());
+        for (verb, args) in [("buy", &trip), ("eat", &out)] {
+            let normal = cost(verb, args, SitePrices::normal(Money(9000))).0;
+            let lacking = cost(verb, args, dear).0;
+            assert!(
+                (normal * 10 - lacking).abs() <= 10,
+                "{verb}: {normal}, {lacking}"
+            );
+        }
+        let ctx = at_noon(dear, plate_kcal());
         let price = cost("buy", &trip, dear).0;
         let with = |cash: i64| Econ {
             wallet: Wallet { cash: Money(cash) },

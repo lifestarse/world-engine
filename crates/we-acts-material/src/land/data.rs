@@ -6,6 +6,7 @@
 //! 1 MET = 1 kcal/kg/h.
 
 use super::ground::Matter;
+use super::kinds::PlantKind;
 use crate::common::Sense;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -196,7 +197,7 @@ pub struct LaClass {
 /// \[NEW\] A plant as those know it who sow and reap it: read off its card ([`Crop::of`]), whoever's planet it grows on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Crop {
-    /// grain | pulse (it binds nitrogen) | root: the row of `land_ground.json` it grows by.
+    /// grain | pulse (it binds nitrogen) | root (its fruit lies in the earth).
     pub kind: String,
     /// sow | plant.
     pub how: String,
@@ -212,6 +213,8 @@ pub struct Crop {
     pub good: String,
     /// Height of the full-grown plant, m.
     pub height_m: f64,
+    /// How it grows.
+    pub grows: PlantKind,
 }
 
 /// \[A\] What a full stand of a field crop weighs dry above the ground, kg/m2.
@@ -264,7 +267,11 @@ impl Crop {
         } else {
             (plants_m2 * card.seed_g / 1000.0 / COMES_UP).max(SOWN_LEAST_KG_M2)
         };
+        // What is in the fruit, and how much of what is reaped is fruit, tell what the field has to give.
+        let rich = Matter::in_spec(gift.good, 1.0).or_else(|| Matter::in_spec("grain", 1.0));
+        let grows = PlantKind::field(card, gift.dug, rich.unwrap_or(Matter::NONE), share);
         Some(Crop {
+            grows,
             kind: match () {
                 _ if gift.dug => "root",
                 _ if card.binds >= 0.5 => "pulse",

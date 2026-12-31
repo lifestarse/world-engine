@@ -6,13 +6,12 @@
 //! skipped. Fixes s07 7.11 (cook, buy and pay were never chosen).
 
 use crate::agency::choose::HelpNeed;
+use crate::agency::schedule::Light;
 use crate::agency::schedule::Role;
 use crate::person::money::{food_price, grams_for, rent_owed, SitePrices};
 use crate::person::verbs::{
-    eat_out_kcal, eat_out_price, in_store, is_open, shop_grams, verb, vkey, EatWhere, OpenKind,
-    VerbArgs,
+    eat_out_price, in_store, is_open, shop_grams, verb, vkey, EatWhere, OpenKind, VerbArgs,
 };
-use crate::person::work::WeekCalendar;
 use crate::person::Econ;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,7 +54,10 @@ pub struct PlanCtx<'a> {
     pub day: LocalDay,
     pub minute: u32,
     pub day_minutes: u32,
-    pub cal: &'a WeekCalendar,
+    /// \[NEW\] The part of the day the sun is up in: shops keep it.
+    pub light: Light,
+    /// \[NEW\] His kind never cooked: it eats raw what others put over the fire (`verbs::ready_for`).
+    pub raw: bool,
     /// Minutes until the wake time (for the length of a sleep), local minutes.
     pub to_wake: Option<u32>,
     /// Minutes until the shift ends (for the length of work), local minutes.
@@ -106,18 +108,20 @@ fn food_to_buy(
     day_min: f64,
 ) -> Option<VerbArgs> {
     let data = market();
+    // What lies there, by the energy in it; unseen, what is sold as a rule.
+    let there: Vec<(&SpecKey, f64)> = match stall {
+        Some(s) => {
+            let kcal = |(k, g): (&SpecKey, &u32)| makeup::kcal_per_kg(k.as_str()) * f64::from(*g);
+            s.grams.iter().map(|w| (w.0, kcal(w))).collect()
+        }
+        None => data.sells.iter().map(|(k, w)| (k, w.share)).collect(),
+    };
     // Every ware for the same energy, so its price tells which is cheap.
-    let mut wares: Vec<(&SpecKey, f64, u32, i64)> = data
-        .sells
-        .iter()
-        .filter_map(|(spec, ware)| {
+    let mut wares: Vec<(&SpecKey, f64, u32, i64)> = there
+        .into_iter()
+        .filter_map(|(spec, share)| {
             let full = shop_grams(spec, meal, day_min)?;
-            Some((
-                spec,
-                ware.share,
-                full,
-                food_price(spec, full, prices).ok()?.0,
-            ))
+            Some((spec, share, full, food_price(spec, full, prices).ok()?.0))
         })
         .collect();
     wares.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
@@ -160,10 +164,19 @@ fn food_to_buy(
 fn meals(ctx: &PlanCtx<'_>, shop: bool, cafe: bool) -> Vec<Step> {
     let e = ctx.econ;
     let meal = ctx.meal_kcal;
-    let (cooked, raw) = (
-        in_store(&e.larder, false, false),
-        in_store(&e.larder, true, false),
-    );
+    // Who eats it raw has it ready.
+    let store = |bad: bool| {
+        let (done, raw) = (
+            in_store(&e.larder, false, bad),
+            in_store(&e.larder, true, bad),
+        );
+        if ctx.raw {
+            (done + raw, 0.0)
+        } else {
+            (done, raw)
+        }
+    };
+    let (cooked, raw) = store(false);
     let eat = || step(verb::EAT, VerbArgs::default(), 1);
     let cook = || step(verb::COOK, VerbArgs::default(), 2);
     let mut out = Vec::new();
@@ -192,7 +205,7 @@ fn meals(ctx: &PlanCtx<'_>, shop: bool, cafe: bool) -> Vec<Step> {
     }
     if cafe
         && eat_out_price(ctx.prices, meal).is_ok_and(|m| e.wallet.cash >= m)
-        && ctx.stall.is_none_or(|s| s.kcal >= eat_out_kcal(meal))
+        && ctx.stall.is_none_or(|s| s.kcal >= meal)
     {
         out.push(step(
             verb::EAT,
@@ -207,10 +220,11 @@ fn meals(ctx: &PlanCtx<'_>, shop: bool, cafe: bool) -> Vec<Step> {
         remnants(&mut out);
     }
     if cooked + raw <= 0.0 {
-        if in_store(&e.larder, false, true) > 0.0 {
+        let (cooked, raw) = store(true);
+        if cooked > 0.0 {
             out.push(eat());
         }
-        if in_store(&e.larder, true, true) > 0.0 {
+        if raw > 0.0 {
             out.push(cook());
         }
     }
@@ -221,16 +235,7 @@ fn meals(ctx: &PlanCtx<'_>, shop: bool, cafe: bool) -> Vec<Step> {
 pub fn expand(role: Role, ctx: &PlanCtx<'_>, refused: &BTreeSet<VerbKey>) -> Vec<Step> {
     let e = ctx.econ;
     let mut out = Vec::new();
-    let open = |k| {
-        is_open(
-            k,
-            ctx.minute,
-            ctx.day_minutes,
-            e.job.as_ref(),
-            ctx.cal,
-            ctx.day,
-        )
-    };
+    let open = |k| is_open(k, ctx.minute, ctx.day_minutes, e.job.as_ref(), ctx.light);
     match role {
         Role::Eat => out = meals(ctx, open(OpenKind::Shop), open(OpenKind::Cafe)),
         Role::Housing => {
@@ -332,14 +337,15 @@ mod tests {
     use we_contracts::effect::Party;
     use we_core::units::Money;
 
-    fn ctx<'a>(e: &'a Econ, cal: &'a WeekCalendar, minute: u32) -> PlanCtx<'a> {
+    fn ctx(e: &Econ, minute: u32) -> PlanCtx<'_> {
         PlanCtx {
             econ: e,
             prices: SitePrices::normal(Money(9000)),
             day: LocalDay(20),
             minute,
             day_minutes: 1440,
-            cal,
+            light: crate::agency::schedule::EVEN_LIGHT,
+            raw: false,
             to_wake: Some(400),
             to_shift_end: None,
             wound: WoundNeed::None,
@@ -354,7 +360,6 @@ mod tests {
 
     #[test]
     fn eat_chain() {
-        let cal = WeekCalendar { offset: 0 };
         let mut e = Econ {
             wallet: Wallet { cash: Money(1000) },
             larder: larder(&[("portion", 1400.0), ("groceries", 2100.0)]),
@@ -362,57 +367,51 @@ mod tests {
         };
         let none = BTreeSet::new();
         assert_eq!(
-            expand(Role::Eat, &ctx(&e, &cal, 600), &none)[0]
-                .verb
-                .as_str(),
+            expand(Role::Eat, &ctx(&e, 600), &none)[0].verb.as_str(),
             "eat"
         );
         e.larder = larder(&[("groceries", 2100.0)]);
         assert_eq!(
-            expand(Role::Eat, &ctx(&e, &cal, 600), &none)[0]
-                .verb
-                .as_str(),
+            expand(Role::Eat, &ctx(&e, 600), &none)[0].verb.as_str(),
             "cook"
         );
         e.larder = larder(&[]);
-        let s = expand(Role::Eat, &ctx(&e, &cal, 600), &none);
+        let s = expand(Role::Eat, &ctx(&e, 600), &none);
         assert_eq!(s[0].verb.as_str(), "buy");
         assert_eq!(s[1].args.where_, Some(EatWhere::Out));
-        let night = expand(Role::Eat, &ctx(&e, &cal, 60), &none);
+        let night = expand(Role::Eat, &ctx(&e, 60), &none);
         assert!(night.is_empty());
         let mut r = BTreeSet::new();
         r.insert(vkey("buy"));
-        let s = expand(Role::Eat, &ctx(&e, &cal, 600), &r);
+        let s = expand(Role::Eat, &ctx(&e, 600), &r);
         assert_eq!(refusal_key(&s[0]).as_str(), "eat_out");
         r.insert(vkey("eat_out"));
-        assert!(expand(Role::Eat, &ctx(&e, &cal, 600), &r).is_empty());
+        assert!(expand(Role::Eat, &ctx(&e, 600), &r).is_empty());
         e.wallet.cash = Money(0);
-        assert!(expand(Role::Eat, &ctx(&e, &cal, 600), &none).is_empty());
+        assert!(expand(Role::Eat, &ctx(&e, 600), &none).is_empty());
     }
 
     #[test]
     fn the_planner_knows_the_price_it_will_pay() {
-        let cal = WeekCalendar { offset: 0 };
+        let dear = SitePrices {
+            ref_income: Money(9000),
+            food: 10.0,
+        };
         let steps = |cash: i64| {
             let e = Econ {
                 wallet: Wallet { cash: Money(cash) },
                 ..Econ::default()
             };
             let c = PlanCtx {
-                prices: SitePrices {
-                    ref_income: Money(9000),
-                    grain: 10.0794,
-                },
-                ..ctx(&e, &cal, 600)
+                prices: dear,
+                ..ctx(&e, 600)
             };
             expand(Role::Eat, &c, &BTreeSet::new())
         };
-        let dear = SitePrices {
-            ref_income: Money(9000),
-            grain: 10.0794,
-        };
-        // Two days of groceries cost 360 and a meal out 180 (78 and 39 in a normal year).
-        let s = steps(400);
+        let two_days = shop_grams(&spec("groceries"), plate_kcal(), 1440.0).unwrap();
+        let all = food_price(&spec("groceries"), two_days, dear).unwrap().0;
+        let out = eat_out_price(dear, plate_kcal()).unwrap().0;
+        let s = steps(all);
         assert_eq!(
             (s[0].args.good.as_ref().map(GoodId::as_str), s[0].args.grams),
             (
@@ -421,12 +420,12 @@ mod tests {
             )
         );
         // Who cannot pay for that buys the cheaper ware, as much of it as he can pay for.
-        let s = steps(200);
+        let s = steps(all / 2);
         assert_eq!(s[0].args.good.as_ref().map(GoodId::as_str), Some("grain"));
         let paid = food_price(&spec("grain"), s[0].args.grams.unwrap(), dear).unwrap();
-        assert!((190..=200).contains(&paid.0), "{paid:?}");
+        assert!(paid.0 <= all / 2 && paid.0 * 10 > all / 2 * 9, "{paid:?}");
         assert_eq!(s[1].args.where_, Some(EatWhere::Out));
-        assert!(steps(179)
+        assert!(steps(out - 1)
             .iter()
             .all(|s| s.args.where_ != Some(EatWhere::Out)));
         assert!(steps(0).is_empty());
@@ -435,7 +434,6 @@ mod tests {
     /// What lies in the larder is a meal for a small eater and none for a large one.
     #[test]
     fn a_meal_is_of_the_size_of_the_eater() {
-        let cal = WeekCalendar { offset: 0 };
         let e = Econ {
             larder: larder(&[("portion", 600.0)]),
             wallet: Wallet { cash: Money(1000) },
@@ -444,7 +442,7 @@ mod tests {
         let first = |meal_kcal: f64| {
             let c = PlanCtx {
                 meal_kcal,
-                ..ctx(&e, &cal, 600)
+                ..ctx(&e, 600)
             };
             let s = expand(Role::Eat, &c, &BTreeSet::new());
             (s[0].verb.as_str().to_string(), s[0].args.grams)
@@ -457,7 +455,6 @@ mod tests {
 
     #[test]
     fn care_first_binds_what_bleeds() {
-        let cal = WeekCalendar { offset: 0 };
         let e = Econ::default();
         let verbs =
             |role: Role, wound: WoundNeed, healer: bool, help: Option<HelpNeed>| -> Vec<String> {
@@ -465,7 +462,7 @@ mod tests {
                     wound,
                     healer,
                     help,
-                    ..ctx(&e, &cal, 600)
+                    ..ctx(&e, 600)
                 };
                 expand(role, &c, &BTreeSet::new())
                     .iter()
@@ -494,7 +491,6 @@ mod tests {
 
     #[test]
     fn housing_and_direct() {
-        let cal = WeekCalendar { offset: 0 };
         let e = Econ {
             wallet: Wallet { cash: Money(1000) },
             home: Some(Home {
@@ -507,19 +503,19 @@ mod tests {
             ..Econ::default()
         };
         assert_eq!(
-            expand(Role::Housing, &ctx(&e, &cal, 600), &BTreeSet::new())[0]
+            expand(Role::Housing, &ctx(&e, 600), &BTreeSet::new())[0]
                 .verb
                 .as_str(),
             "pay_rent"
         );
         assert_eq!(
-            expand(Role::Sleep, &ctx(&e, &cal, 600), &BTreeSet::new())[0]
+            expand(Role::Sleep, &ctx(&e, 600), &BTreeSet::new())[0]
                 .args
                 .minutes,
             Some(400)
         );
         let mut r = BTreeSet::new();
         r.insert(vkey("wash"));
-        assert!(expand(Role::Wash, &ctx(&e, &cal, 600), &r).is_empty());
+        assert!(expand(Role::Wash, &ctx(&e, 600), &r).is_empty());
     }
 }

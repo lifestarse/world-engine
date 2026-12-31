@@ -1,10 +1,11 @@
-//! Personality traits (s07 3.1; Py mind/traits.py).
+//! Personality traits (s07 3.1).
 //!
-//! Big Five factors (Costa & McCrae, NEO-PI-R) are normal in adults and reported as T-scores (mean 50,
-//! sd 10). Seven derived traits load on the factors plus an own part that keeps sd = 1. Loading magnitudes
-//! are [OWNER]. Traits are derived from (seed, person), never stored.
+//! Five factors (Costa & McCrae, NEO-PI-R) of the nature of a person (`mind::nature`), reported as T-scores: 50 is the mean
+//! of man, 10 the spread of one kind. Seven derived traits load on the factors plus an own part that keeps the spread.
+//! Loading magnitudes are [OWNER]. The scores are read off the nature, never stored.
 
 use crate::det::{det_unit, D_TRAITS};
+use crate::mind::nature::Nature;
 use serde::{Deserialize, Serialize};
 use we_core::id::{PersonId, WorldSeed};
 use we_core::math;
@@ -22,7 +23,7 @@ pub enum Factor {
 
 impl Factor {
     pub const ALL: [Factor; 5] = [Factor::O, Factor::C, Factor::E, Factor::A, Factor::N];
-    fn tag(self) -> &'static str {
+    pub(crate) fn tag(self) -> &'static str {
         match self {
             Factor::O => "o",
             Factor::C => "c",
@@ -47,7 +48,15 @@ pub enum Trait {
 }
 
 impl Trait {
-    pub const ALL: [Trait; 7] = [Trait::Bravery, Trait::Panic, Trait::Loyalty, Trait::Obedience, Trait::Honor, Trait::Conformity, Trait::Talk];
+    pub const ALL: [Trait; 7] = [
+        Trait::Bravery,
+        Trait::Panic,
+        Trait::Loyalty,
+        Trait::Obedience,
+        Trait::Honor,
+        Trait::Conformity,
+        Trait::Talk,
+    ];
     fn tag(self) -> &'static str {
         match self {
             Trait::Bravery => "bravery",
@@ -92,7 +101,10 @@ pub struct Traits {
 impl Default for Traits {
     /// The average person: every score 50.
     fn default() -> Self {
-        Traits { big5: [50; 5], t: [50; 7] }
+        Traits {
+            big5: [50; 5],
+            t: [50; 7],
+        }
     }
 }
 
@@ -131,24 +143,24 @@ pub fn z_of(traits: Option<&Traits>, t: Trait) -> f64 {
     traits.map_or(0.0, |x| x.z(t))
 }
 
-/// Traits of a person (s07 3.1).
-pub fn traits_of(seed: WorldSeed, pid: PersonId) -> Traits {
-    let mut zf = [0.0f64; 5];
-    let mut big5 = [50u8; 5];
-    for f in Factor::ALL {
-        let z = math::norm_inv(det_unit(seed, D_TRAITS, (pid, "big5", f.tag())));
-        zf[f as usize] = z;
-        big5[f as usize] = t_score(z);
+impl Nature {
+    /// The traits of a person as he is now (s07 3.1): the factors of his nature, and of each trait an own part.
+    pub fn traits(&self, seed: WorldSeed, pid: PersonId) -> Traits {
+        let zf = Factor::ALL.map(|f| self.factor(f));
+        let mut t = [50u8; 7];
+        for tr in Trait::ALL {
+            let own = math::norm_inv(det_unit(seed, D_TRAITS, (pid, "own", tr.tag())));
+            let load = tr.loadings();
+            let ss: f64 = load.iter().map(|(_, w)| w * w).sum();
+            let z: f64 = load.iter().map(|(f, w)| w * zf[*f as usize]).sum::<f64>()
+                + (1.0 - ss).max(0.0).sqrt() * own;
+            t[tr as usize] = t_score(z);
+        }
+        Traits {
+            big5: zf.map(t_score),
+            t,
+        }
     }
-    let mut t = [50u8; 7];
-    for tr in Trait::ALL {
-        let own = math::norm_inv(det_unit(seed, D_TRAITS, (pid, "own", tr.tag())));
-        let load = tr.loadings();
-        let ss: f64 = load.iter().map(|(_, w)| w * w).sum();
-        let z: f64 = load.iter().map(|(f, w)| w * zf[*f as usize]).sum::<f64>() + (1.0 - ss).max(0.0).sqrt() * own;
-        t[tr as usize] = t_score(z);
-    }
-    Traits { big5, t }
 }
 
 /// Notable traits (|z| >= 1), in trait order.
@@ -172,6 +184,10 @@ pub fn notable_traits(t: &Traits) -> Vec<(Trait, Side)> {
 mod tests {
     use super::*;
 
+    fn traits_of(seed: WorldSeed, pid: PersonId) -> Traits {
+        Nature::born(seed, pid, None, 0, [None; 2]).traits(seed, pid)
+    }
+
     #[test]
     fn deterministic_and_bounded() {
         let a = traits_of(WorldSeed(1), PersonId(5));
@@ -191,7 +207,9 @@ mod tests {
     #[test]
     fn population_mean_panic() {
         let n = 400u64;
-        let sum: u64 = (0..n).map(|i| u64::from(traits_of(WorldSeed(3), PersonId(i)).get(Trait::Panic))).sum();
+        let sum: u64 = (0..n)
+            .map(|i| u64::from(traits_of(WorldSeed(3), PersonId(i)).get(Trait::Panic)))
+            .sum();
         let mean = sum as f64 / n as f64;
         assert!((46.0..=54.0).contains(&mean), "mean {mean}");
     }
@@ -202,7 +220,10 @@ mod tests {
         assert!((t.share(Trait::Talk) - 0.5).abs() < 1e-9);
         assert!(t.with(Trait::Talk, 70).share(Trait::Talk) > 0.97);
         assert!(notable_traits(&t).is_empty());
-        assert_eq!(notable_traits(&t.with(Trait::Panic, 70).with(Trait::Honor, 30)), vec![(Trait::Panic, Side::High), (Trait::Honor, Side::Low)]);
+        assert_eq!(
+            notable_traits(&t.with(Trait::Panic, 70).with(Trait::Honor, 30)),
+            vec![(Trait::Panic, Side::High), (Trait::Honor, Side::Low)]
+        );
         assert_eq!(z_of(None, Trait::Panic), 0.0);
     }
 }

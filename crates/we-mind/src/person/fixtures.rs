@@ -1,6 +1,7 @@
 //! Food for the tests of this crate, as matter.
 
 use crate::person::money::grams_for;
+use crate::person::work::PayMeans;
 use we_contracts::effect::{Effect, FoodAt};
 use we_contracts::keys::{SiteId, SpecKey};
 use we_contracts::larder::{Larder, Lot};
@@ -16,6 +17,12 @@ pub const SITE: SiteId = SiteId {
 
 /// Its stall.
 pub const SHOP: FoodAt = FoodAt::Market(SITE);
+
+/// A hirer who can pay all he owes.
+pub const PLENTY: PayMeans = PayMeans {
+    coin: 1.0,
+    food_kg: f64::INFINITY,
+};
 
 pub fn spec(key: &str) -> SpecKey {
     SpecKey::new(key).expect("a spec")

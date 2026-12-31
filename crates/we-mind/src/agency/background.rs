@@ -7,39 +7,30 @@
 //! Money and goods come back as balanced effects for
 //! `person::apply_batch`; bookkeeping (pay and rent dates, dues, marks, mood) is updated in place.
 
-use crate::agency::schedule::{LUNCH_FREE, SUPPER_FREE, WAKE_FREE};
+use crate::agency::schedule::Waking;
 use crate::config::{MindConfig, MoodConfig};
-use crate::mind::mood::{Emotion, Temper};
+use crate::mind::mood::{temper, Emotion, Temper};
 use crate::mind::occupations::OccupationTable;
-use crate::mind::skills::{derived_sheet_in, grow_on_sleep_keyed, SkillSheet};
 use crate::mind::MindState;
 use crate::person::money::{rent_owed, settle_income, MONTH_DAYS};
 use crate::person::verbs::vkey;
-use crate::person::work::{advance_pay, pay_due, WeekCalendar};
+use crate::person::work::{pay_due, PayMeans};
 use crate::person::Econ;
 use serde::{Deserialize, Serialize};
-use we_checks::dice::DiceSource;
 use we_contracts::effect::{Effect, FoodAt, Party};
 use we_core::id::{PersonId, WorldSeed};
 use we_core::scale::SkillId;
 use we_core::time::{LocalDay, STD_DAY_MINUTES};
 use we_core::units::Money;
 
-/// \[NEW\] Local minutes, counted from the start of a local day of `day_min` minutes, at which `n` meals fall.
-pub fn meal_minutes(n: u32, day_min: i64) -> Vec<i64> {
-    let (first, noon, last) = (
-        i64::from(WAKE_FREE),
-        i64::from(LUNCH_FREE),
-        i64::from(SUPPER_FREE),
-    );
-    let std = |i: u32| {
-        if n == 1 {
-            noon
-        } else {
-            first + (last - first) * i64::from(i) / i64::from(n - 1)
-        }
-    };
-    (0..n).map(|i| std(i) * day_min / STD_DAY_MINUTES).collect()
+/// \[NEW\] Local minutes, ascending from the start of a local day of `day_min` minutes, at which the meals of a body fall.
+pub fn meal_minutes(day: &Waking, day_min: i64) -> Vec<i64> {
+    let mut at: Vec<i64> = day
+        .meals_at()
+        .map(|m| i64::from(m) * day_min / STD_DAY_MINUTES)
+        .collect();
+    at.sort_unstable();
+    at
 }
 
 /// \[NEW\] Of the meals at `seen` (ascending world minutes), how many nobody ate: the last meal lies more than half a gap
@@ -93,15 +84,14 @@ pub struct BackgroundCtx<'a> {
     pub pay_day: LocalDay,
     /// Minute at the end of the day (anchors of mood and stress).
     pub end_minute: i64,
-    pub cal: &'a WeekCalendar,
-    pub temper: Temper,
-    pub sheet: SkillSheet,
-    pub dice: &'a DiceSource,
-    /// His shift began off screen and nothing kept him from it.
+    /// Minutes in the local day.
+    pub day_min: u32,
+    /// His work of the day began off screen and nothing kept him from it.
     pub works: bool,
     /// False: he has the day on screen to pay it.
     pub pays_rent: bool,
-    /// The market that food for work comes from (`pay_due`).
+    /// \[NEW\] What there is to pay him with (`pay_due`), and the market that food for work comes from.
+    pub pay: PayMeans,
     pub shop: FoodAt,
     /// Off-screen meals of the day.
     pub eaten: u32,
@@ -138,8 +128,8 @@ pub fn background_day(
     background_day_in(econ, mind, ctx, OccupationTable::builtin())
 }
 
-/// [`background_day`] with a data-driven occupation table (s07 8.8): the work skill marked on a workday
-/// is the first skill of the job's occupation row in `table`.
+/// [`background_day`] with a data-driven occupation table (s07 8.8): the hours of a workday go to the skills of the job's
+/// occupation row in `table`.
 pub fn background_day_in(
     econ: &mut Econ,
     mind: &mut MindState,
@@ -150,23 +140,23 @@ pub fn background_day_in(
     let mut fx = Vec::new();
     let mut cash = econ.wallet.cash.0;
     // Work and wage.
-    let workday = ctx.works
-        && econ.job.as_ref().is_some_and(|j| {
-            j.employed() && j.shift.is_some() && ctx.cal.is_workday(ctx.day, j.workdays)
-        });
+    let workday =
+        ctx.works && (econ.job.as_ref()).is_some_and(|j| j.employed() && j.shift.is_some());
     let mut wage = Money::ZERO;
     if let Some(job) = econ.job.as_mut() {
-        for e in pay_due(job, ctx.pay_day, ctx.shop) {
+        if let Some(e) = pay_due(job, &ctx.pay, ctx.shop) {
             if let Effect::Money { amount, .. } = &e {
                 wage = Money(wage.0 + amount.0);
                 cash += amount.0;
             }
             fx.push(e);
         }
-        advance_pay(job, ctx.pay_day);
         if workday {
-            // Built-in skills only reach the table (validated); a failure leaves the mark out.
-            let _ = mind.practise(table, &job.occupation, ctx.end_minute);
+            let hours = job
+                .shift
+                .map_or(0.0, |s| f64::from(s.len(ctx.day_min)) / 60.0);
+            // Built-in skills only reach the table (validated); a failure leaves the hours out.
+            let _ = mind.practise(table, &job.occupation, hours);
         }
     }
     // Other incomes (each from its payer).
@@ -206,35 +196,18 @@ pub fn background_day_in(
             rent_missed = rent_owed(h, ctx.day).0 > 0;
         }
     }
+    let own_mood = temper(&mind.nature);
     feel_day(
         mind,
-        ctx.temper,
+        own_mood,
         ctx.end_minute,
         ctx.eaten,
         ctx.missed,
         rent_missed,
         &ctx.cfg.mood,
     );
-    // Sleep: growth from the day's marks with the keyed dice of the full policy.
-    let gains = grow_on_sleep_keyed(
-        &mut mind.marks,
-        &mut mind.learned,
-        &ctx.sheet,
-        ctx.dice,
-        ctx.pid,
-        ctx.end_minute,
-    );
-    // [NEW, optional] s07 8.10: unused learned levels above the derived level decay toward it (a no-op
-    // unless `cfg.skills.decay`). Run after growth, so a skill grown tonight (marked, hence used at
-    // end_minute) is spared. The derived sheet is the job's occupation and tenure without the learned
-    // overlay; bad tenure leaves the pass out.
-    let (occ, years) = econ
-        .job
-        .as_ref()
-        .map_or((None, None), |j| (Some(j.occupation.as_str()), j.years));
-    if let Ok(derived) = derived_sheet_in(table, ctx.seed, ctx.pid, occ, years) {
-        mind.decay_skills(&derived, ctx.end_minute, ctx.cfg);
-    }
+    // Sleep makes the hours of the day last.
+    let gains = mind.sleep(ctx.end_minute);
     DaySummary {
         pid: ctx.pid,
         day: ctx.day,
@@ -255,9 +228,9 @@ pub fn background_day_in(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mind::mood::temper;
-    use crate::person::fixtures::SHOP;
-    use crate::person::money::Accounts;
+    use crate::person::fixtures::{PLENTY, SHOP};
+    use crate::person::money::{main_ware, Accounts};
+    use crate::person::trades::work_in_kg;
     use crate::person::work::{start_econ, StartEcon};
     use crate::person::{apply_batch, total_cash};
     use std::collections::BTreeMap;
@@ -267,8 +240,6 @@ mod tests {
     fn a_month_in_background() {
         let cfg = MindConfig::default();
         let seed = WorldSeed(11);
-        let cal = WeekCalendar::of_seed(seed);
-        let dice = DiceSource::new(seed, we_checks::DiceScope::Daily);
         let hirer = Party::Place(PlaceId(60));
         let mut people: BTreeMap<PersonId, Econ> = BTreeMap::new();
         let mut minds: BTreeMap<PersonId, MindState> = BTreeMap::new();
@@ -306,18 +277,17 @@ mod tests {
                         day: LocalDay(d),
                         pay_day: LocalDay(d + 1),
                         end_minute: (d + 1) * 1440,
-                        cal: &cal,
-                        temper: temper(seed, pid),
-                        sheet: SkillSheet::base(),
-                        dice: &dice,
+                        day_min: 1440,
                         works: true,
                         pays_rent: true,
+                        pay: PLENTY,
                         shop: SHOP,
                         eaten: 3,
                         missed: 0,
                         cfg: &cfg,
                     };
                     let mut e = people[&pid].clone();
+                    e.job.as_mut().unwrap().owed_s += 28_800.0;
                     let mut m = minds[&pid].clone();
                     let sum = background_day(&mut e, &mut m, &ctx);
                     let fx = sum.effects.clone();
@@ -374,8 +344,6 @@ mod tests {
     fn poor_person_goes_hungry() {
         let cfg = MindConfig::default();
         let seed = WorldSeed(2);
-        let cal = WeekCalendar::of_seed(seed);
-        let dice = DiceSource::new(seed, we_checks::DiceScope::Daily);
         let pid = PersonId(1);
         let mut e = Econ::default();
         let mut m = MindState::fresh(seed, pid, 0);
@@ -385,12 +353,10 @@ mod tests {
             day: LocalDay(3),
             pay_day: LocalDay(4),
             end_minute: 4 * 1440,
-            cal: &cal,
-            temper: temper(seed, pid),
-            sheet: SkillSheet::base(),
-            dice: &dice,
+            day_min: 1440,
             works: true,
             pays_rent: true,
+            pay: PLENTY,
             shop: SHOP,
             eaten: 0,
             missed: 3,
@@ -407,8 +373,6 @@ mod tests {
     fn a_farmer_without_money_is_paid_in_food() {
         let cfg = MindConfig::default();
         let seed = WorldSeed(4);
-        let cal = WeekCalendar::of_seed(seed);
-        let dice = DiceSource::new(seed, we_checks::DiceScope::Daily);
         let pid = PersonId(1);
         let s = StartEcon {
             seed,
@@ -424,10 +388,9 @@ mod tests {
             money: false,
             given: None,
         };
-        let mut e = start_econ(&s, &cfg.work).unwrap();
-        // The first day is paid already.
-        advance_pay(e.job.as_mut().unwrap(), LocalDay(1));
-        let (spec, grams) = e.job.as_ref().unwrap().food.clone().unwrap();
+        let e = start_econ(&s, &cfg.work).unwrap();
+        let spec = main_ware().unwrap().clone();
+        let grams = (28_800.0 / work_in_kg(&spec).unwrap() * 1000.0) as u32;
         let mut people: BTreeMap<PersonId, Econ> = [(pid, e)].into_iter().collect();
         let mut acc = Accounts::default();
         let mut mind = MindState::fresh(seed, pid, 0);
@@ -438,18 +401,18 @@ mod tests {
                 day: LocalDay(d),
                 pay_day: LocalDay(d + 1),
                 end_minute: (d + 1) * 1440,
-                cal: &cal,
-                temper: temper(seed, pid),
-                sheet: SkillSheet::base(),
-                dice: &dice,
+                day_min: 1440,
                 works: true,
                 pays_rent: true,
+                pay: PLENTY,
                 shop: SHOP,
                 eaten: 3,
                 missed: 0,
                 cfg: &cfg,
             };
-            let sum = background_day(people.get_mut(&pid).unwrap(), &mut mind, &ctx);
+            let econ = people.get_mut(&pid).unwrap();
+            econ.job.as_mut().unwrap().owed_s = 28_800.0;
+            let sum = background_day(econ, &mut mind, &ctx);
             assert_eq!(
                 (sum.meals, sum.hungry_meals, sum.wage),
                 (3, 0, Money::ZERO),
@@ -471,11 +434,9 @@ mod tests {
     }
 
     #[test]
-    fn a_day_kept_from_work_leaves_no_mark() {
+    fn a_day_kept_from_work_teaches_nothing() {
         let cfg = MindConfig::default();
         let seed = WorldSeed(11);
-        let cal = WeekCalendar::of_seed(seed);
-        let dice = DiceSource::new(seed, we_checks::DiceScope::Daily);
         let pid = PersonId(1);
         let s = StartEcon {
             seed,
@@ -492,10 +453,7 @@ mod tests {
             given: None,
         };
         let econ = start_econ(&s, &cfg.work).unwrap();
-        let day = (0..7)
-            .map(LocalDay)
-            .find(|d| cal.is_workday(*d, econ.job.as_ref().unwrap().workdays))
-            .unwrap();
+        let day = LocalDay(0);
         let run = |works: bool| {
             let (mut e, mut m) = (econ.clone(), MindState::fresh(seed, pid, 0));
             let ctx = BackgroundCtx {
@@ -504,12 +462,10 @@ mod tests {
                 day,
                 pay_day: LocalDay(day.0 + 1),
                 end_minute: (day.0 + 1) * 1440,
-                cal: &cal,
-                temper: temper(seed, pid),
-                sheet: SkillSheet::base(),
-                dice: &dice,
+                day_min: 1440,
                 works,
                 pays_rent: true,
+                pay: PLENTY,
                 shop: SHOP,
                 eaten: 3,
                 missed: 0,
@@ -519,7 +475,7 @@ mod tests {
             (
                 sum.worked,
                 sum.skill_gains.is_empty(),
-                m.used.contains_key(&SkillId::CRAFT),
+                m.hours.contains_key(&SkillId::CRAFT),
             )
         };
         assert_eq!(run(false), (false, true, false));
@@ -529,10 +485,14 @@ mod tests {
 
     #[test]
     fn meals_fall_in_the_day_and_can_be_missed() {
-        assert_eq!(meal_minutes(3, 1440), [420, 780, 1140]);
-        assert_eq!(meal_minutes(1, 1440), [780]);
-        assert_eq!(meal_minutes(3, 2880), [840, 1560, 2280]);
-        assert!(meal_minutes(0, 1440).is_empty());
+        let of = |meals| Waking {
+            meals,
+            ..Waking::default()
+        };
+        assert_eq!(meal_minutes(&of(3), 1440), [460, 780, 1100]);
+        assert_eq!(meal_minutes(&of(1), 1440), [780]);
+        assert_eq!(meal_minutes(&of(3), 2880), [920, 1560, 2200]);
+        assert!(meal_minutes(&of(0), 1440).is_empty());
         for (last, missed) in [(960, 0), (959, 1), (600, 1), (599, 2), (239, 3)] {
             assert_eq!(
                 meals_missed(&[420, 780, 1140], last, 1440),
@@ -540,50 +500,5 @@ mod tests {
                 "last meal at {last}"
             );
         }
-    }
-
-    /// s07 8.10 is wired into the background day: with the switch on, a learned level left unused for one
-    /// half-life (5 years) halves its excess over the derived level; with the default (off) it stays.
-    #[test]
-    fn background_day_runs_skill_decay_when_enabled() {
-        let seed = WorldSeed(2);
-        let cal = WeekCalendar::of_seed(seed);
-        let dice = DiceSource::new(seed, we_checks::DiceScope::Daily);
-        let pid = PersonId(1);
-        let year = we_core::time::STD_YEAR_MIN;
-        let base = SkillSheet::base().level(SkillId::MELEE);
-        let day = |cfg: &MindConfig| {
-            let mut e = Econ::default();
-            let mut m = MindState::fresh(seed, pid, 0);
-            m.learned.insert(SkillId::MELEE, base + 40);
-            let ctx = BackgroundCtx {
-                seed,
-                pid,
-                day: LocalDay(5 * 365),
-                end_minute: 5 * year,
-                pay_day: LocalDay(5 * 365 + 1),
-                cal: &cal,
-                temper: temper(seed, pid),
-                sheet: SkillSheet::base(),
-                dice: &dice,
-                works: true,
-                pays_rent: true,
-                shop: SHOP,
-                eaten: 0,
-                missed: 3,
-                cfg,
-            };
-            background_day(&mut e, &mut m, &ctx);
-            m
-        };
-        let off = MindConfig::default();
-        assert!(!off.skills.decay);
-        let m = day(&off);
-        assert_eq!(m.learned[&SkillId::MELEE], base + 40);
-        let mut on = MindConfig::default();
-        on.skills.decay = true;
-        let m = day(&on);
-        assert_eq!(m.learned[&SkillId::MELEE], base + 20);
-        assert_eq!(m.skills_m, 5 * year);
     }
 }

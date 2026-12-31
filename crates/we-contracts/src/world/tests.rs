@@ -137,6 +137,7 @@ fn species() -> SpeciesProfile {
         run: false,
         swim: true,
         dig: false,
+        mind: MindCard::default(),
     }
 }
 
@@ -171,6 +172,7 @@ fn conditions() -> PlanetConditions {
         green_land_from: None,
         minds_from: Some(CosmicYear(4.0e9)),
         life_until: None,
+        dyings: 1.0,
         fingerprint: Hash128([7; 16]),
         air_gas_constant: 270.0,
         air_cp_j_kg_k: 950.0,

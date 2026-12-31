@@ -13,11 +13,11 @@ pub struct Known {
 pub const KNOWN: &[Known] = &[
     Known {
         flow: "cash: world > person",
-        reason: "wages and pensions of employers and payers outside the simulated people; only their net is kept (Accounts::world_cash)",
+        reason: "what a newcomer brings along, and pensions of payers outside the simulated people; only their net is kept (Accounts::world_cash). Wages come out of the till of the settlement, which holds what was paid into it",
     },
     Known {
         flow: "cash: person > world",
-        reason: "shops, landlords and dues outside the simulated people; the coins go back to where the wages come from",
+        reason: "losses and dues to nobody who is modelled; shops, landlords and builders are paid into the till of the settlement",
     },
     Known {
         flow: "food *: world > person",

@@ -50,12 +50,6 @@ fn physics_matches_python_reference() {
     );
     close(
         &mut bad,
-        quake::quake_rate_above(5.0),
-        1584.891607568711,
-        "quake_rate_above[5]",
-    );
-    close(
-        &mut bad,
         quake::rupture_equivalent_radius_km(5.0),
         2.581814667008373,
         "rupture_equivalent_radius_km[5]",
@@ -121,12 +115,6 @@ fn physics_matches_python_reference() {
         quake::mean_slip_m(6.5),
         0.3333803580408324,
         "mean_slip_m[6.5]",
-    );
-    close(
-        &mut bad,
-        quake::quake_rate_above(6.5),
-        50.10981164574543,
-        "quake_rate_above[6.5]",
     );
     close(
         &mut bad,
@@ -198,12 +186,6 @@ fn physics_matches_python_reference() {
     );
     close(
         &mut bad,
-        quake::quake_rate_above(8.0),
-        1.5355586281958056,
-        "quake_rate_above[8]",
-    );
-    close(
-        &mut bad,
         quake::rupture_equivalent_radius_km(8.0),
         65.45232280972347,
         "rupture_equivalent_radius_km[8]",
@@ -269,12 +251,6 @@ fn physics_matches_python_reference() {
         quake::mean_slip_m(9.2),
         11.110663858599855,
         "mean_slip_m[9.2]",
-    );
-    close(
-        &mut bad,
-        quake::quake_rate_above(9.2),
-        0.01359779804284722,
-        "quake_rate_above[9.2]",
     );
     close(
         &mut bad,
@@ -423,21 +399,9 @@ fn physics_matches_python_reference() {
     );
     close(
         &mut bad,
-        volcano::vei_rate_above(2.0),
-        0.1,
-        "vei_rate_above[2]",
-    );
-    close(
-        &mut bad,
         volcano::vei_volume_km3(2.0),
         0.001,
         "vei_volume_km3[2]",
-    );
-    close(
-        &mut bad,
-        volcano::vei_rate_above(4.0),
-        0.1,
-        "vei_rate_above[4]",
     );
     close(
         &mut bad,
@@ -447,21 +411,9 @@ fn physics_matches_python_reference() {
     );
     close(
         &mut bad,
-        volcano::vei_rate_above(6.0),
-        0.01,
-        "vei_rate_above[6]",
-    );
-    close(
-        &mut bad,
         volcano::vei_volume_km3(6.0),
         10.0,
         "vei_volume_km3[6]",
-    );
-    close(
-        &mut bad,
-        volcano::vei_rate_above(8.0),
-        0.00002,
-        "vei_rate_above[8]",
     );
     close(
         &mut bad,
@@ -576,24 +528,6 @@ fn physics_matches_python_reference() {
         volcano::ash_thickness_m(1000.0, 300.0),
         0.8878066985127213,
         "ash_thickness_m[1000,300]",
-    );
-    close(
-        &mut bad,
-        impact::impact_rate_above(0.05),
-        0.0008776927810913241,
-        "impact_rate_above[0.05]",
-    );
-    close(
-        &mut bad,
-        impact::impact_rate_above(1.0),
-        0.0000014,
-        "impact_rate_above[1]",
-    );
-    close(
-        &mut bad,
-        impact::impact_rate_above(10.0),
-        9.911240981377932e-9,
-        "impact_rate_above[10]",
     );
     close(
         &mut bad,
@@ -1003,105 +937,6 @@ fn local_physics_matches_python_reference() {
         volcano::ash_collapse_share(0.5, 9.80665, true, RoofClass::RcOld),
         0.3142711453016992,
         "ash_collapse_share[0.5,9.80665,true,'rc_old']",
-    );
-    close(
-        &mut bad,
-        ground::rain_exceedance(&[
-            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        ]),
-        0.0,
-        "rain_exceedance[[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]]",
-    );
-    close(
-        &mut bad,
-        ground::rain_exceedance(&[
-            5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0,
-            5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0,
-        ]),
-        1.165209951198557,
-        "rain_exceedance[[5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5]]",
-    );
-    close(
-        &mut bad,
-        ground::rain_exceedance(&[
-            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-            0.0, 0.0, 0.0, 30.0, 40.0, 10.0, 0.0,
-        ]),
-        1.8095455539309726,
-        "rain_exceedance[[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,30,40,10,0]]",
-    );
-    close(
-        &mut bad,
-        ground::landslide_p(0.0, 5.0),
-        0.0,
-        "landslide_p[0,5]",
-    );
-    close(
-        &mut bad,
-        ground::landslide_p(0.0, 25.0),
-        0.0,
-        "landslide_p[0,25]",
-    );
-    close(
-        &mut bad,
-        ground::landslide_p(0.0, 40.0),
-        0.0,
-        "landslide_p[0,40]",
-    );
-    close(
-        &mut bad,
-        ground::landslide_p(0.5, 5.0),
-        0.0,
-        "landslide_p[0.5,5]",
-    );
-    close(
-        &mut bad,
-        ground::landslide_p(0.5, 25.0),
-        0.0,
-        "landslide_p[0.5,25]",
-    );
-    close(
-        &mut bad,
-        ground::landslide_p(0.5, 40.0),
-        0.0,
-        "landslide_p[0.5,40]",
-    );
-    close(
-        &mut bad,
-        ground::landslide_p(2.0, 5.0),
-        0.0,
-        "landslide_p[2,5]",
-    );
-    close(
-        &mut bad,
-        ground::landslide_p(2.0, 25.0),
-        0.4209647017120421,
-        "landslide_p[2,25]",
-    );
-    close(
-        &mut bad,
-        ground::landslide_p(2.0, 40.0),
-        0.6321205588285577,
-        "landslide_p[2,40]",
-    );
-    close(
-        &mut bad,
-        ground::avalanche_p(10.0, 5.0, 0.0, 35.0),
-        0.0,
-        "avalanche_p[10,5,0,35]",
-    );
-    close(
-        &mut bad,
-        ground::avalanche_p(60.0, 40.0, 5.0, 38.0),
-        0.6753475326416503,
-        "avalanche_p[60,40,5,38]",
-    );
-    close(
-        &mut bad,
-        ground::avalanche_p(100.0, 80.0, 20.0, 20.0),
-        0.0,
-        "avalanche_p[100,80,20,20]",
     );
     close(
         &mut bad,

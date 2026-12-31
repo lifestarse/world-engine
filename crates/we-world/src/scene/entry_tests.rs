@@ -37,7 +37,10 @@ fn world_of(seed: u64, persons: u32) -> (Engine<MemStore>, Vec<PersonId>) {
 }
 
 fn open(e: &mut Engine<MemStore>, cast: &[PersonId]) -> Result<SceneId, SceneError> {
-    let place = e.st.whereabouts.bound_for(ActorId::Person(cast[0])).unwrap();
+    let place =
+        e.st.whereabouts
+            .bound_for(ActorId::Person(cast[0]))
+            .unwrap();
     e.open_scene(SceneSpec {
         key: SceneKey::new("t.load").unwrap(),
         kind: SceneKind::Daily,
@@ -781,41 +784,21 @@ fn refused_for_skills<T: core::fmt::Debug>(r: Result<T, SceneError>, who: Person
 
 #[test]
 fn a_person_whose_skills_cannot_be_read_is_refused_not_unskilled() {
-    type Spoil = fn(&mut Engine<MemStore>, PersonId);
-    let bad_years: Spoil = |e, who| {
-        let job = serde_json::from_value(serde_json::json!({
-            "person": who,
-            "occupation": "clerk",
-            "hirer": we_contracts::effect::Party::World,
-            "wage": 0,
-            "food": 0,
-            "period_days": 7,
-            "paid_to": 0,
-            "state": "employed",
-            "years": -1.0
-        }))
-        .unwrap();
-        e.st.people.get_mut(who).unwrap().econ.job = Some(job);
-    };
-    let unknown_skill: Spoil = |e, who| {
-        let learned = &mut e.st.people.get_mut(who).unwrap().mind.learned;
-        learned.insert(SkillId(u16::MAX), 50);
-    };
-    for spoil in [bad_years, unknown_skill] {
-        let (mut e, p) = world();
-        spoil(&mut e, p[2]);
-        // Cast at the open: no scene, nobody is held.
-        refused_for_skills(open(&mut e, &p[..3]), p[2]);
-        assert!(e.scenes.is_empty());
-        assert!(p
-            .iter()
-            .all(|x| e.st.people.get(*x).unwrap().scene_held.is_none()));
-        // Admitted later: the scene goes on without him.
-        let id = open(&mut e, &p[..2]).unwrap();
-        refused_for_skills(e.admit(id, p[2]), p[2]);
-        assert_eq!(e.scenes[&id].scene.actors.len(), 2);
-        assert!(e.st.people.get(p[2]).unwrap().scene_held.is_none());
-    }
+    let (mut e, p) = world();
+    let now = e.st.now.minute().0;
+    let mind = &mut e.st.people.get_mut(p[2]).unwrap().mind;
+    mind.set_level(SkillId(u16::MAX), 50, now);
+    // Cast at the open: no scene, nobody is held.
+    refused_for_skills(open(&mut e, &p[..3]), p[2]);
+    assert!(e.scenes.is_empty());
+    assert!(p
+        .iter()
+        .all(|x| e.st.people.get(*x).unwrap().scene_held.is_none()));
+    // Admitted later: the scene goes on without him.
+    let id = open(&mut e, &p[..2]).unwrap();
+    refused_for_skills(e.admit(id, p[2]), p[2]);
+    assert_eq!(e.scenes[&id].scene.actors.len(), 2);
+    assert!(e.st.people.get(p[2]).unwrap().scene_held.is_none());
 }
 
 /// An open scene in which a controlled person has begun to sweep himself down: 90 s of work

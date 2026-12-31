@@ -8,7 +8,7 @@ use we_contracts::effect::{Effect, FactRef, KnowSource};
 use we_contracts::keys::VerbKey;
 use we_contracts::lump::Sink;
 use we_contracts::scales::MemorySource;
-use we_mind::mind::mood::{remember, MemoryEvent};
+use we_mind::mind::mood::MemoryEvent;
 
 impl<S: EventStore> Engine<S> {
     /// Applies the contract effects of an act done at once to the world state.
@@ -441,20 +441,17 @@ impl<S: EventStore> Engine<S> {
                 );
                 continue;
             };
-            let Some(events) = self
+            let Some(mind) = self
                 .st
                 .people
                 .get_mut(who)
                 .filter(|p| p.core.alive)
-                .map(|p| &mut p.mind.events)
+                .map(|p| &mut p.mind)
             else {
                 continue;
             };
             let from = since.minute().0;
-            if events
-                .iter()
-                .any(|e| e.kind == kind && e.who == Some(by) && e.m >= from)
-            {
+            if (mind.events.iter()).any(|e| e.kind == kind && e.who == Some(by) && e.m >= from) {
                 continue;
             }
             let m = at.minute().0;
@@ -465,7 +462,7 @@ impl<S: EventStore> Engine<S> {
                 weight: 1,
                 dp: 0,
             };
-            remember(events, seen, m, &self.or.mind.mood);
+            mind.note(seen, m, &self.or.mind.mood);
             let deed = format!(
                 "saw.{}.{}",
                 n.class.as_str(),
@@ -713,6 +710,8 @@ impl<S: EventStore> Engine<S> {
         self.forget_cuts(&acts);
         self.work_fields(at, day);
         self.tend_herds();
+        self.tell_plants();
+        self.keep_herds(at);
         self.far_ground(day);
         match acts.registry.families() {
             Ok(fams) => {

@@ -87,6 +87,7 @@ fn three_days_deterministic() {
         kind: BoundaryKind::Subduction,
         sea: true,
         length_km: 100.0,
+        stores_nm_yr: 2e19,
         along: 0.0,
     }];
     site.volcanoes = vec![VolcanoSource {
@@ -940,6 +941,51 @@ fn an_hour_without_its_pressure_is_not_stepped() {
         (0.0, None),
         "an hour without its pressure is not stepped as the Earth's"
     );
+}
+
+/// A slope of 35 degrees lets go under a storm and not under the same storm again: what went down must gather first.
+#[test]
+fn a_storm_brings_a_slope_down_once() {
+    let site = Site {
+        up_deg: 35.0,
+        ..Site::flat(Biome::Grassland)
+    };
+    let storm = day_of(HazardHour {
+        rain_mm: 12.0,
+        ..hour(15.0, 95.0)
+    });
+    let slides = |hours: &[HazardHour], site: &Site, days: i64| -> (u32, HazardState) {
+        let mut st = new_state();
+        let mut n = 0;
+        for d in 0..days {
+            let t = no_tables();
+            for e in step(
+                &mut st,
+                site,
+                &t,
+                hours,
+                &MonthClimate::default(),
+                d,
+                &dice(4),
+            ) {
+                if let HazardKind::Landslide { n: k, .. } = e.data {
+                    n += k;
+                }
+            }
+        }
+        (n, st)
+    };
+    let (few, _) = slides(&storm, &site, 3);
+    assert!(few > 5, "{few}");
+    let (more, st) = slides(&storm, &site, 60);
+    assert!(more < few + few / 2 + 5, "{few} and then {more}");
+    assert!((0.05..0.6).contains(&st.slid.expect("looked at")));
+    let gentle = Site {
+        up_deg: 12.0,
+        ..site.clone()
+    };
+    assert_eq!(slides(&storm, &gentle, 30).0, 0);
+    assert_eq!(slides(&day_of(hour(15.0, 60.0)), &site, 30).0, 0);
 }
 
 #[test]

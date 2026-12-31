@@ -442,11 +442,9 @@ impl ScenePorts {
             .unwrap_or_default();
         let traits = s
             .actors
-            .keys()
-            .filter_map(|a| {
-                a.person()
-                    .map(|p| (*a, we_mind::mind::traits::traits_of(s.seed, p)))
-            })
+            .iter()
+            .filter(|(a, _)| a.person().is_some())
+            .map(|(a, x)| (*a, x.traits.unwrap_or_default()))
             .collect();
         let stress = s.morale.stress.clone();
         let morale = s.morale.config.clone().unwrap_or_default();

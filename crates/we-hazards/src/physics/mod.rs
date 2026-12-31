@@ -6,6 +6,7 @@
 //! carry `[unverified]`.
 
 pub mod blast;
+pub mod bursts;
 pub mod climate;
 pub mod epidemic;
 pub mod geo;
@@ -21,6 +22,7 @@ pub mod volcano;
 mod golden;
 
 pub use blast::*;
+pub use bursts::*;
 pub use climate::*;
 pub use epidemic::*;
 pub use geo::*;

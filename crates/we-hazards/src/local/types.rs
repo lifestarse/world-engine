@@ -251,6 +251,12 @@ pub struct HazardState {
     /// little for a front. None = nobody looked: that of the fuel model of the biome.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub load_kg_m2: Option<f64>,
+    /// \[NEW\] Share of the hollows of the slope whose soil has gone down and has not gathered again. None = nobody looked:
+    /// what the storms of the place left (`day::step_day`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slid: Option<f64>,
+    /// \[NEW\] Share of the snow paths over the settlement that let go of the snow of these days.
+    pub snow_gone: f64,
     /// \[NEW\] Share of the open country that burnt since the ground was last told (`HazardLedger::take_burnt`).
     pub burnt: f64,
 }
@@ -275,6 +281,8 @@ impl Default for HazardState {
             today: DaySummary::default(),
             route_store: 0.0,
             load_kg_m2: None,
+            slid: None,
+            snow_gone: 0.0,
             burnt: 0.0,
         }
     }

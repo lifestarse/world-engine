@@ -390,7 +390,6 @@ fn a_commute_records_the_undecided_mud_or_snow_once() {
         p.ext.home = Some(home);
         let job = p.econ.job.as_mut().expect("a cook has a job");
         job.place = Some(work);
-        job.workdays = we_mind::person::work::WeekMask(0x7f);
         job.shift =
             we_mind::person::work::Shift::new(day_minutes / 3, day_minutes / 3 * 2, day_minutes);
         crate::effects::apply_effects(

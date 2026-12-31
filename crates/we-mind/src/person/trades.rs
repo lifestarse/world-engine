@@ -1,12 +1,15 @@
-//! \[NEW\] What a shift of a trade brings forth, and what the wares of a settlement cost. Work rates come from the
-//! recipes of the crafts, so a shift and a craft act take the same time for the same thing; what has no recipe has its
-//! own rate in `data/trades.json` \[unverified\].
+//! \[NEW\] What the work of a trade brings forth, and what the wares and the food of a settlement cost: the seconds of
+//! work in them. Work rates come from the recipes of the crafts, so a trade and a craft act take the same time for the
+//! same thing; what comes out of the fields and the ore has its rate in `market.json` of we-contracts, the rest in
+//! `data/trades.json` \[A\].
 use crate::error::{MindError, MindResult};
-use crate::person::money::SitePrices;
+use crate::person::money::{main_ware, SitePrices};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use we_contracts::keys::SpecKey;
+use we_contracts::larder::market;
+use we_contracts::makeup;
 use we_core::units::Money;
 
 const TRADES_JSON: &str = include_str!("../../data/trades.json");
@@ -45,6 +48,9 @@ pub struct Work {
     pub seconds: f64,
     /// Wares it takes, kg for each kg made. What is no ware the trade brings itself.
     pub takes: BTreeMap<SpecKey, f64>,
+    /// What the trade brings itself and somebody dug or reaped (`MarketData::work_s_kg`), kg for each kg made: no store
+    /// holds it, but the buyer pays the work in it.
+    pub brings: BTreeMap<SpecKey, f64>,
 }
 
 #[derive(Deserialize)]
@@ -60,11 +66,11 @@ struct Rate {
 #[serde(deny_unknown_fields)]
 struct TradesFile {
     store_days: f64,
-    month_work_s: f64,
     wares: BTreeMap<SpecKey, Ware>,
     works: BTreeMap<SpecKey, Rate>,
     trades: BTreeMap<String, Vec<SpecKey>>,
     field: Vec<String>,
+    herd: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -91,11 +97,11 @@ struct Recipes {
 
 struct Trades {
     store_days: f64,
-    month_work_s: f64,
     wares: BTreeMap<SpecKey, Ware>,
     works: BTreeMap<SpecKey, Work>,
     trades: BTreeMap<String, Vec<Work>>,
     field: Vec<String>,
+    herd: Vec<String>,
 }
 
 /// The rate of a craft recipe: that of the thing itself, or of what is fired to become it.
@@ -110,15 +116,17 @@ fn by_recipe(
         None => (row, 1.0),
     };
     let kg = made.mass_kg? * share;
-    let mut takes: BTreeMap<SpecKey, f64> = BTreeMap::new();
+    let (mut takes, mut brings) = (BTreeMap::new(), BTreeMap::new());
     for input in &made.inputs {
-        let ware = input
-            .mat_any
-            .iter()
-            .filter_map(|m| SpecKey::new(m.as_str()).ok())
-            .find(|m| wares.contains_key(m));
-        if let Some(ware) = ware {
+        let any = || {
+            let keys = input.mat_any.iter();
+            keys.filter_map(|m| SpecKey::new(m.as_str()).ok())
+        };
+        let raw = &market().work_s_kg;
+        if let Some(ware) = any().find(|m| wares.contains_key(m)) {
             *takes.entry(ware).or_default() += input.kg / kg;
+        } else if let Some(stuff) = any().find(|m| raw.contains_key(m)) {
+            *brings.entry(stuff).or_default() += input.kg / kg;
         }
     }
     Some(Work {
@@ -126,13 +134,24 @@ fn by_recipe(
         kg,
         seconds: made.work_s?,
         takes,
+        brings,
     })
 }
 
 fn parse() -> Result<Trades, String> {
     let f: TradesFile = serde_json::from_str(TRADES_JSON).map_err(|e| e.to_string())?;
     let r: Recipes = serde_json::from_str(RECIPES_JSON).map_err(|e| e.to_string())?;
-    let mut works = BTreeMap::new();
+    let raw = market().work_s_kg.iter().map(|(spec, seconds)| {
+        let work = Work {
+            makes: spec.clone(),
+            kg: 1.0,
+            seconds: *seconds,
+            takes: BTreeMap::new(),
+            brings: BTreeMap::new(),
+        };
+        (spec.clone(), work)
+    });
+    let mut works: BTreeMap<SpecKey, Work> = raw.collect();
     for (spec, rate) in f.works {
         let work = match (rate.kg, rate.seconds) {
             (Some(kg), Some(seconds)) => Some(Work {
@@ -140,6 +159,7 @@ fn parse() -> Result<Trades, String> {
                 kg,
                 seconds,
                 takes: rate.takes,
+                brings: BTreeMap::new(),
             }),
             _ => by_recipe(&spec, &f.wares, &r.recipes),
         }
@@ -160,11 +180,11 @@ fn parse() -> Result<Trades, String> {
     }
     Ok(Trades {
         store_days: f.store_days,
-        month_work_s: f.month_work_s,
         wares: f.wares,
         works,
         trades,
         field: f.field,
+        herd: f.herd,
     })
 }
 
@@ -191,9 +211,20 @@ pub fn store_days() -> f64 {
     data().store_days
 }
 
-/// What a trade makes; empty for those who serve, and for work in the fields (`in_fields`).
+/// What a trade makes; empty for those who serve, and for work in the fields and with the beasts (`in_fields`,
+/// `in_herds`).
 pub fn works(occupation: &str) -> &'static [Work] {
     data().trades.get(occupation).map_or(&[], Vec::as_slice)
+}
+
+/// \[NEW\] How a ware or a stuff is made; None = nobody knows.
+pub fn work(spec: &SpecKey) -> Option<&'static Work> {
+    data().works.get(spec)
+}
+
+/// \[NEW\] Whether the day of this trade goes into the beasts of the settlement: they give what they have, no rate does.
+pub fn in_herds(occupation: &str) -> bool {
+    data().herd.iter().any(|f| f == occupation)
 }
 
 /// Whether the shift of this trade is work in the fields.
@@ -201,23 +232,32 @@ pub fn in_fields(occupation: &str) -> bool {
     data().field.iter().any(|f| f == occupation)
 }
 
-/// Seconds of work in a kg, with those in what it takes.
-fn work_in_kg(spec: &SpecKey, deep: u8) -> f64 {
-    let Some(w) = data().works.get(spec).filter(|_| deep > 0) else {
-        return 0.0;
-    };
-    let own = w.seconds / w.kg;
-    own + w
-        .takes
-        .iter()
-        .map(|(i, kg)| kg * work_in_kg(i, deep - 1))
-        .sum::<f64>()
+/// Seconds of work in a kg, with those in what it takes. A food without a rate of its own takes the work of as much
+/// energy in the food people buy most: nobody gives more for it, and nobody who has it gives it for less.
+pub fn work_in_kg(spec: &SpecKey) -> Option<f64> {
+    fn deep(spec: &SpecKey, left: u8) -> Option<f64> {
+        let w = data().works.get(spec).filter(|_| left > 0)?;
+        let parts = w.takes.iter().chain(&w.brings);
+        let taken = parts.map(|(i, kg)| kg * deep(i, left - 1).unwrap_or(0.0));
+        Some(w.seconds / w.kg + taken.sum::<f64>())
+    }
+    deep(spec, DEEP).or_else(|| {
+        let feeds = |s: &SpecKey| makeup::kcal_per_kg(s.as_str());
+        let main = main_ware().filter(|_| makeup::is_food(spec.as_str()) && feeds(spec) > 0.0)?;
+        Some(deep(main, DEEP)? * feeds(spec) / feeds(main))
+    })
 }
 
 /// Works that go into a ware lie at most so deep in one another.
-const DEEP: u8 = 6;
+const DEEP: u8 = 8;
 
-/// Price of so many pieces: the work in them as a part of a paid month. At least 1.
+/// \[NEW\] The coin for so many seconds of work where a month of it brings `month`. At least 1.
+pub fn work_price(seconds: f64, month: Money) -> Money {
+    let price = month.0.max(0) as f64 * seconds / market().month_work_s;
+    Money((price.ceil() as i64).max(1))
+}
+
+/// Price of so many pieces: the work in them. At least 1.
 pub fn ware_price(spec: &str, count: u32, p: SitePrices) -> MindResult<Money> {
     let unknown = || MindError::UnknownKey {
         scale: "Good",
@@ -225,9 +265,8 @@ pub fn ware_price(spec: &str, count: u32, p: SitePrices) -> MindResult<Money> {
     };
     let row = ware(spec).ok_or_else(unknown)?;
     let key = SpecKey::new(spec).map_err(|_| unknown())?;
-    let work = work_in_kg(&key, DEEP) * row.unit_kg * f64::from(count);
-    let price = p.ref_income.0.max(0) as f64 * work / data().month_work_s;
-    Ok(Money((price.ceil() as i64).max(1)))
+    let work = work_in_kg(&key).ok_or_else(unknown)? * row.unit_kg * f64::from(count);
+    Ok(work_price(work, p.ref_income))
 }
 
 #[cfg(test)]
@@ -238,9 +277,33 @@ mod tests {
     fn the_table_holds_and_a_ware_costs_the_work_in_it() {
         assert!(!works("weaver").is_empty() && works("priest").is_empty());
         assert!(in_fields("farmer"));
+        assert!(in_herds("herder") && works("herder").is_empty());
         let p = SitePrices::normal(Money(9000));
         let price = |s: &str| ware_price(s, 1, p).unwrap().0;
         assert!(price("cloak") > price("cloth") && price("cloth") > price("firewood"));
         assert!(ware_price("gold", 1, p).is_err());
+        // The buyer of a knife pays the iron in it too.
+        let knife = &works("smith")[0];
+        let own = knife.seconds / knife.kg;
+        assert!(work_in_kg(&knife.makes).unwrap() > 1.5 * own && !knife.brings.is_empty());
+    }
+
+    #[test]
+    fn every_food_costs_the_work_in_it() {
+        let of = |s: &str| work_in_kg(&SpecKey::new(s).unwrap()).unwrap();
+        let feeds = |s: &str| of(s) / makeup::kcal_per_kg(s);
+        for spec in makeup::data().specs.keys() {
+            if makeup::is_food(spec) && makeup::kcal_per_kg(spec) > 0.0 {
+                assert!(of(spec) > 0.0, "{spec}");
+            }
+        }
+        // What is made of a food costs more than the food in it; meat is dearer to eat than grain.
+        assert!(of("flour") > of("grain") && of("butter") > 20.0 * of("milk"));
+        assert!(feeds("meat") > 2.0 * feeds("grain") && feeds("portion") > feeds("groceries"));
+        // The coin of a month has the work of a month in it.
+        let coin = &market().coin;
+        let month = market().month_pay();
+        let work = month.0 as f64 * coin.unit_kg * of(coin.metal.as_str());
+        assert!((work / market().month_work_s - 1.0).abs() < 1e-3);
     }
 }

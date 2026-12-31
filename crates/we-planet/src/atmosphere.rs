@@ -4,8 +4,8 @@ use crate::carbon::{self, Carbon, Ground, Laid, Settled};
 use crate::dawn::{self, Dawn, Scene, Step};
 use crate::overrides::PlanetOverrides;
 use crate::records::*;
-use crate::stellar::{carries_carbon, crust_made, Glow};
-use we_core::math::{self, clamp, powf, sqrt};
+use crate::stellar::{carries_carbon, crust_made, field_ut, open_sky, Glow};
+use we_core::math::{self, clamp, powf};
 use we_core::rng::SeqRng;
 
 /// Water saturation vapour pressure, bar (Clausius-Clapeyron, L = 40.66 kJ/mol).
@@ -26,8 +26,8 @@ pub fn boiling_k(p_bar: f64) -> f64 {
     }
 }
 
-/// CO2 condensation limit, bar.
-pub fn co2_cap(t_k: f64) -> f64 {
+/// Pressure of carbon dioxide over its own frost, bar.
+fn over_frost(t_k: f64) -> f64 {
     1.013
         * math::exp(clamp(
             3138.0 * (1.0 / 194.7 - 1.0 / t_k.max(60.0)),
@@ -36,8 +36,44 @@ pub fn co2_cap(t_k: f64) -> f64 {
         ))
 }
 
+/// \[A\] The poles are colder than the mean of the ground by so much where there is no air, K; air carries heat to them, and
+/// so much of it halves that, bar. The Earth: 31 K, Mars: 62 K.
+const POLES_COLDER: (f64, f64) = (62.0, 0.9);
+
+/// \[NEW\] Of `free` bar of carbon dioxide what stays gas under `p_other` bar of other air: frost falls where the ground is
+/// coldest, and the less air is left the colder the poles get, so thin air falls out down to what stands over the frost of
+/// its poles (Leighton & Murray 1966).
+pub fn unfrozen_co2(free: f64, t_k: f64, p_other: f64) -> f64 {
+    let mut gas = free;
+    for _ in 0..12 {
+        let pole = t_k - POLES_COLDER.0 / (1.0 + (p_other + gas) / POLES_COLDER.1);
+        let next = over_frost(pole);
+        if next >= gas {
+            break;
+        }
+        gas = next;
+    }
+    gas
+}
+
 /// Mean heat of the ground at which ice begins to whiten a planet with a sea, and at which it covers it whole, K.
 const ICE: (f64, f64) = (272.0, 247.0);
+
+/// \[A\] Little water freezes out at the poles and leaves the rest of the ground bare: so much of it, bar, whitens half.
+const ICE_WHITENS: f64 = 3.0;
+
+/// \[A\] Ground without water: dark rock where there is no air, and how much brighter the dust makes it that wind grinds and rusts
+/// (the Moon 0.12, Mars 0.25); half of that comes with so much air, bar.
+const BARE_GROUND: (f64, f64, f64) = (0.12, 0.13, 0.002);
+/// \[A\] Thin air keeps no heat from day to night and from belt to belt. What is hot shines more than what is cold saves, so the mean
+/// stands lower than the light has it, by such a part at most, half of it at so much air, bar.
+const UNEVEN: (f64, f64) = (0.04, 0.05);
+
+/// Part of the heat by the light that is left on the mean of an uneven ground.
+fn evened(p_bar: f64) -> f64 {
+    let x = p_bar / UNEVEN.1;
+    1.0 - UNEVEN.0 / (1.0 + x * x)
+}
 
 /// Output of the grey radiative balance at a trial temperature.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -58,10 +94,12 @@ fn veil(t: f64, p_bg: f64, pco2: f64, wet: bool, p_ocean: f64, ch4: f64) -> Radi
         (0.0, 0.0)
     };
     let p = p_bg + pco2 + pv;
-    let tco2 = 0.2 * math::ln(1.0 + pco2 / 1e-4) + 0.5 * pco2;
+    // The lines of the gas widen as other air knocks at it, so what they hold back goes by the root of the pressure.
+    let tco2 = 0.2 * math::ln(1.0 + pco2 / 1e-4 * math::sqrt(p)) + 0.5 * pco2;
     let tau = (tco2 + th2o + 80.0 * ch4) * 0.05f64.max(if p > 0.0 { powf(p, 0.2) } else { 0.05 });
     let alb = if wet {
-        let ice = clamp((ICE.0 - t) / (ICE.0 - ICE.1), 0.0, 1.0);
+        let ice =
+            clamp((ICE.0 - t) / (ICE.0 - ICE.1), 0.0, 1.0) * p_ocean / (p_ocean + ICE_WHITENS);
         // ice-albedo + steam clouds
         0.30 + 0.32 * ice
             + if t > 330.0 {
@@ -70,7 +108,8 @@ fn veil(t: f64, p_bg: f64, pco2: f64, wet: bool, p_ocean: f64, ch4: f64) -> Radi
                 0.0
             }
     } else {
-        0.15 + 0.55 * 1.0f64.min(p / 30.0) // thick dry air is bright
+        let (rock, dust, half) = BARE_GROUND;
+        rock + dust * p / (p + half) + 0.45 * 1.0f64.min(p / 30.0) // thick dry air is bright
     };
     Radiative {
         t: 0.0,
@@ -97,7 +136,7 @@ pub fn radiative(
     let r = veil(t, p_bg, pco2, wet, p_ocean, ch4);
     let teq = BLACK_K * powf(s * (1.0 - r.albedo), 0.25);
     Radiative {
-        t: teq * powf(1.0 + 0.75 * r.tau, 0.25),
+        t: teq * powf(1.0 + 0.75 * r.tau, 0.25) * evened(r.p_total),
         ..r
     }
 }
@@ -105,7 +144,7 @@ pub fn radiative(
 /// Does the ground at `t` get warmer: the sign of [`radiative`] less `t`, without its roots.
 fn warms(t: f64, s: f64, p_bg: f64, pco2: f64, wet: bool, p_ocean: f64, ch4: f64) -> bool {
     let r = veil(t, p_bg, pco2, wet, p_ocean, ch4);
-    let rel = t / BLACK_K;
+    let rel = t / BLACK_K / evened(r.p_total);
     s * (1.0 - r.albedo) * (1.0 + 0.75 * r.tau) > rel * rel * rel * rel
 }
 
@@ -188,6 +227,9 @@ const BARE: f64 = 0.25;
 const EARTH_CO2: f64 = 2.8e-4;
 const BY_CO2: f64 = 0.3;
 
+/// Light over which no pole is ever cold enough for frost of carbon dioxide, the Earth = 1.
+const FROST_MAY_STAY: f64 = 0.8;
+
 /// Light at which a sea boils away, the Earth = 1 (Kopparapu et al. 2013).
 pub const BOILS_AT: f64 = 1.107;
 
@@ -231,9 +273,9 @@ impl Inventory {
         clamp(l.holds(p), l.least, l.most)
     }
 
-    /// Pressure of carbon dioxide over a sea; what the cold does not let stay gas is frost.
-    pub fn wet_co2(&self, t: f64) -> f64 {
-        self.laid.pressure(self.wet_free(t)).min(co2_cap(t))
+    /// Pressure of carbon dioxide over a sea under `p_bg` bar of other air; what the cold does not let stay gas is frost.
+    fn wet_co2(&self, t: f64, p_bg: f64) -> f64 {
+        unfrozen_co2(self.laid.pressure(self.wet_free(t)), t, p_bg)
     }
 
     /// \[NEW\] The climate under a cover, and the cover that holds. One that would freeze the sea it lives by dies back
@@ -308,11 +350,16 @@ impl Inventory {
         // Under the ice: as far as the carbon has come, half way on the mean.
         let cold = |free: f64| {
             let p = l.pressure(free);
-            rest_between(&mut |t| warmed(t, p.min(co2_cap(t))), 30.0, ICE.1, 20)
+            rest_between(
+                &mut |t| warmed(t, unfrozen_co2(p, t, p_bg)),
+                30.0,
+                ICE.1,
+                20,
+            )
         };
         let half = 0.5 * (freezes + breaks);
         let t = cold(half.min(l.most));
-        if half >= l.most || l.pressure(half) > co2_cap(t) {
+        if half >= l.most || unfrozen_co2(l.pressure(half), t, p_bg) < l.pressure(half) {
             // The carbon does not suffice, or it falls as frost: this ice does not break.
             return (cold(l.most), l.most);
         }
@@ -326,24 +373,26 @@ impl Inventory {
         let mut state = WaterState::None;
         if p_ocean > 0.05 && s < BOILS_AT {
             // an ocean can condense
-            let f = |t: f64| warms(t, s, p_bg, self.wet_co2(t), true, p_ocean, ch4);
+            let f = |t: f64| warms(t, s, p_bg, self.wet_co2(t, p_bg), true, p_ocean, ch4);
             let usable: Vec<f64> = rests(f, fine)
                 .into_iter()
-                .filter(|&r| r < boiling_k(p_bg + self.wet_co2(r) + p_ocean.min(0.8 * es_bar(r))))
+                .filter(|&r| {
+                    r < boiling_k(p_bg + self.wet_co2(r, p_bg) + p_ocean.min(0.8 * es_bar(r)))
+                })
                 .collect();
             if let Some(&root) = usable
                 .iter()
                 .min_by(|a, b| (*a - 288.0).abs().total_cmp(&(*b - 288.0).abs()))
             {
                 // Does the heat come back by itself while the carbon stands? Weathering is far slower than ice.
-                let pc = self.wet_co2(root);
+                let pc = self.wet_co2(root, p_bg);
                 let nudged = radiative(root + 0.5, s, p_bg, pc, true, p_ocean, ch4).t;
                 let (t, free) = if nudged < root + 0.5 {
                     (root, self.wet_free(root))
                 } else {
                     self.freeze_and_thaw(p_bg, ch4)
                 };
-                let pc = self.laid.pressure(free).min(co2_cap(t));
+                let pc = unfrozen_co2(self.laid.pressure(free), t, p_bg);
                 let r = radiative(t, s, p_bg, pc, true, p_ocean, ch4);
                 if !(r.p_total < 0.00612 && t > 273.15) {
                     state = if t > ICE.1 {
@@ -377,12 +426,20 @@ impl Inventory {
         let mut t = 300.0;
         for _ in 0..12 {
             let f = |tt: f64| {
-                let pc = free.min(co2_cap(tt));
+                let pc = unfrozen_co2(free, tt, p_bg + remnant);
                 warms(tt, s, p_bg + remnant, pc, false, 0.0, ch4)
             };
-            t = hottest_rest(f, fine).unwrap_or_else(|| {
+            // The tilt of a planet wanders, and once in a while its poles get so cold that the air falls out there. Where the
+            // ground is then cold enough to keep the frost, it does not rise again.
+            let fallen = if s < FROST_MAY_STAY {
+                let coldest = rests(f, fine).into_iter().next();
+                coldest.filter(|&tt| unfrozen_co2(free, tt, p_bg + remnant) < free)
+            } else {
+                None
+            };
+            t = fallen.or_else(|| hottest_rest(f, fine)).unwrap_or_else(|| {
                 // Dry air hardly asks how warm the ground is: hotter than any heat that was tried.
-                let pc = free.min(co2_cap(300.0));
+                let pc = unfrozen_co2(free, 300.0, p_bg + remnant);
                 radiative(300.0, s, p_bg + remnant, pc, false, 0.0, ch4).t
             });
             let sat = es_bar(t);
@@ -393,7 +450,7 @@ impl Inventory {
             remnant = remnant.min(sat); // excess vapour condenses and is lost
             free = burnt;
         }
-        let pc = free.min(co2_cap(t));
+        let pc = unfrozen_co2(free, t, p_bg + remnant);
         remnant = remnant.min(es_bar(t));
         let r = radiative(t, s, p_bg + remnant, pc, false, 0.0, ch4);
         if state == WaterState::Steam && t < boiling_k(r.p_total) {
@@ -413,6 +470,83 @@ impl Inventory {
     }
 }
 
+/// \[A\] The hard light of a young star blows off so much air at the light and the pull of the Earth, bar/Gyr; where the wind of the
+/// star reaches all of the air it takes twice as much again, and a field leaves it only the caps of the poles. By the sixth power of the speed of escape it comes to some 1.4 bar for Mars over its
+/// life (Jakosky et al. 2018) and next to nothing for the Earth. What is blown off goes by the light and not by how much
+/// air there is, so thin air is lost whole. And water that goes with each bar of air, bar.
+const BLOWN_GYR: f64 = 0.026;
+const WATER_BLOWN: f64 = 8.0;
+const BY_WIND: f64 = 2.0;
+/// Part of the sky of the Earth that lies open to the wind.
+const EARTH_OPEN: f64 = 0.1;
+/// A star like the Sun shines hard for so long, Gyr, and then ever less by such a power of its age (Ribas et al. 2005).
+const HARD_GYR: f64 = 0.1;
+const HARD_FADES: f64 = 1.23;
+
+/// Hard light of a star of this age, Gyr, against that when it was young.
+fn hard_light(t: f64) -> f64 {
+    powf((t / HARD_GYR).max(1.0), -HARD_FADES)
+}
+
+/// Small stars stay restless for long: their hard light against that of the Sun at the same light.
+fn restless(mass_sun: f64) -> f64 {
+    if mass_sun < 0.6 {
+        powf(0.6 / mass_sun, 2.0)
+    } else {
+        1.0
+    }
+}
+
+/// \[NEW\] The wind of a star at a planet with such a light, against that at the Earth today: it is driven by what makes the hard light.
+pub fn star_wind(flux_earth: f64, mass_sun: f64, age_gyr: f64) -> f64 {
+    flux_earth * restless(mass_sun) * hard_light(age_gyr) / hard_light(EARTH_GYR)
+}
+const EARTH_GYR: f64 = 4.57;
+
+/// The sum of [`hard_light`] up to an age, Gyr.
+fn hard_light_till(t: f64) -> f64 {
+    let p = HARD_FADES - 1.0;
+    t.min(HARD_GYR) + HARD_GYR / p * (1.0 - powf((t / HARD_GYR).max(1.0), -p))
+}
+
+/// \[NEW\] What the star has blown off at each age: it goes as its hard light, and by how much of the sky the field leaves open.
+struct Blown {
+    /// Ends of the steps, Gyr, what was gone by then, bar, and what goes in the step for each unit of [`hard_light`].
+    steps: Vec<(f64, f64, f64)>,
+}
+
+impl Blown {
+    /// `gyr` is what goes at the light of a young star with the field of the Earth, bar/Gyr, `open` the part of the sky that lies
+    /// open at an age. The steps are short in youth.
+    fn count(gyr: f64, age: f64, open: &dyn Fn(f64) -> f64) -> Blown {
+        const STEPS: u32 = 16;
+        let mut steps: Vec<(f64, f64, f64)> = Vec::new();
+        let (mut from, mut gone) = (0.0, 0.0);
+        for k in 1..=STEPS {
+            let till = age * math::powi(f64::from(k) / f64::from(STEPS), 3);
+            let bare = (open(0.5 * (from + till)) - EARTH_OPEN).max(0.0) / (1.0 - EARTH_OPEN);
+            let rate = gyr * (1.0 + BY_WIND * bare);
+            gone += rate * (hard_light_till(till) - hard_light_till(from));
+            steps.push((till, gone, rate));
+            from = till;
+        }
+        Blown { steps }
+    }
+    fn step(&self, t: f64) -> (f64, f64, f64) {
+        let i = self.steps.partition_point(|s| s.0 < t);
+        self.steps[i.min(self.steps.len() - 1)]
+    }
+    /// All that was gone by an age, bar.
+    fn till(&self, t: f64) -> f64 {
+        let (end, gone, rate) = self.step(t);
+        (gone - rate * (hard_light_till(end) - hard_light_till(t))).max(0.0)
+    }
+    /// What goes at an age, bar/Gyr.
+    fn at(&self, t: f64) -> f64 {
+        self.step(t).2 * hard_light(t)
+    }
+}
+
 /// Atmosphere (stream "atmosphere"). Draw order: uniform(ln 0.3, ln 3) for N2, the same for CO2. \[NEW\] Life and all
 /// that comes from it, oxygen and methane, are told by [`dawn::tell`] with its own stream.
 pub fn make_atmosphere(
@@ -426,14 +560,19 @@ pub fn make_atmosphere(
     let g_rel = body.gravity_ms2 / crate::consts::G_E; // the inventories are given at the reference gravity
     let age = star.age_gyr;
     let v_rel = body.escape_kms / 11.186;
-    let xuv = if star.mass_sun < 0.6 {
-        powf(0.6 / star.mass_sun, 2.0)
-    } else {
-        1.0
-    }; // active M dwarfs
-    let loss = 0.03 * sqrt(body.flux_earth) * xuv / powf(v_rel.max(0.05), 6.0)
-        * if inner.dynamo { 1.0 } else { 3.0 }
-        / 4.5;
+    let xuv = restless(star.mass_sun);
+    let glow = Glow::of(star, ov.rad_factor);
+    let per_glow = inner.heat_flow_w_m2 / glow.at(age).max(f64::MIN_POSITIVE);
+    let heat = |t: f64| per_glow * glow.at(t);
+    let core_r = inner.core_radius_fraction;
+    let blown = Blown::count(
+        BLOWN_GYR * body.flux_earth * xuv / powf(v_rel.max(0.05), 6.0),
+        age,
+        &|t| {
+            let field = field_ut(body, core_r, inner.plate_tectonics, heat(t));
+            open_sky(field, star_wind(body.flux_earth, star.mass_sun, t))
+        },
+    );
     let fn_s = math::exp(rng.range_f64(math::ln(0.3), math::ln(3.0)));
     let fc_s = math::exp(rng.range_f64(math::ln(0.3), math::ln(3.0)));
     let fnn = ov.n2_factor.unwrap_or(fn_s);
@@ -444,19 +583,20 @@ pub fn make_atmosphere(
         body.gravity_ms2,
         body.area_km2,
     );
-    let retained = |t: f64| math::exp(-loss * t);
+    // Nitrogen and argon that are still there, and the water, against what there was.
+    let retained = |t: f64| {
+        let bar = blown.till(t);
+        math::exp(-bar / (0.78 * fnn * g_rel * g_rel).max(1.0e-9))
+    };
+    let sea = |t: f64| (water - WATER_BLOWN * blown.till(t)).max(0.0);
     let argon = |t: f64| 0.0093 * g_rel * g_rel * retained(t) * clamp(t / 4.5, 0.2, 2.0);
     let nitrogen = |t: f64| 0.78 * fnn * g_rel * g_rel * retained(t);
     // The star brightens as in `we_astro::stars::stage_light`; the ground cools as its elements decay.
     let light = |t: f64| 1.0 / (1.0 + 0.4 * (1.0 - t / star.main_sequence_gyr / 0.457));
-    let glow = Glow::of(star, ov.rad_factor);
-    let per_glow = inner.heat_flow_w_m2 / glow.at(age).max(f64::MIN_POSITIVE);
-    let heat = |t: f64| per_glow * glow.at(t);
-    let core_r = inner.core_radius_fraction;
     let useful = dawn::usable_light(star.teff_k);
     let light_at = |t: f64| body.flux_earth * light(t) / light(age);
     let land_at = |t: f64| {
-        let depth_m = water * retained(t) * 1.0e5 / (1000.0 * body.gravity_ms2);
+        let depth_m = sea(t) * 1.0e5 / (1000.0 * body.gravity_ms2);
         crate::relief::land_above(depth_m, body.gravity_g, inner.plate_tectonics)
     };
     // The planet at an age, Gyr, with its carbon and with a cover on its land or without; the snapshot is one of them.
@@ -466,7 +606,7 @@ pub fn make_atmosphere(
             s,
             age: t,
             laid,
-            p_ocean: water * retained(t), // bar of water column
+            p_ocean: sea(t), // bar of water column
             land: land_at(t),
             cover: if covered {
                 let v_out = clamp(heat(t) / 0.087, 0.2, 5.0);
@@ -485,8 +625,9 @@ pub fn make_atmosphere(
             plates: inner.plate_tectonics,
             land: land_at(t),
             gravity: g_rel,
-            loss,
-            water_bar: water * retained(t),
+            blown_gyr: blown.at(t),
+            other_bar: nitrogen(t) + argon(t),
+            water_bar: sea(t),
             mild: light_at(t) < BOILS_AT,
         }
     };
@@ -548,7 +689,13 @@ pub fn make_atmosphere(
     let mut dawn = if ov.photosynthesis == Some(true) && first.state == WaterState::Liquid {
         Dawn::of_earth(age, ov.o2_bar.unwrap_or(0.0))
     } else {
-        dawn::tell(luck, age, ov.photosynthesis != Some(false), &scene)
+        dawn::tell(
+            luck,
+            age,
+            ov.photosynthesis != Some(false),
+            ov.neighbour_life_gyr,
+            &scene,
+        )
     };
     let covered = dawn.at(Step::LandCover).is_some();
     let mut fin = if dawn.o2_bar > 0.0 || dawn.ch4_bar > 0.0 {
@@ -619,7 +766,7 @@ pub fn make_atmosphere(
         t_boil_k: boiling_k(total),
         water_state: fin.state,
         surface_water_km3: if fin.p_ocean > 0.0 {
-            body.water_fraction * body.mass_earth * crate::consts::M_E / 1e12 * retain
+            body.water_fraction * body.mass_earth * crate::consts::M_E / 1e12 * sea(age) / water
         } else {
             0.0
         },

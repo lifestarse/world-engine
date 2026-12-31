@@ -554,16 +554,13 @@ pub(super) fn a_skip_of_many_short_days_is_far() {
 pub(super) fn after_a_skip_people_stand_where_the_hour_has_them() {
     use we_mind::person::work::on_shift;
     let mut seen = (0, 0);
-    // Noon of two days of the week, so that one of them is a workday.
+    // Two noons and a night.
     for (seed, minute, days) in
         (74..78).flat_map(|seed| [(seed, 180, 40), (seed, 720, 40), (seed, 720, 43)])
     {
         let mut e = bare(seed, 12);
         let site = e.info.home_site;
-        let (clock, cal) = (
-            e.st.sites.get(site).expect("home site").clock(e.st.epoch),
-            we_sim::time::week_calendar(e.seed),
-        );
+        let clock = e.st.sites.get(site).expect("home site").clock(e.st.epoch);
         let field = e.graphs[&site].keys["field"];
         for pid in e.st.residents(site) {
             assert!(put(&mut e.st, ActorId::Person(pid), field));
@@ -593,7 +590,7 @@ pub(super) fn after_a_skip_people_stand_where_the_hour_has_them() {
                 .econ
                 .job
                 .as_ref()
-                .filter(|j| on_shift(j, &cal, lt.day, lt.minute, lt.day_minutes));
+                .filter(|j| on_shift(j, lt.minute, lt.day_minutes));
             let work = job.and_then(|j| j.place).filter(|w| *w != home);
             let stands = e.st.whereabouts.bound_for(ActorId::Person(pid));
             if let Some(work) = work.filter(|_| !e.cannot_walk(ActorId::Person(pid), end)) {

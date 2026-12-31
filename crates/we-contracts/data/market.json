@@ -3,9 +3,18 @@
  "stall_days": 2,
  "throw_at": "rotten",
  "sells": {
-  "groceries": {"price_x": 1.0, "share": 0.8},
-  "grain": {"price_x": 0.8, "share": 0.2}
+  "groceries": {"share": 0.8},
+  "grain": {"share": 0.2}
  },
  "cookshop": "portion",
- "cook_way": ["boil", "bake", "roast"]
+ "cook_way": ["boil", "bake", "roast"],
+ "month_work_s": 633600,
+ "workday_s": 28800,
+ "work_s_kg": {
+  "grain": 2700,
+  "iron": 40000,
+  "copper": 120000
+ },
+ "coin": {"metal": "copper", "unit_kg": 0.00005},
+ "house": {"work_s": 8640000, "life_days": 9125}
 }

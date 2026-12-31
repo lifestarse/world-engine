@@ -15,7 +15,7 @@ use std::sync::Arc;
 use we_body::animals::{blood_pace, cold_pace, fits_gape, Country, Medium as Way};
 use we_body::needs::kleiber_kcal_day;
 use we_body::thermal::COAT_OPEN;
-use we_contracts::animals::{table, Web, PLACES, WATER};
+use we_contracts::animals::{table, Web, INLAND_WATER, PLACES, WATER};
 pub use we_contracts::animals::{DEAD, DRIFT, FLESH, FOODS, GREEN, HAS, RICH};
 use we_contracts::plants::lies;
 use we_contracts::world::PlanetConditions;
@@ -29,14 +29,15 @@ pub const LIFE_TREE_DOMAIN: Domain = Domain("cosmos.life.tree");
 
 /// \[A\] Branches of moving bodies that are followed at once; each stands for [KIN] kinds much like it.
 const BRANCHES: usize = 96;
-/// \[A\] Kinds that share the food of a branch. With it the heaviest kind of one tree in ten weighs four tonnes and more
-/// at the growth of the Earth; the heaviest beasts there weighed some ten.
+/// \[A\] Kinds that share the food of a branch. With it the heaviest kind of the land weighs over 300 kg in one tree of
+/// twenty and up to five tonnes; that of the Earth, some ten, is rarer here than it should be.
 const KIN: f64 = 3000.0;
 /// Fewer bodies than this do not last: the middle of 212 kinds (Traill et al. 2007).
 const LEAST_BODIES: f64 = 4169.0;
-/// \[A\] Mean time a kind lasts, years: between beasts (1 to 2.5 million) and animals of all sorts (5 to 10 million).
-const KIND_LASTS_YEARS: f64 = 4.0e6;
-/// Epochs between two great dyings on the mean: 100 million years, as the five of the Earth in 500 million.
+/// \[A\] Mean time a branch lasts, years. A kind lasts 1 to 10 million; a branch of thousands of like kinds, in which others come
+/// for those that go, lasts as the families of beasts do.
+const KIND_LASTS_YEARS: f64 = 3.0e7;
+/// Epochs between two great dyings on the mean, on the Earth: 100 million years, as the five of the Earth in 500 million.
 const DYING_EPOCHS: f64 = 50.0;
 /// Part of the kinds that a great dying ends (three quarters and more at each of the five of the Earth); of bodies ten times
 /// heavier than the middle a tenth more \[A\].
@@ -52,8 +53,8 @@ const FIRST_COMES: f64 = 0.15;
 /// \[A\] Within a kind bodies differ, and in the million years until it parts those that eat better leave more young: so many
 /// new makes come up in turn, each moves so many traits, and a make spreads when its bodies eat no less than the others at the
 /// table of today, or by luck when they eat less by a part of this order. Nothing looks further than that table. With these
-/// numbers a line that gains by it grows a thousandfold in some 20 million years, as the beasts did after the last great dying
-/// (Smith et al. 2010).
+/// numbers the heaviest of the land grows forty to four hundred times in 20 million years after a great dying; the beasts of
+/// the Earth grew a thousandfold (Smith et al. 2010).
 const MAKES: usize = 16;
 const TRAITS_MOVED: usize = 3;
 const LUCK: f64 = 0.02;
@@ -69,8 +70,10 @@ const DECADES: f64 = 8.0;
 
 /// Brain of a beast of 70 kg, kg (Jerison 1973: 0.12 g for each g^(2/3) of body); the quotient of a kind is against it.
 const BRAIN_AT_70_KG: f64 = 0.204;
-/// The natural logarithm of 70.
+/// The natural logarithm of 70, its cube root, and that of the mass, kg, at which the skin breathes for half of a body \[A\].
 const LN_70: f64 = 4.248_495_242_049_359;
+const LONG_70: f64 = 4.121_285_299_808_557;
+const LONG_SKIN: f64 = 0.046_415_888_336_127_79;
 /// What a kg of brain burns in a day, kcal: 11.2 W (Mink et al. 1981).
 const BRAIN_KCAL_DAY: f64 = 231.0;
 /// \[A\] A brain is paid twice: burnt, and grown in a longer childhood.
@@ -93,15 +96,42 @@ const LIMBS_COST: f64 = 0.03;
 /// needs much of its brain for itself.
 const MIND_BRAIN_KG: f64 = 0.4;
 const MIND_QUOTIENT: f64 = 3.0;
+/// The places at a table: those of a card ([PLACES]), of which [WATER] is the salt sea, and the fresh water of the land.
+const SITES: usize = PLACES + 1;
+const FRESH: usize = PLACES;
+/// \[A\] Salt leaks out of a body in fresh water and has to be pumped back; who goes from one water to the other keeps the
+/// pumps for both.
+const PUMPS_FRESH: f64 = 0.03;
+const PUMPS_BOTH: f64 = 0.4;
+/// \[A\] How often a kind is cut in two at each place, against the open sea: by mountains, deserts and straits on the land,
+/// where it flies over them less, and in fresh water every river is an island. The sea grows as much as the land of the Earth
+/// and has a sixth of its kinds (May 1994); a quarter of the kinds of the waters live in the fresh.
+const CUT_UP: [f64; SITES] = [1.0, 2.0, 2.0, 1.5, 4.0];
+/// \[A\] What is rich is small, and so is what of the dead can be digested: fruit, seeds, grubs and rot are picked one by one,
+/// and a day has room for so much of them, kcal. So the great live on leaves (Jarman 1974) or on flesh.
+const PICKED_KCAL_DAY: f64 = 1.0e5;
+/// \[A\] A herd eats one ground bare and has to walk on: what that adds for all of a herd that burns so much in a day, kcal
+/// (three hundred bison), and it goes with the root of what they burn.
+const HERD_WALKS: f64 = 0.1;
+const HERD_KCAL_DAY: f64 = 1.0e7;
+/// \[A\] What parasites and sickness take of a kind when all it meets are of its kind, against what it keeps. They live on the
+/// common one: the more of its like the more of them, more in a herd, and a part of it more where all bodies are copies of one
+/// mother and what opens one opens all (Hamilton 1980).
+const SICK: f64 = 1.0;
+const SICK_COPIES: f64 = 0.15;
 /// The most sapient kinds of a world that the rest of the engine is told of, the best fed first.
 pub const MINDS_MOST: usize = 3;
 
 /// Heat a beast of 1 kg loses for each degree, kcal a day, and its power of mass (Bradley and Deavers 1980).
 const LOSS_KCAL_DAY_K: f64 = 4.62;
 const LOSS_EXP: f64 = 0.574;
-/// A bare skin loses 3.5 times that, the thickest fur 0.4 (a naked man feels cold below 28 C, a fox of the ice below -40).
-const BARE_LOSS: f64 = 3.5;
-const FUR_KEEPS: f64 = 0.114;
+/// \[A\] The part of the longest hair of their size those beasts wear: a bare skin of a man's mass loses 3.5 times as much as
+/// they do, the thickest fur 0.4 (a naked man feels cold below 28 C, a fox of the ice below -40).
+const FUR_WORN: f64 = 0.32;
+/// \[A\] The longest fur, clo (hair of 5 cm holds the air that makes a clo in 4.5 mm), and what a body of 1 kg could wear of it if
+/// it were not too long for him: hair longer than half of the thickness of its body it could not move in.
+const FUR_CLO: f64 = 11.0;
+const FUR_CLO_AT_1_KG: f64 = 6.9;
 /// \[A\] What a bare skin and the still air on it keep off, clo.
 const BARE_CLO: f64 = 1.4;
 /// \[A\] How much warmer than the year its warm season is, K, and its part of the year.
@@ -109,8 +139,8 @@ const WARM_SEASON_K: f64 = 10.0;
 const WARM_SEASON: f64 = 0.25;
 /// \[A\] Water cools that much more.
 const WATER_COOLS: f64 = 2.5;
-/// \[A\] What clothes made by hands keep, as fur: with it the range of the bare human is that of the template.
-const CLOTHES: f64 = 0.5;
+/// \[A\] What clothes made by hands keep, clo: with it the range of the bare human is that of the template.
+const CLOTHES_CLO: f64 = 2.7;
 /// Warm blood, C.
 const BLOOD_C: f64 = 37.0;
 /// Freezing point of sea water, C.
@@ -164,6 +194,8 @@ pub struct Ground {
     /// The epoch of the first moving bodies, and that of the green land.
     pub movers: i64,
     pub green: Option<i64>,
+    /// How often great dyings come, the Earth = 1.
+    pub dyings: f64,
 }
 
 impl Ground {
@@ -182,6 +214,7 @@ impl Ground {
             on_land_kg: c.land_growth_kg_yr,
             movers: epoch(c.movers_from)?,
             green: epoch(c.green_land_from),
+            dyings: c.dyings,
         })
     }
     fn country(&self) -> Country {
@@ -217,6 +250,8 @@ pub struct Traits {
     pub ln_kg: f64,
     /// How far it lives out of the water.
     pub dry: f64,
+    /// How much of its life in the water is in the salt water of the sea.
+    pub salt: f64,
     pub lungs: f64,
     /// How far it lives under the ground.
     pub digs: f64,
@@ -254,6 +289,7 @@ impl Traits {
         Traits {
             ln_kg: math::ln(FIRST_KG),
             dry: 0.0,
+            salt: 1.0,
             lungs: 0.0,
             digs: 0.0,
             wing: 0.0,
@@ -280,7 +316,7 @@ impl Traits {
         let part = |r: &mut SeqRng, x: f64| (x + 0.08 * r.normal()).clamp(0.0, 1.0);
         let mut t = self.clone();
         for _ in 0..TRAITS_MOVED {
-            match r.below(27) {
+            match r.below(28) {
                 0 => t.dry = part(r, t.dry),
                 1 => t.lungs = part(r, t.lungs),
                 2 => t.digs = part(r, t.digs),
@@ -317,6 +353,7 @@ impl Traits {
                     t.food[from] -= part;
                     t.food[to] += part;
                 }
+                20 => t.salt = part(r, t.salt),
                 n => {
                     let s = &mut t.senses[(n as usize) % 8];
                     *s = (*s + 1.5 * r.normal()).max(0.0);
@@ -344,6 +381,13 @@ impl Traits {
     pub fn on_land(&self) -> bool {
         self.dry >= 0.5
     }
+    /// \[A\] It can live in the salt water of a sea, and in the fresh water of the land; some can in both.
+    pub fn at_sea(&self) -> bool {
+        !self.on_land() && self.salt > 0.25
+    }
+    pub fn in_rivers(&self) -> bool {
+        !self.on_land() && self.salt < 0.75
+    }
     /// It has wings and a pair of limbs to bear them.
     pub fn flies(&self) -> bool {
         self.on_land() && self.wing >= HAS && self.pairs > self.free
@@ -358,14 +402,15 @@ impl Traits {
         0.4 * climbs.max(self.wing) / (1.0 + self.kg() * g / CLIMBS_KG)
     }
     /// The parts of its life in each place.
-    fn lives(&self, g: f64) -> [f64; PLACES] {
+    fn lives(&self, g: f64) -> [f64; SITES] {
         let above = self.above(g);
         let below = 1.0 - above;
         [
-            1.0 - self.dry,
+            (1.0 - self.dry) * self.salt,
             self.dry * below * (1.0 - self.digs),
             self.dry * below * self.digs,
             self.dry * above,
+            (1.0 - self.dry) * (1.0 - self.salt),
         ]
     }
     /// Pairs of limbs it walks or swims with.
@@ -393,28 +438,50 @@ impl Traits {
     pub fn hold(&self) -> f64 {
         self.grip * if self.free > 0 { 1.0 } else { 0.3 }
     }
+    /// How many new makes of it come up in an epoch. What two bodies found their young have together; among copies of one
+    /// mother each find stays in its own line \[A\].
+    fn makes(&self) -> usize {
+        if self.sexes == SexSystem::Unisex {
+            MAKES / 3
+        } else {
+            MAKES
+        }
+    }
+    /// What parasites and sickness leave of its food when `part` of all that is eaten is eaten by its kind.
+    fn hale(&self, part: f64) -> f64 {
+        let copies = if self.sexes == SexSystem::Unisex {
+            SICK_COPIES
+        } else {
+            0.0
+        };
+        let meets = 0.5 + 0.5 * company(self.herd());
+        1.0 / (1.0 + SICK * meets * (math::sqrt(part.clamp(0.0, 1.0)) + copies))
+    }
     pub fn thinks(&self) -> bool {
         self.brain_kg() >= MIND_BRAIN_KG && self.quotient() >= MIND_QUOTIENT
     }
 
-    /// Heat lost for each degree, kcal a day, with a coat as thick as coat.
-    fn loss(&self, coat: f64) -> f64 {
-        LOSS_KCAL_DAY_K
-            * math::exp(self.ln_kg * LOSS_EXP)
-            * BARE_LOSS
-            * math::powf(FUR_KEEPS, coat)
+    /// The thickest fur a body of its size can wear, clo.
+    fn fur_most_clo(&self) -> f64 {
+        (FUR_CLO_AT_1_KG * math::exp(self.ln_kg / 3.0)).min(FUR_CLO)
+    }
+
+    /// Heat lost for each degree, kcal a day, in a fur of so many clo.
+    fn loss(&self, clo: f64, fur_most: f64) -> f64 {
+        LOSS_KCAL_DAY_K * math::exp(self.ln_kg * LOSS_EXP) * (BARE_CLO + FUR_WORN * fur_most)
+            / (BARE_CLO + clo)
             * (1.0 + (WATER_COOLS - 1.0) * (1.0 - self.dry))
             * (1.0 - 0.5 * self.digs * self.dry)
     }
 
     /// \[NEW\] What its fur keeps off beyond a bare skin, clo.
     pub fn coat_clo(&self) -> f64 {
-        BARE_CLO * (math::powf(FUR_KEEPS, -self.coat) - 1.0)
+        self.coat * self.fur_most_clo()
     }
 
     /// Heat it can get rid of in air of `t_c` without giving water for it, kcal a day, with its fur opened as a body opens it.
-    fn sheds(&self, t_c: f64) -> f64 {
-        self.loss(0.0) / (1.0 + COAT_OPEN * self.coat_clo() / BARE_CLO) * (BLOOD_C - t_c).max(0.0)
+    fn sheds(&self, t_c: f64, fur_most: f64) -> f64 {
+        self.loss(COAT_OPEN * self.coat * fur_most, fur_most) * (BLOOD_C - t_c).max(0.0)
     }
 
     /// What it burns at rest against warm blood.
@@ -434,11 +501,12 @@ impl Traits {
     pub fn warmth_c(&self, here: f64) -> (f64, f64) {
         let web = &table().web;
         let coat = if self.thinks() && self.on_land() && self.hold() >= 0.5 {
-            self.coat.max(CLOTHES)
+            self.coat_clo().max(CLOTHES_CLO)
         } else {
-            self.coat
+            self.coat_clo()
         };
-        let least = BLOOD_C - 1.5 * kleiber_kcal_day(self.kg()) / self.loss(coat);
+        let least =
+            BLOOD_C - 1.5 * kleiber_kcal_day(self.kg()) / self.loss(coat, self.fur_most_clo());
         let most = 40.0 - 8.0 * self.coat * self.dry;
         let mix = |warm: f64, cold: f64| self.warm * warm + (1.0 - self.warm) * cold;
         let (low, high) = (
@@ -457,11 +525,27 @@ struct Worth {
     /// Part of its new flesh that hunters do not get, 0 to 1: who dies otherwise lies there for the eaters of the dead.
     safe: f64,
     /// The parts of its life in each place.
-    lives: [f64; PLACES],
+    lives: [f64; SITES],
     need_kcal_yr: f64,
     costs: f64,
     /// Part of its food that becomes new flesh.
     grows: f64,
+    /// How fast it is where it hunts and is hunted.
+    swift: f64,
+}
+
+/// \[A\] How much of the use of others a herd of so many gives: half of it in one of six.
+pub(super) fn company(herd: f64) -> f64 {
+    let others = herd - 1.0;
+    others / (others + 5.0)
+}
+
+/// \[A\] What a day teaches a body: hands to try with, others to learn from, parents who have time for each of the young, a
+/// quick blood and a brain to keep it.
+pub(super) fn learnt(hold: f64, company: f64, ln_litter: f64, pace: f64, quotient: f64) -> f64 {
+    BRAIN_GAIN * (0.4 + 0.6 * hold) * (0.5 + 0.5 * company) / (1.0 + 0.25 * ln_litter)
+        * (0.5 + 0.5 * pace)
+        * math::ln_1p(quotient / 0.3)
 }
 
 /// None = it cannot stand, fly or breathe there, or a day of search brings less than it costs.
@@ -485,25 +569,35 @@ fn value(g: &Ground, web: &Web, rows: &[FoodRow; FOODS], t: &Traits) -> Option<W
     if (t.on_land() && kg > bears) || (flies && kg > g.country().heaviest_kg(Way::Air)) {
         return None;
     }
-    let pace = t.pace(web, t_c);
+    let q = t.quotient();
+    // Blood and size, worked out once.
+    let cold = web.cold_need * cold_pace(web, t_c);
+    let pace = t.warm + (1.0 - t.warm) * cold;
+    let long = math::exp(t.ln_kg / 3.0);
     let rest = kleiber_kcal_day(kg);
     let field = web.active * rest;
 
     // Costs, as parts of what a plain body of this mass burns in the open.
-    let chill =
-        (t.warm * (t.loss(t.coat) * (BLOOD_C - t_c).max(0.0) - 0.5 * field) / field).max(0.0);
+    // Who is warm by half burns by half and loses by half: a small body gains nothing by being a little warm.
+    let burns = field * pace;
+    let fur = (FUR_CLO_AT_1_KG * long).min(FUR_CLO);
+    let lost = t.warm * t.loss(t.coat * fur, fur) * (BLOOD_C - t_c).max(0.0);
+    let chill = (lost / burns - 0.5).max(0.0);
     // In the warm season it lies still for the heat it cannot get rid of, or seeks water to give for it.
-    let swelter = WARM_SEASON * t.warm * (1.0 - t.sheds(t_c + WARM_SEASON_K) / field).max(0.0);
+    let swelter =
+        WARM_SEASON * t.warm * (1.0 - t.warm * t.sheds(t_c + WARM_SEASON_K, fur) / burns).max(0.0);
     let through_gills = 1.5 * t.warm * (1.0 - t.lungs) * wet;
-    let brain = BRAIN_PAID * BRAIN_KCAL_DAY * t.brain_kg() / field;
+    let brain_kg = BRAIN_AT_70_KG * long * long / (LONG_70 * LONG_70) * q;
+    let brain = BRAIN_PAID * BRAIN_KCAL_DAY * brain_kg / field;
     let sensing: f64 =
         0.004 * (t.senses.iter().sum::<f64>() + t.senses[Sense::Echolocation as usize]);
     let mating = match t.sexes {
-        SexSystem::Two => 0.0,
-        SexSystem::Sequential => 0.02,
-        SexSystem::Hermaphrodite => 0.03,
-        SexSystem::Three => 0.05,
-        _ => 0.08,
+        SexSystem::Unisex => 0.0,
+        SexSystem::Two => 0.04,
+        SexSystem::Sequential => 0.05,
+        SexSystem::Hermaphrodite => 0.06,
+        SexSystem::Three => 0.09,
+        _ => 0.12,
     };
     let cost = 1.0
         + chill
@@ -522,20 +616,22 @@ fn value(g: &Ground, web: &Web, rows: &[FoodRow; FOODS], t: &Traits) -> Option<W
         + 0.08 * t.digs * (0.5 * wet + g1 * dry)
         + if flies { 0.15 * g1 } else { 0.05 * t.wing }
         + 0.1 * dry * wet
+        + wet * (1.0 - t.salt) * (PUMPS_FRESH + PUMPS_BOTH * t.salt)
         + 0.012 * t.ln_herd
+        + HERD_WALKS * math::sqrt(t.herd() * field * pace / HERD_KCAL_DAY)
         + 0.01 * t.ln_litter
         + t.inside * if flies { 0.08 } else { 0.02 };
 
     // Breath: through the skin while the body is small, else by lungs or gills.
-    let skin = 1.0 / (1.0 + math::cbrt(kg / 1.0e-4));
+    let skin = 1.0 / (1.0 + long / LONG_SKIN);
     let by_air = t.lungs + (1.0 - t.lungs) * skin;
     let by_water = t.lungs + (1.0 - t.lungs) * 0.85;
     let breath = (dry * by_air + wet * by_water) * 1.238 * g.o2_bar / (g.o2_bar + 0.05);
     let walk = match t.legs() {
         _ if flies => 1.1,
         0 => 1.0 / (1.0 + 0.35 * math::sqrt(math::sqrt(kg * g1 / 0.1))),
-        // On two legs a fall is the harder the greater the weight.
-        1 => 1.0 - 0.05 * g1 * g1,
+        // On two legs a fall is the harder the higher the body and its weight (at the mass of a man 0.05 \[A\]).
+        1 => (1.0 - 0.05 * g1 * long / LONG_70).max(0.1),
         _ => 1.0,
     };
     let swim = if t.legs() > 0 { 1.0 } else { 0.95 };
@@ -561,23 +657,20 @@ fn value(g: &Ground, web: &Web, rows: &[FoodRow; FOODS], t: &Traits) -> Option<W
         })
         .sum();
     // What is told and what the limbs can do is worth what the brain makes of it; slow blood acts on less of it in a day.
-    let used = t.quotient() / (t.quotient() + HALF_USED);
+    let used = q / (q + HALF_USED);
     let told = (1.0 - math::exp(-told / 10.0)) * used * (0.3 + 0.7 * pace);
     let swift = t.swift() * used;
-    let company = t.herd() - 1.0;
-    let company = company / (company + 5.0);
+    let company = company(t.herd());
     let hold = t.hold();
-    let learnt = BRAIN_GAIN * (0.4 + 0.6 * hold) * (0.5 + 0.5 * company)
-        / (1.0 + 0.25 * t.ln_litter)
-        * (0.5 + 0.5 * pace)
-        * math::ln_1p(t.quotient() / 0.3);
+    let learnt = learnt(hold, company, t.ln_litter, pace, q);
     let skill = learnt + 0.12 * hold + if flies { 0.15 } else { 0.0 };
     // Who burns faster than cold blood does here covers more ground and is there first; it pays for that in full.
-    let quick = math::powf(pace / (web.cold_need * cold_pace(web, t_c)), FIRST_COMES);
+    let quick = math::powf(pace / cold, FIRST_COMES);
     let common =
         FULL_TABLE * quick * (1.0 + 0.25 * told) * math::sqrt(breath.max(0.0)) * moves / cost;
-    // Leaves need a gut that holds them long: it goes with the mass, the hunger with its power 3/4.
-    let gut = (0.6 * math::sqrt(math::sqrt(kg)) / pace).clamp(0.2, 1.0);
+    // Leaves need a gut that holds them long: it goes with the mass, the hunger with its power 3/4; a small mouth bites them
+    // finer, and what is fine is digested sooner \[A\].
+    let gut = (0.6 * math::powf(kg, 0.1) / pace).clamp(0.2, 1.4);
     // One gut for all it eats: made for the mean of it, it is the worse for each food the farther that lies from the mean.
     let made: f64 = rows.iter().zip(t.food).map(|(r, part)| r.gut * part).sum();
     let mut gets = [0.0; FOODS];
@@ -585,8 +678,7 @@ fn value(g: &Ground, web: &Web, rows: &[FoodRow; FOODS], t: &Traits) -> Option<W
         let own = match i {
             GREEN => gut,
             DRIFT => wet,
-            // Prey runs.
-            FLESH => 0.5 + 0.5 * swift,
+            RICH | DEAD => 1.0 / (1.0 + field * pace * cost / PICKED_KCAL_DAY),
             _ => 1.0,
         };
         let fits = 1.0 - GUT_MISFIT * (row.gut - made).abs();
@@ -605,7 +697,7 @@ fn value(g: &Ground, web: &Web, rows: &[FoodRow; FOODS], t: &Traits) -> Option<W
         * (1.0 - 0.35 * company)
         * (1.0 - 0.2 * told)
         * (1.0 - (0.05 * t.ln_litter + 0.05 * t.inside).min(0.4))
-        * (1.0 - (0.08 * math::ln_1p(t.quotient())).min(0.3));
+        * (1.0 - (0.08 * math::ln_1p(q)).min(0.3));
     Some(Worth {
         gets,
         safe: 1.0 - open / (open + DIES_ANYWAY),
@@ -613,6 +705,7 @@ fn value(g: &Ground, web: &Web, rows: &[FoodRow; FOODS], t: &Traits) -> Option<W
         need_kcal_yr: field * pace * cost * 365.25,
         costs: cost,
         grows: web.grows(t.warm),
+        swift: swift.max(0.01),
     })
 }
 
@@ -629,8 +722,9 @@ fn class_ln_kg(i: usize) -> f64 {
 struct Seat {
     /// What the kinds of like size would eat of each food if the table were full.
     asked: [f64; FOODS],
-    /// New flesh in reach of the gape of such a body.
+    /// New flesh in reach of the gape of such a body, and the same times how fast it runs.
     prey: f64,
+    runs: f64,
     /// New flesh of bodies of this size, and what the eaters of flesh whom it fits ask.
     flesh: f64,
     hunters: f64,
@@ -639,27 +733,29 @@ struct Seat {
 /// All that is eaten in an epoch, by place and size, and who asks for it.
 struct Table {
     /// Food of a class of mass, kcal digested in a year.
-    lies: [[f64; PLACES]; FOODS],
+    lies: [[f64; SITES]; FOODS],
     digests_flesh: f64,
-    seats: Vec<[Seat; PLACES]>,
+    seats: Vec<[Seat; SITES]>,
 }
 
 impl Table {
     /// Those of like size in the same place eat from one table; flesh is what the kinds grew the epoch before.
     fn laid(g: &Ground, web: &Web, rows: &[FoodRow; FOODS], green: bool, kinds: &[Kind]) -> Table {
         let kcal = web.plant_kcal_kg * DRY_G_PER_KG_C / 1000.0 / DECADES;
-        let mut lies = [[0.0; PLACES]; FOODS];
+        let mut lies = [[0.0; SITES]; FOODS];
         for (l, row) in lies.iter_mut().zip(rows) {
             for (p, x) in l.iter_mut().enumerate() {
                 let grown = match p {
                     WATER => g.in_water_kg,
-                    _ if green => g.on_land_kg,
-                    _ => 0.0,
+                    _ if !green => 0.0,
+                    FRESH => INLAND_WATER * g.on_land_kg,
+                    _ => (1.0 - INLAND_WATER) * g.on_land_kg,
                 };
-                *x = grown * kcal * row.lies[p] * row.digests;
+                let part = row.lies[if p == FRESH { WATER } else { p }];
+                *x = grown * kcal * part * row.digests;
             }
         }
-        let mut seats = vec![[Seat::default(); PLACES]; CLASSES];
+        let mut seats = vec![[Seat::default(); SITES]; CLASSES];
         for (i, class) in seats.iter_mut().enumerate() {
             for k in kinds {
                 k.sits(class_ln_kg(i), class);
@@ -682,22 +778,40 @@ impl Table {
     /// What a body like this gets for what it burns, where the others are as they are: above 1 its kind grows, below 1 it
     /// dwindles. What everybody asks for is eaten down till it feeds no more than it does; what nobody asks for lies in heaps.
     fn fares(&self, t: &Traits, w: &Worth) -> f64 {
-        self.fares_with(t, w, 0.0, &[1.0; FOODS])
+        self.fares_with(t, w, 0.0, &[1.0; FOODS], None)
     }
 
     /// The same when there are as many more of its like at the table as burn `own` kcal a year, in a land that has `here`
-    /// times as much of each food as the planet on the mean.
-    fn fares_with(&self, t: &Traits, w: &Worth, own: f64, here: &[f64; FOODS]) -> f64 {
-        self.gets(t, w, own, here).iter().sum()
+    /// times as much of each food as the planet on the mean. `from`: they are all of this kind, whose seat at the table is free
+    /// when they have left it.
+    fn fares_with(
+        &self,
+        t: &Traits,
+        w: &Worth,
+        own: f64,
+        here: &[f64; FOODS],
+        from: Option<&Kind>,
+    ) -> f64 {
+        self.gets(t, w, own, here, from).iter().sum()
     }
 
     /// The parts of `fares_with` by food.
-    fn gets(&self, t: &Traits, w: &Worth, own: f64, here: &[f64; FOODS]) -> [f64; FOODS] {
+    fn gets(
+        &self,
+        t: &Traits,
+        w: &Worth,
+        own: f64,
+        here: &[f64; FOODS],
+        from: Option<&Kind>,
+    ) -> [f64; FOODS] {
         let at = (t.ln_kg / CLASS_LN + 16.0).clamp(0.0, (CLASSES - 1) as f64 - 1.0e-9);
         let (i, up) = (at as usize, at - at.floor());
         let (low, high) = (&self.seats[i], &self.seats[i + 1]);
+        let like = from.map_or(0.0, |k| {
+            k.kcal_yr * like_size(t.ln_kg - k.traits.ln_kg) / LIKE_WIDTH
+        });
         let mut sum = [0.0; FOODS];
-        for p in 0..PLACES {
+        for p in 0..SITES {
             let there = w.lives[p];
             if there <= 0.0 {
                 continue;
@@ -716,7 +830,13 @@ impl Table {
                     };
                 if lies > 0.0 {
                     let more = own / LIKE_WIDTH * w.gets[f] * there;
-                    got[f] = w.gets[f] * lies / (lies + at(&|s| s.asked[f]) + more);
+                    let left = from.map_or(0.0, |k| like * k.worth.gets[f] * k.worth.lives[p]);
+                    let others = (at(&|s| s.asked[f]) - left).max(0.0);
+                    got[f] = w.gets[f] * lies / (lies + others + more);
+                    if f == FLESH {
+                        // Prey runs: it is a race between the two, not one against the clock.
+                        got[f] *= 2.0 * w.swift / (w.swift + at(&|s| s.runs) / at(&|s| s.prey));
+                    }
                 }
             }
             // Who is eaten before his time leaves fewer young \[A\]: at most half of them.
@@ -737,13 +857,13 @@ impl Table {
     /// How much a kind that goes over to this life burns when it has come to rest at the table, at most `most`, kcal a year.
     fn feeds(&self, t: &Traits, w: &Worth, most: f64) -> f64 {
         let all = [1.0; FOODS];
-        if self.fares_with(t, w, most, &all) >= 1.0 {
+        if self.fares_with(t, w, most, &all, None) >= 1.0 {
             return most;
         }
         let (mut lo, mut hi) = (0.0, most);
         for _ in 0..12 {
             let mid = 0.5 * (lo + hi);
-            if self.fares_with(t, w, mid, &all) >= 1.0 {
+            if self.fares_with(t, w, mid, &all, None) >= 1.0 {
                 lo = mid;
             } else {
                 hi = mid;
@@ -771,7 +891,7 @@ pub struct Kind {
 
 impl Kind {
     /// Add this kind to what bodies of a mass meet at each place.
-    fn sits(&self, ln_kg: f64, class: &mut [Seat; PLACES]) {
+    fn sits(&self, ln_kg: f64, class: &mut [Seat; SITES]) {
         let (w, over) = (&self.worth, ln_kg - self.traits.ln_kg);
         // Both spread one kind over the classes round it without making more of it.
         let like = self.kcal_yr * like_size(over) / LIKE_WIDTH;
@@ -783,6 +903,7 @@ impl Kind {
             }
             seat.flesh += like * w.grows * there;
             seat.prey += gape * there;
+            seat.runs += gape * there * w.swift;
             seat.hunters += hunts * there;
         }
     }
@@ -893,24 +1014,30 @@ impl Tree {
         self.next - 1
     }
 
-    /// Of all that is digested of each food on the land (or in the water) of the planet the part that each kind gets, in the
-    /// order of [`Tree::kinds`]. Together they get no more than there is.
+    /// Of all that is digested of each food on the land (or in the salt or the fresh water it lives in) of the planet the
+    /// part that each kind gets, in the order of [`Tree::kinds`]. Together they get no more than there is.
     pub fn takes(&self) -> Vec<[f64; FOODS]> {
         let web = &self.web;
         let green = self.ground.green.is_some_and(|g| self.last() >= g);
         let laid = Table::laid(&self.ground, web, &foods(web), green, &self.kinds);
-        let mut there = [[0.0; FOODS]; 2];
-        for (f, lies) in laid.lies.iter().enumerate() {
-            there[0][f] = DECADES * lies[WATER];
-            there[1][f] = DECADES * lies[WATER + 1..].iter().sum::<f64>();
+        let sides = [&[WATER][..], &[WATER + 1, WATER + 2, WATER + 3], &[FRESH]];
+        let of = |k: &Kind| match (k.traits.on_land(), k.traits.salt >= 0.5) {
+            (true, _) => 1,
+            (_, true) => 0,
+            _ => 2,
+        };
+        let mut there = [[0.0; FOODS]; 3];
+        for (all, places) in there.iter_mut().zip(sides) {
+            for (x, lies) in all.iter_mut().zip(&laid.lies) {
+                *x = DECADES * places.iter().map(|p| lies[*p]).sum::<f64>();
+            }
         }
-        let of = |k: &Kind| usize::from(k.traits.on_land());
         for k in &self.kinds {
             there[of(k)][FLESH] += k.kcal_yr * k.worth.grows * web.digests(FLESH);
         }
         let mut out: Vec<[f64; FOODS]> = (self.kinds.iter())
             .map(|k| {
-                let gets = laid.gets(&k.traits, &k.worth, 0.0, &[1.0; FOODS]);
+                let gets = laid.gets(&k.traits, &k.worth, 0.0, &[1.0; FOODS], None);
                 let all = there[of(k)];
                 std::array::from_fn(|f| {
                     if all[f] > 0.0 {
@@ -921,8 +1048,16 @@ impl Tree {
                 })
             })
             .collect();
-        for (side, f) in (0..2).flat_map(|s| (0..FOODS).map(move |f| (s, f))) {
-            let mine = |i: usize| of(&self.kinds[i]) == side;
+        for (side, f) in (0..3).flat_map(|s| (0..FOODS).map(move |f| (s, f))) {
+            // Who lives in both waters eats in either.
+            let mine = |i: usize| {
+                let t = &self.kinds[i].traits;
+                match side {
+                    0 => t.at_sea(),
+                    1 => t.on_land(),
+                    _ => t.in_rivers(),
+                }
+            };
             let sum: f64 = (0..out.len()).filter(|i| mine(*i)).map(|i| out[i][f]).sum();
             if sum > 1.0 {
                 for (i, x) in out.iter_mut().enumerate() {
@@ -980,7 +1115,7 @@ impl Tree {
             .sub((self.ground.lot, epoch))
             .seq();
         let green = self.ground.green.is_some_and(|g| epoch >= g);
-        let dying = r.chance(1.0 / DYING_EPOCHS);
+        let dying = r.chance((self.ground.dyings / DYING_EPOCHS).min(1.0));
         let eaten = self.mouths();
         self.greens.step(&self.ground, epoch, green, eaten, dying);
         let plants = self.greens.cards(&self.ground);
@@ -988,10 +1123,32 @@ impl Tree {
         let (web, rows) = (&self.web, &foods(&self.web));
         let table = Table::laid(&self.ground, web, rows, green, &self.kinds);
         // Two million years are thousands of lives: a kind comes near to what the table feeds.
+        let all: f64 = self.kinds.iter().map(|k| k.kcal_yr).sum();
         for k in &mut self.kinds {
-            let fares = table.fares(&k.traits, &k.worth).clamp(0.01, 100.0);
+            let hale = k.traits.hale(k.kcal_yr / all);
+            let fares = (table.fares(&k.traits, &k.worth) * hale).clamp(0.01, 100.0);
             k.grew = math::powf(fares, SETTLES);
             k.kcal_yr *= k.grew;
+        }
+
+        // Within a branch the makes that eat better leave more kinds: all of it moves on, on the food of the whole planet.
+        for k in &mut self.kinds {
+            let part = (k.kcal_yr / all).min(1.0);
+            let was = k.clone();
+            let fed = |t: &Traits, w: &Worth| {
+                table.fares_with(t, w, was.kcal_yr, &[1.0; FOODS], Some(&was)) * t.hale(part)
+            };
+            let mut fares = fed(&k.traits, &k.worth);
+            for _ in 0..k.traits.makes() {
+                let t = k.traits.born_other(&mut r);
+                let Some(w) = value(&self.ground, web, rows, &t) else {
+                    continue;
+                };
+                let f = fed(&t, &w);
+                if f >= fares || f >= fares * (1.0 - LUCK * r.normal().abs()) {
+                    (k.traits, k.worth, fares) = (t, w, f);
+                }
+            }
         }
 
         let n = self.kinds.len() as f64;
@@ -1005,7 +1162,17 @@ impl Tree {
         });
 
         let mothers = self.kinds.len();
-        let weights: Vec<f64> = self.kinds.iter().map(|k| k.grew).collect();
+        let weights: Vec<f64> = (self.kinds.iter())
+            .map(|k| {
+                k.grew
+                    * k.worth
+                        .lives
+                        .iter()
+                        .zip(CUT_UP)
+                        .map(|(l, c)| l * c)
+                        .sum::<f64>()
+            })
+            .collect();
         let mut number = 1;
         for _ in 0..(BRANCHES.saturating_sub(mothers)).min(2 * mothers) {
             // Who spreads into free places parts there oftener than who holds his own; how many he is does not count.
@@ -1016,16 +1183,16 @@ impl Tree {
             let (mut traits, mut worth) = (mother.traits.clone(), mother.worth.clone());
             // Those who are cut off fit themselves to the land they are in, not to the planet.
             let here: [f64; FOODS] = std::array::from_fn(|_| math::exp(LANDS_DIFFER * r.normal()));
-            let mut fares = table.fares_with(&traits, &worth, 0.0, &here);
-            for _ in 0..MAKES {
+            let part = (0.5 * mother.kcal_yr / all).min(1.0);
+            let mut fares = table.fares_with(&traits, &worth, 0.0, &here, None) * traits.hale(part);
+            for _ in 0..mother.traits.makes() {
                 let t = traits.born_other(&mut r);
-                let luck = 1.0 - LUCK * r.normal().abs();
                 // A body that cannot live has no young.
                 let Some(w) = value(&self.ground, web, rows, &t) else {
                     continue;
                 };
-                let f = table.fares_with(&t, &w, 0.0, &here);
-                if f >= fares * luck {
+                let f = table.fares_with(&t, &w, 0.0, &here, None) * t.hale(part);
+                if f >= fares || f >= fares * (1.0 - LUCK * r.normal().abs()) {
                     (traits, worth, fares) = (t, w, f);
                 }
             }
@@ -1081,10 +1248,11 @@ pub(crate) mod tests {
             worth: Worth {
                 gets: [0.0; FOODS],
                 safe: 0.0,
-                lives: [1.0, 0.0, 0.0, 0.0],
+                lives: [1.0, 0.0, 0.0, 0.0, 0.0],
                 need_kcal_yr: 1.0e4,
                 costs: 1.0,
                 grows: 0.1,
+                swift: 0.5,
             },
         }
     }

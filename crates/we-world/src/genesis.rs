@@ -377,30 +377,40 @@ fn first_home_with(
             &model,
             Epoch::new(start),
         )));
-        let year_days = model.calendar.days_per_year.ceil();
+        let year_days = model.calendar.days_per_year;
         let days = if year_days.is_finite() {
-            // The whole year: its worst season may be the last.
-            year_days.clamp(1.0, YEAR_DAYS_MOST) as u32
+            // Whole years, for the worst season may be the last, and as many as make up a standard year: the bodies wear and
+            // fall ill by their own time, not by the year of the planet.
+            let years = (365.25 / model.conditions.year_days).ceil().max(1.0);
+            (years * year_days).ceil().clamp(1.0, YEAR_DAYS_MOST) as u32
         } else {
             cfg.sim.max_catchup_days.max(1)
         };
         let sea = model.conditions.sea_level();
         let kind_of = |p: &SpeciesProfile| PersonKind::of(p).in_air(sea.o2_bar, sea.pressure_bar);
         // It holds the weather, not the model: the next candidate year changes the model.
-        society = society.with_climate(Arc::new(we_sim::daily::livable::Livable::new(
-            model.weather.clone(),
-            sea,
-            cfg.sim.clone(),
-            day.len,
-            bio.species
-                .iter()
-                .map(|p| (p.species_id, (kind_of(p), p.maturity_y)))
-                .collect(),
-            Box::new({
-                let planet = Arc::clone(&model.planet);
-                move |lat, lon| land_of(&planet, lat, lon)
-            }),
-        )));
+        let food = food::PlanetFood::new(
+            Arc::clone(&model.planet),
+            model.plants.clone(),
+            model.animals.clone(),
+            &bio.species,
+        );
+        society = society.with_food(Arc::new(food)).with_climate(Arc::new(
+            we_sim::daily::livable::Livable::new(
+                model.weather.clone(),
+                sea,
+                cfg.sim.clone(),
+                day.len,
+                bio.species
+                    .iter()
+                    .map(|p| (p.species_id, (kind_of(p), p.maturity_y)))
+                    .collect(),
+                Box::new({
+                    let planet = Arc::clone(&model.planet);
+                    move |lat, lon| land_of(&planet, lat, lon)
+                }),
+            ),
+        ));
         let lived = |p: &SpeciesProfile, lat: f64, lon: f64| {
             let kind = kind_of(p);
             let land = land_of(&model.planet, lat, lon);
@@ -584,8 +594,8 @@ impl WeatherOracle for ConstWeather {
 /// cannot appear in `wars` / `allies`. Years before the home year are unavailable (the
 /// simulator does not run backwards), as is a country whose capital no living state owns in that year.
 ///
-/// \[NEW\] The people of a country and of a settlement are those of the map history times what the simulator says has
-/// happened to them since (`PolityQuery::people_factor`). The simulator steps one year at a time, each with its input:
+/// \[NEW\] The map history ends with the home year; from then on the people of a settlement are those the simulator counts
+/// (`PolityQuery::settlement_people`), and those of a country are the people of its settlements. The simulator steps one year at a time, each with its input:
 /// the harvest under the weather and the cataclysms of the world, the dead and the driven out, and the battles and fines
 /// the running world has told of (`hear`).
 ///
@@ -649,7 +659,7 @@ struct YearAnswers {
     facts: BTreeMap<PolityId, Result<PolityFacts, PolityUnavailable>>,
     guards: BTreeMap<SiteId, Result<u64, PolityUnavailable>>,
     grain: BTreeMap<SiteId, Result<f64, PolityUnavailable>>,
-    moved: BTreeMap<SiteId, Result<f64, PolityUnavailable>>,
+    people: BTreeMap<SiteId, Result<we_contracts::polity::SitePeople, PolityUnavailable>>,
     societies: BTreeMap<SiteId, Result<SiteSociety, PolityUnavailable>>,
     site_years: BTreeMap<SiteId, Result<we_sim::oracles::SiteYear, PolityUnavailable>>,
 }
@@ -813,6 +823,8 @@ pub struct Roster {
 
 #[cfg(test)]
 mod tests;
+
+mod food;
 
 mod oracle_bundle;
 pub use oracle_bundle::*;

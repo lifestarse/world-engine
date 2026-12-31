@@ -1,6 +1,7 @@
 //! Ledger operations: knowers, learning, rehearsal, suspension, forgetting, beliefs, views, claim checks, engine truth and snapshots.
 
 use super::*;
+use we_contracts::world::MindCard;
 
 impl Ledger {
     pub(crate) fn stream(&self, d: Domain) -> Stream {
@@ -23,6 +24,7 @@ impl Ledger {
             actor: a,
             mem,
             tl: Timeline::of(&mem.gaps),
+            passed: mem.mark.filter(|_| !mem.immortal),
             cfg: &self.cfg,
             forget: self.stream(D_FORGET),
             distort: self.stream(D_DISTORT),
@@ -33,6 +35,12 @@ impl Ledger {
     /// Set the optional opaque self card shown in the knower's views.
     pub fn set_card(&mut self, a: ActorId, card: Option<SelfCard>) {
         self.minds.entry(a).or_default().card = card;
+    }
+
+    /// \[NEW\] How long the mind of this kind keeps things.
+    pub fn set_keeps(&mut self, a: ActorId, card: &MindCard) {
+        let k = card.keeps();
+        self.minds.entry(a).or_default().keeps = (k != 1.0).then_some(k);
     }
 
     /// \[NEW\] Mark an archival knower (never forgets).
@@ -118,12 +126,14 @@ impl Ledger {
             }
         }
         let mergeable = self.cfg.merge_seen_repeats
-            && l.source == MemorySource::Seen
+            && matches!(
+                l.source,
+                MemorySource::Seen | MemorySource::Heard | MemorySource::Lie
+            )
             && l.supersedes.is_none()
-            && because.is_empty()
-            && l.from.is_none();
+            && because.is_empty();
         if mergeable {
-            if let Some(rid) = self.merge_seen(a, &l, &value, &alts, &gist) {
+            if let Some(rid) = self.merge_repeats(a, &l, &value, &alts, &gist) {
                 return Ok(rid);
             }
         }
@@ -153,15 +163,16 @@ impl Ledger {
         Ok(id)
     }
 
-    /// s08 3.1.1 merge of repeated Seen learns into rehearsals, done as an order-independent
-    /// canonicalisation (spec invariant 13): every Seen record of the fact with the same value,
-    /// conf, imp, alts and gist (and no teller, bases or supersedes) is a member of one class.
+    /// s08 3.1.1 merge of repeated learns into rehearsals, done as an order-independent
+    /// canonicalisation (spec invariant 13): every record of the fact with the same source, value,
+    /// conf, imp, alts and gist, from the same tellers (and no bases or supersedes) is a member of one class.
+    /// \[NEW\] So is what is heard: the same said again by the same people is heard again, not a new memory.
     /// The class's learn instants are re-folded greedily in time order: the earliest instant is
     /// the base record, each later instant becomes a repeat (and rehearsal) of the current record
     /// while that record is still alive at it, otherwise it starts a new record. Explicit
     /// rehearsals of class members are kept and given to every rebuilt record they postdate.
     /// Returns None when the class is empty (plain insert), else the id of the record holding `l.t`.
-    pub(super) fn merge_seen(
+    pub(super) fn merge_repeats(
         &mut self,
         a: ActorId,
         l: &Learn,
@@ -170,7 +181,7 @@ impl Ledger {
         gist: &Option<Value>,
     ) -> Option<RecordId> {
         let member = |r: &Record| {
-            r.source == MemorySource::Seen
+            r.source == l.source
                 && r.value.same(value)
                 && r.conf == l.conf
                 && r.imp == l.imp
@@ -178,7 +189,7 @@ impl Ledger {
                 && &r.gist == gist
                 && r.supersedes.is_none()
                 && r.because.is_empty()
-                && r.from.is_none()
+                && r.from == l.from
         };
         let bucket = self.minds.get_mut(&a)?.records.get_mut(&l.fact)?;
         if !bucket.iter().any(&member) {
@@ -189,6 +200,29 @@ impl Ledger {
             .find(|r| member(r) && (r.t == l.t || r.repeats.contains(&l.t)))
         {
             return Some(r.id.clone());
+        }
+        // In the order of time, as a life goes, the folded class stays as it is: the last record takes it or a new
+        // one begins.
+        let last = bucket.iter().rposition(&member)?;
+        if bucket
+            .iter()
+            .filter(|r| member(r))
+            .all(|r| r.t.max(r.rehearsals.last().copied().unwrap_or(r.t)) < l.t)
+        {
+            let m = self.mind(a)?;
+            let rec = &m.mem.records.get(&l.fact)?[last];
+            if !m.alive_at(rec, l.t) {
+                return None;
+            }
+            let mem = self.minds.get_mut(&a)?;
+            let rec = &mut mem.records.get_mut(&l.fact)?[last];
+            rec.rehearsals.push(l.t);
+            rec.repeats.push(l.t);
+            rec.cold = false;
+            let rid = rec.id.clone();
+            mem.last_write = Some(mem.last_write.map_or(l.t, |w| w.max(l.t)));
+            self.advance(l.t);
+            return Some(rid);
         }
         let mut class: Vec<Record> = Vec::new();
         let mut keep: Vec<Record> = Vec::new();
@@ -225,8 +259,8 @@ impl Ledger {
                 fact: l.fact.clone(),
                 value: value.clone(),
                 t,
-                source: MemorySource::Seen,
-                from: Provenance::None,
+                source: l.source,
+                from: l.from.clone(),
                 because: Vec::new(),
                 conf: l.conf,
                 imp: l.imp,
@@ -299,12 +333,14 @@ impl Ledger {
     pub fn rehearse(&mut self, a: ActorId, fact: &FactId, t: Instant) -> KResult<bool> {
         self.check_alive(a, t)?;
         let mut touched: Vec<RecordId> = Vec::new();
-        if let Some(bucket) = self.minds.get_mut(&a).and_then(|m| m.records.get_mut(fact)) {
-            for rec in bucket.iter_mut() {
-                if rec.t < t && !rec.rehearsals.contains(&t) {
+        if let Some(mem) = self.minds.get_mut(&a) {
+            // What was gone at the last pass stays gone: only an earlier rehearsal could have saved it.
+            let gone = mem.mark.is_some_and(|m| m <= t);
+            for rec in mem.records.get_mut(fact).into_iter().flatten() {
+                if rec.t < t && rec.rehearsals.binary_search(&t).is_err() {
                     let pos = rec.rehearsals.partition_point(|m| *m < t);
                     rec.rehearsals.insert(pos, t);
-                    rec.cold = false; // per-record thaw (bug B17)
+                    rec.cold &= gone; // per-record thaw (bug B17)
                     touched.push(rec.id.clone());
                 }
             }

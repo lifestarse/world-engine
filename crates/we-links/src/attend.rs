@@ -467,6 +467,12 @@ pub fn attend(s: &mut Scene, p: &mut Percepts) {
         let Some(me) = s.actors.get(obs) else {
             continue;
         };
+        // How much he holds in mind at once goes with the brain of his kind.
+        let card = (me.species.as_ref()).map_or_else(Default::default, |x| x.profile.mind);
+        let cfg = PerceptionConfig {
+            attention_capacity: card.at_once(cfg.attention_capacity),
+            ..cfg.clone()
+        };
         let mut fam = Familiarity::default();
         for (who, last) in &me.known {
             let close = me.ties.get(who).map_or(0, |t| i32::from(t.0));

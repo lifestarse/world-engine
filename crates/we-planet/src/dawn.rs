@@ -35,6 +35,9 @@ const BEGINS: [(Place, f64); 4] = [
     (Place::Ice, 0.1),
     (Place::Rock, 0.05),
 ];
+/// \[A\] The same for life that comes with a rock knocked off a planet of the same star that has it already: tons of the
+/// rock of Mars fall on the Earth in a year, but few cells outlive the blow, the way and the fall (Mileikowsky et al. 2000).
+const BROUGHT: f64 = 0.3;
 /// \[A\] What it costs to link the first chains, J/mol: in the cold it goes slower.
 const LINK_J: f64 = 50_000.0;
 
@@ -100,6 +103,8 @@ pub enum Place {
     Shores,
     Ice,
     Rock,
+    /// On another planet of the star; a rock brought it.
+    Neighbour,
 }
 
 /// Where water is liquid.
@@ -381,11 +386,13 @@ fn oxygen(growth: f64, s: &Scene) -> f64 {
 }
 
 /// Tell the history of life from the birth of the planet to `age_gyr`. `scene` gives the planet at an age, Gyr, with or
-/// without a cover on its land, which changes its climate; `splits` = false forbids light with water (an override).
+/// without a cover on its land, which changes its climate; `splits` = false forbids light with water (an override);
+/// `neighbour` = the age, Gyr, from which another planet of the star has life.
 pub fn tell(
     rng: &mut SeqRng,
     age_gyr: f64,
     splits: bool,
+    neighbour: Option<f64>,
     scene: &dyn Fn(f64, bool) -> Scene,
 ) -> Dawn {
     // Luck of each step, all drawn first, so that no step changes the luck of another.
@@ -410,7 +417,7 @@ pub fn tell(
     let scenes = (math::ceil(span / SCENE_GYR) as usize).clamp(1, MOST_SCENES);
     let steps = math::ceil(span / STEP_GYR) as usize;
     let dt = span / steps as f64;
-    let mut hazard = [0.0; 4];
+    let mut hazard = [0.0; BEGINS.len() + 1];
     // Cells born since each step was opened, in the order of `need`.
     let mut born = [0.0f64; 7];
     let mut now_scene = (usize::MAX, false);
@@ -454,6 +461,9 @@ pub fn tell(
                 };
                 *h += rate * here * calm * dt;
             }
+            if sea != Waters::InRock && neighbour.is_some_and(|from| t >= from) {
+                hazard[BEGINS.len()] += BROUGHT * calm * dt;
+            }
             let sum: f64 = hazard.iter().sum();
             if sum < begin {
                 continue;
@@ -463,7 +473,11 @@ pub fn tell(
                 left -= h;
                 left < 0.0
             });
-            d.place = Some(BEGINS[at.unwrap_or(0)].0);
+            d.place = Some(
+                BEGINS
+                    .get(at.unwrap_or(0))
+                    .map_or(Place::Neighbour, |x| x.0),
+            );
             d.steps.push((Step::Cells, t));
             born = [0.0; 7];
         }
@@ -495,7 +509,7 @@ pub fn tell(
                 }
             }
             if !d.alive() {
-                hazard = [0.0; 4];
+                hazard = [0.0; BEGINS.len() + 1];
                 d.place = None;
                 (d.times, d.way, d.o2_bar, growth, on_land) = (0, None, 0.0, 0.0, 0.0);
                 continue;

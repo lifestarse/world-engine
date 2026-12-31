@@ -916,34 +916,24 @@ fn schedule_blocks_merge_rows_and_add_the_road() {
     assert_eq!(total, 65);
     assert_eq!(schedule_blocks(&rows, 10, 0, 70).len(), 5);
     // The schedule window of a worker: sleep at night, work in the shift.
-    let s = we_mind::schedule_window(120, Some((540, 1020)), true);
+    let day = we_mind::Waking::default();
+    let s = we_mind::schedule_window(120, &day, Some((540, 1020)));
     assert_eq!(role_block(&s), Sleep);
-    let w = we_mind::schedule_window(720, Some((540, 1020)), true);
+    let w = we_mind::schedule_window(720, &day, Some((540, 1020)));
     assert_eq!(role_block(&w), Work);
 }
 
 #[test]
-fn day_blocks_cover_the_day_without_holes() {
-    for (shift, work, road, dm) in [
-        (Some((480u32, 1020u32)), true, 30u32, 1440u32),
-        (Some((1320, 360)), true, 15, 1440),
-        (None, false, 0, 1440),
-        (Some((480, 1020)), false, 30, 1440),
-        (Some((300, 700)), true, 20, 1000),
-    ] {
-        let b = day_blocks(shift, work, road, dm);
-        let total: u32 = b.iter().map(|r| r.2).sum();
-        assert_eq!(total, dm, "{b:?}");
-        for w in b.windows(2) {
-            assert_eq!(w[0].1 + w[0].2, w[1].1, "{b:?}");
-        }
-        assert_eq!(b[0].1, 0);
-        assert!(b.iter().any(|r| r.0 == BlockKind::Sleep));
-        assert_eq!(b.iter().any(|r| r.0 == BlockKind::Work), work);
-    }
-    let b = day_blocks(Some((480, 1020)), true, 30, 1440);
-    let work = b.iter().find(|r| r.0 == BlockKind::Work).unwrap();
-    assert_eq!((work.1, work.2), (480, 540));
+fn a_hungry_day_gets_a_meal() {
+    use BlockKind::*;
+    let b = [
+        (Sleep, 0, 420),
+        (Home, 420, 30),
+        (Road, 450, 30),
+        (Work, 480, 540),
+        (Road, 1020, 30),
+        (Home, 1050, 390),
+    ];
     let cfg = SceneConfig::default();
     let plan = plan_day(3, &b, 0.7, 0.0, &cfg);
     assert!(plan.iter().any(|p| p.kind == BlockKind::Meal));

@@ -543,6 +543,18 @@ impl SocietyEngine {
     }
 }
 
+/// What the polity world says of the settlement at a site of the map.
+fn at_site<T>(
+    w: &crate::world::PolityWorld,
+    site: SiteId,
+    ask: impl Fn(&crate::world::PolityWorld, u32) -> Result<T, crate::world::PolityError>,
+) -> Result<T, SocietyFault> {
+    let i = w
+        .settlement_at(site)
+        .ok_or(SocietyFault::UnknownSettlement)?;
+    ask(w, i).map_err(|e| SocietyFault::Polity(e.to_string()))
+}
+
 /// The polity world behind the port's polity facade (s04 B.5).
 impl PolityQuery for crate::world::PolityWorld {
     fn now(&self) -> f64 {
@@ -567,20 +579,10 @@ impl PolityQuery for crate::world::PolityWorld {
             .map_err(|e| SocietyFault::Polity(e.to_string()))
     }
     fn settlement_guard(&self, site: SiteId) -> Result<u64, SocietyFault> {
-        let i = self
-            .settlement_at(site)
-            .ok_or(SocietyFault::UnknownSettlement)?;
-        crate::world::PolityWorld::settlement(self, i)
-            .map(|v| v.card.guard)
-            .map_err(|e| SocietyFault::Polity(e.to_string()))
+        at_site(self, site, crate::world::PolityWorld::settlement).map(|v| v.card.guard)
     }
     fn settlement_grain(&self, site: SiteId) -> Result<f64, SocietyFault> {
-        let i = self
-            .settlement_at(site)
-            .ok_or(SocietyFault::UnknownSettlement)?;
-        crate::world::PolityWorld::settlement(self, i)
-            .map(|v| v.card.prices.grain)
-            .map_err(|e| SocietyFault::Polity(e.to_string()))
+        at_site(self, site, crate::world::PolityWorld::settlement).map(|v| v.card.prices.grain)
     }
     fn feed(&mut self, input: PolityYearInput) {
         crate::world::PolityWorld::feed(self, input);
@@ -593,11 +595,7 @@ impl PolityQuery for crate::world::PolityWorld {
             .map(|p| self.sim.geo.provs[p as usize].lang)
     }
     fn settlement_facts(&self, site: SiteId) -> Result<SettlementFacts, SocietyFault> {
-        let i = self
-            .settlement_at(site)
-            .ok_or(SocietyFault::UnknownSettlement)?;
-        let v = crate::world::PolityWorld::settlement(self, i)
-            .map_err(|e| SocietyFault::Polity(e.to_string()))?;
+        let v = at_site(self, site, crate::world::PolityWorld::settlement)?;
         let faith = self.sim.geo.provs[v.province as usize].faith;
         Ok(SettlementFacts {
             iron_price: v.card.prices.iron,
@@ -607,11 +605,10 @@ impl PolityQuery for crate::world::PolityWorld {
         })
     }
     fn people_factor(&self, site: SiteId) -> Result<PeopleFactor, SocietyFault> {
-        let i = self
-            .settlement_at(site)
-            .ok_or(SocietyFault::UnknownSettlement)?;
-        crate::world::PolityWorld::people_factor(self, i)
-            .map_err(|e| SocietyFault::Polity(e.to_string()))
+        at_site(self, site, crate::world::PolityWorld::people_factor)
+    }
+    fn settlement_people(&self, site: SiteId) -> Result<SitePeople, SocietyFault> {
+        at_site(self, site, crate::world::PolityWorld::settlement_people)
     }
     fn events_for(
         &self,

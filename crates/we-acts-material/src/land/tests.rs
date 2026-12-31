@@ -1220,9 +1220,11 @@ fn gathered_mushrooms_are_poisonous_in_themselves() {
     f.place.t_c = (k.t_min + k.t_max) / 2.0;
     // Wet litter under trees, whatever they are.
     f.place.forage = data::forage_at(&BTreeMap::new(), f.place.t_c, true, true, true);
-    assert!(data::forage_at(&BTreeMap::new(), f.place.t_c, false, true, true)
-        .keys()
-        .all(|k| k == "hay"));
+    assert!(
+        data::forage_at(&BTreeMap::new(), f.place.t_c, false, true, true)
+            .keys()
+            .all(|k| k == "hay")
+    );
     let fr = LaFrame::new("gather").on(LaRef::Forage(place(), "mushrooms".into()));
     for (risk, poisonous) in [(0.0, true), (0.99, false)] {
         let dice = FixedDice::new().with_unit("gather:risk", risk);
@@ -1741,7 +1743,16 @@ fn a_herd_lives_on_the_ground_it_stands_on() {
     let run = |area_m2: f64, days: i64| {
         let mut store = LandStore::default();
         let year = vec![day(14.0); 365];
-        store.plots.insert(place(), Plot::wild(area_m2, &year, 30));
+        store.plots.insert(place(), {
+            let past = Past {
+                year: &year,
+                from: -365,
+                years: 30,
+                year_d: 365.0,
+                plants: *Wild::given(),
+            };
+            Plot::wild(area_m2, &past)
+        });
         for (n, female) in [(5, true), (6, false)] {
             let c = cow(n);
             let mut b = HerdBody::of(&c.sp, c.card, c.card.kg, 3.0, place());
@@ -1775,7 +1786,9 @@ fn crops_and_forage_follow_from_the_plants_of_the_place() {
     assert_eq!((w.good.as_str(), w.how.as_str()), ("grain", "sow"));
     assert_eq!(crops["potato"].how, "plant");
     let summer = data::forage_at(&here, 15.0, true, true, false);
-    assert!(["berries", "nuts", "herbs", "brushwood"].iter().all(|k| summer.contains_key(*k)));
+    assert!(["berries", "nuts", "herbs", "brushwood"]
+        .iter()
+        .all(|k| summer.contains_key(*k)));
     let winter = data::forage_at(&here, -10.0, true, false, false);
     assert_eq!(winter.keys().collect::<Vec<_>>(), ["brushwood"]);
     assert!((15.0..35.0).contains(&data::tree_m(&here)));

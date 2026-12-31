@@ -1236,7 +1236,7 @@ impl<S: EventStore> Engine<S> {
         let Some(site) = self.st.people.get(who).map(|p| p.core.site) else {
             return;
         };
-        let Some(day) = we_sim::illness::water_fouled(&self.st, &self.or, site, at) else {
+        let Some(day) = we_sim::illness::water_fouled(&self.st, site, at) else {
             return;
         };
         let day_min = self.st.step_ctx(who, at).day_min;

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use we_core::id::WorldSeed;
 use we_core::math;
 use we_core::time::TIMELINE_END_YEARS;
-use we_planet::{FarCard, Gas, Step};
+use we_planet::{Body, FarCard, Gas, Interior, Step};
 
 pub const GYR: f64 = 1.0e9;
 /// Liquid-water limit in flux_earth units (the same as the planet atmosphere model).
@@ -94,6 +94,16 @@ pub enum Minds {
     Grown { draw: u32 },
 }
 
+/// \[A\] Of the five great dyings of the Earth one came with a stone some 10 km wide, the others with floods of lava.
+const BY_STONE: f64 = 0.2;
+const STONE_KM: f64 = 10.0;
+
+/// \[NEW\] How often great dyings come to a planet, the Earth = 1: stones as they meet it, lava by the heat of its ground.
+pub fn dyings(b: &Body, inside: &Interior) -> f64 {
+    let stones = we_astro::orbits::impacts::hits_against_earth(STONE_KM, b.radius_km, b.escape_kms);
+    BY_STONE * stones + (1.0 - BY_STONE) * inside.heat_flow_w_m2 / 0.087
+}
+
 /// \[NEW\] What the planet of a far card gives to moving bodies; None = nothing ever moved there. The conditions of the same
 /// planet give the same ([`Ground::of`]).
 pub fn ground_of(
@@ -117,6 +127,7 @@ pub fn ground_of(
         on_land_kg: a.dawn.land_growth_kg_yr,
         movers: at(Step::Movers)?,
         green: at(Step::LandCover),
+        dyings: dyings(&far.body, &far.interior),
     })
 }
 
@@ -210,6 +221,17 @@ mod tests {
         // The Sun's brightening ends Earth's liquid water about 1.1 Gyr from now (s02 3.8 vector 14.90e9).
         let until = w.life_until.unwrap();
         assert!((until - 14.902_873_990e9).abs() < 2.0e7, "{until}");
+        // Great dyings come to the Earth as they did, and to a heavier, hotter one oftener.
+        let of = |ov: &PlanetOverrides| {
+            let f = describe(7, 1, ov).unwrap();
+            dyings(&f.body, &f.interior)
+        };
+        assert!((of(&PlanetOverrides::earth()) - 1.0).abs() < 0.05);
+        let heavy = PlanetOverrides {
+            mass: Some(3.0),
+            ..PlanetOverrides::earth()
+        };
+        assert!(of(&heavy) > 1.2);
     }
 
     #[test]

@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use we_core::math;
 use we_core::time::{LocalDay, Span};
+use we_core::units::Money;
 
 pub const MARKET_JSON: &str = include_str!("../data/market.json");
 
@@ -248,8 +249,6 @@ pub struct Market {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ware {
-    /// Price over that of a meal with the same energy.
-    pub price_x: f64,
     /// Share of the energy that the stall holds.
     pub share: f64,
 }
@@ -269,6 +268,36 @@ pub struct MarketData {
     pub cookshop: SpecKey,
     /// Media of makeup.json, the one people take first in front.
     pub cook_way: Vec<String>,
+    /// \[A\] The work of a month, s: 22 days of `workday_s`.
+    pub month_work_s: f64,
+    /// \[A\] The work of a day, s.
+    pub workday_s: f64,
+    /// \[A\] Seconds of work in a kg of what comes out of the fields and out of the ore. Grain: the hoe, the sickle and
+    /// the flail of `land_classes.json` on what a square metre gives over its seed. A metal: its ore, the charcoal it
+    /// takes and the hammer; copper has the poorer ore.
+    pub work_s_kg: BTreeMap<SpecKey, f64>,
+    pub coin: Coin,
+    pub house: HouseWork,
+}
+
+/// \[NEW\] The money of all lands: metal by weight. It is worth the work in it, as any other ware.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Coin {
+    /// A key of `work_s_kg`.
+    pub metal: SpecKey,
+    /// \[A\] The least piece, one unit of `Money`: the weight of a barleycorn, the least a balance tells.
+    pub unit_kg: f64,
+}
+
+/// \[NEW\] A dwelling as a ware: the work in it wears off with the years.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HouseWork {
+    /// \[A\] The work to build it, s: 300 days.
+    pub work_s: f64,
+    /// \[A\] It stands for so many days with nobody mending it.
+    pub life_days: f64,
 }
 
 /// Err with the name of the number when the rule does not hold (NaN breaks every rule).
@@ -297,7 +326,6 @@ impl MarketData {
         for (spec, ware) in &self.sells {
             let feeds = makeup::is_food(spec.as_str()) && makeup::kcal_per_kg(spec.as_str()) > 0.0;
             ask(feeds, &format!("sells.{spec}: its row of food"))?;
-            ask(above_zero(ware.price_x), &format!("sells.{spec}.price_x"))?;
             ask(above_zero(ware.share), &format!("sells.{spec}.share"))?;
         }
         let sum: f64 = self.sells.values().map(|ware| ware.share).sum();
@@ -309,11 +337,37 @@ impl MarketData {
             makeup::is_food(self.cookshop.as_str()),
             "cookshop: its row of food",
         )?;
+        ask(above_zero(self.workday_s), "workday_s")?;
+        ask(self.month_work_s >= self.workday_s, "month_work_s")?;
+        for (spec, s) in &self.work_s_kg {
+            ask(above_zero(*s), &format!("work_s_kg.{spec}"))?;
+        }
+        ask(above_zero(self.coin.unit_kg), "coin.unit_kg")?;
+        ask(self.month_pay().0 > 0, "coin.metal: the work in it")?;
+        ask(above_zero(self.house.work_s), "house.work_s")?;
+        ask(above_zero(self.house.life_days), "house.life_days")?;
         let media = &makeup::data().media;
         ask(
             !self.cook_way.is_empty() && self.cook_way.iter().all(|way| media.contains_key(way)),
             "cook_way",
         )
+    }
+}
+
+impl MarketData {
+    /// \[NEW\] The coin with as much work in it as a month has.
+    pub fn month_pay(&self) -> Money {
+        let in_kg = self.work_s_kg.get(&self.coin.metal).copied();
+        let in_unit = in_kg.unwrap_or(0.0) * self.coin.unit_kg;
+        if in_unit > 0.0 {
+            Money((self.month_work_s / in_unit).floor() as i64)
+        } else {
+            Money::ZERO
+        }
+    }
+    /// \[NEW\] The part of a month's work that wears off a dwelling in so many days.
+    pub fn house_share(&self, days: f64) -> f64 {
+        self.house.work_s / self.house.life_days * days / self.month_work_s
     }
 }
 

@@ -366,7 +366,41 @@ pub fn crust_made(body: &Body, heat_flow_w_m2: f64, plates: bool) -> f64 {
         let weight = LID_KG_M3 * body.gravity_ms2 * lid(body, heat_flow_w_m2).1;
         (1.0 - weight / MELT_STOPS_PA).max(0.0)
     };
-    heat_flow_w_m2 / 0.087 * passes
+    // The hotter the rock gets over its melting point on its way up, the more of it melts: by the square of the way left.
+    heat_flow_w_m2 / 0.087 * passes * passes
+}
+
+/// Field on the ground of the Earth, uT.
+const EARTH_FIELD_UT: f64 = 31.0;
+/// \[A\] Heat out of the rock under a still lid at which the core begins to rest, W/m2: Mars came down to it at half a Gyr, when
+/// its field went out (Lillis et al. 2008).
+const LID_STIRS_W_M2: f64 = 0.10;
+
+/// \[NEW\] Field on the ground of a planet, uT, at a heat out of its rock; 0 = nothing stirs its core. As the planet cools it fades
+/// and goes out.
+pub fn field_ut(body: &Body, core_radius_fraction: f64, plates: bool, heat_flow_w_m2: f64) -> f64 {
+    // Plates that sink cool the mantle and with it the core. Under a still lid it stays warm, and the core stirs only while the
+    // planet is young and hot.
+    let stirs = plates || heat_flow_w_m2 >= LID_STIRS_W_M2;
+    if body.cmf < 0.12 || body.rotation_h >= 1200.0 || !stirs {
+        return 0.0;
+    }
+    EARTH_FIELD_UT
+        * powf(core_radius_fraction / 0.546, 3.0)
+        * powf(body.mass_earth, 0.3)
+        * powf(heat_flow_w_m2 / 0.087, 1.0 / 3.0)
+        * 1.0f64.min(powf(24.0 / body.rotation_h, 0.25))
+}
+
+/// \[NEW\] How far from the planet its field holds the wind of the star off, radii of the planet: where the pressure of the field,
+/// which falls by the sixth power, meets that of the wind, given against the wind at the Earth today. The Earth: 10.
+pub fn holds_off(field_ut: f64, wind: f64) -> f64 {
+    10.0 * powf(field_ut / EARTH_FIELD_UT, 1.0 / 3.0) * powf(wind.max(1.0e-6), -1.0 / 6.0)
+}
+
+/// \[NEW\] Part of the sky whose field lines the wind has torn open: the caps around the poles; all of it without a field.
+pub fn open_sky(field_ut: f64, wind: f64) -> f64 {
+    1.0 / holds_off(field_ut, wind).max(1.0)
 }
 
 /// \[NEW\] How readily the melt of a mantle carries its carbon out, the Earth = 1: carbon needs the oxygen of the rock.
@@ -418,15 +452,7 @@ pub fn make_interior(rng: &mut SeqRng, star: &Star, body: &Body, ov: &PlanetOver
         (Oxide::Other, 0.015),
     ]);
     let core = Composition::normalize(&[(Oxide::Fe, 0.85), (Oxide::Ni, 0.05), (Oxide::SOSi, 0.10)]);
-    let dynamo = cmf >= 0.12 && body.rotation_h < 1200.0 && (tect || q >= 0.06);
-    let field = if dynamo {
-        31.0 * powf(core_r / 0.546, 3.0)
-            * powf(body.mass_earth, 0.3)
-            * powf(q / 0.087, 1.0 / 3.0)
-            * 1.0f64.min(powf(24.0 / body.rotation_h, 0.25))
-    } else {
-        0.0
-    };
+    let field = field_ut(body, core_r, tect, q);
     let volc = crust_made(body, q, tect);
     let volcanism = if volc > 2.5 {
         Volcanism::Extreme
@@ -447,7 +473,7 @@ pub fn make_interior(rng: &mut SeqRng, star: &Star, body: &Body, ov: &PlanetOver
         heat_tw: power / 1e12,
         heat_flow_w_m2: q,
         plate_tectonics: tect,
-        dynamo,
+        dynamo: field > 0.0,
         magnetic_field_ut: field,
         volcanism,
         volcanism_index: volc,

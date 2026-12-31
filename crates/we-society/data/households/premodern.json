@@ -33,7 +33,9 @@
    "item": "clay_knife",
    "scope": "anywhere",
    "first_tier": 0,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 10,
+   "wares_s": 8
   },
   {
    "occupation": "weaver",
@@ -43,7 +45,8 @@
    "item": "spindle",
    "scope": "anywhere",
    "first_tier": 0,
-   "last_tier": 4
+   "last_tier": 4,
+   "wares_s": 1883
   },
   {
    "occupation": "smith",
@@ -53,7 +56,9 @@
    "item": "hammer",
    "scope": "anywhere",
    "first_tier": 1,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 40,
+   "wares_s": 3
   },
   {
    "occupation": "merchant",
@@ -63,7 +68,8 @@
    "item": "scales",
    "scope": "town",
    "first_tier": 1,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 60
   },
   {
    "occupation": "scribe",
@@ -73,7 +79,8 @@
    "item": "stylus",
    "scope": "town",
    "first_tier": 1,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 20
   },
   {
    "occupation": "guard",
@@ -83,7 +90,8 @@
    "item": "spear",
    "scope": "town",
    "first_tier": 0,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 60
   },
   {
    "occupation": "innkeeper",
@@ -93,7 +101,8 @@
    "item": "ladle",
    "scope": "town",
    "first_tier": 2,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 40
   },
   {
    "occupation": "fisher",
@@ -133,7 +142,8 @@
     "tag": "river"
    },
    "first_tier": 0,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 30
   },
   {
    "occupation": "miner",
@@ -145,7 +155,8 @@
     "tag": "ore"
    },
    "first_tier": 1,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 30
   },
   {
    "occupation": "salt_boiler",
@@ -157,7 +168,8 @@
     "tag": "salt"
    },
    "first_tier": 0,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 30
   },
   {
    "occupation": "carter",
@@ -169,7 +181,8 @@
     "tag": "pass"
    },
    "first_tier": 1,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 60
   },
   {
    "occupation": "ploughman",
@@ -193,7 +206,9 @@
    "item": "adze",
    "scope": "anywhere",
    "first_tier": 0,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 60,
+   "wares_s": 4
   },
   {
    "occupation": "woodcutter",
@@ -204,6 +219,7 @@
    "scope": "anywhere",
    "first_tier": 0,
    "last_tier": 4,
+   "wares_s": 420,
    "ground": "wood"
   },
   {
@@ -227,7 +243,9 @@
    "item": "scraper",
    "scope": "anywhere",
    "first_tier": 0,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 10,
+   "wares_s": 33
   },
   {
    "occupation": "healer",
@@ -237,7 +255,9 @@
    "item": "herb_pouch",
    "scope": "anywhere",
    "first_tier": 0,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 40,
+   "wares_s": 2
   },
   {
    "occupation": "midwife",
@@ -247,7 +267,9 @@
    "item": "shears",
    "scope": "anywhere",
    "first_tier": 0,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 10,
+   "wares_s": 1
   },
   {
    "occupation": "beekeeper",
@@ -258,6 +280,7 @@
    "scope": "anywhere",
    "first_tier": 0,
    "last_tier": 4,
+   "asks_s": 10,
    "ground": "field"
   },
   {
@@ -269,6 +292,7 @@
    "scope": "anywhere",
    "first_tier": 0,
    "last_tier": 4,
+   "asks_s": 40,
    "ground": "field"
   },
   {
@@ -279,7 +303,8 @@
    "item": "mash_paddle",
    "scope": "anywhere",
    "first_tier": 1,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 60
   },
   {
    "occupation": "miller",
@@ -289,7 +314,8 @@
    "item": "sack_hook",
    "scope": "anywhere",
    "first_tier": 2,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 60
   },
   {
    "occupation": "charcoal_burner",
@@ -300,6 +326,7 @@
    "scope": "anywhere",
    "first_tier": 2,
    "last_tier": 4,
+   "wares_s": 120,
    "ground": "wood"
   },
   {
@@ -310,7 +337,8 @@
    "item": "prayer_beads",
    "scope": "anywhere",
    "first_tier": 0,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 40
   },
   {
    "occupation": "mason",
@@ -320,7 +348,8 @@
    "item": "chisel",
    "scope": "anywhere",
    "first_tier": 1,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 30
   },
   {
    "occupation": "shoemaker",
@@ -330,7 +359,9 @@
    "item": "awl",
    "scope": "anywhere",
    "first_tier": 1,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 40,
+   "wares_s": 20
   },
   {
    "occupation": "tailor",
@@ -340,7 +371,9 @@
    "item": "needle",
    "scope": "anywhere",
    "first_tier": 1,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 60,
+   "wares_s": 90
   },
   {
    "occupation": "butcher",
@@ -350,7 +383,8 @@
    "item": "cleaver",
    "scope": "anywhere",
    "first_tier": 1,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 30
   },
   {
    "occupation": "cooper",
@@ -360,7 +394,9 @@
    "item": "drawknife",
    "scope": "anywhere",
    "first_tier": 2,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 10,
+   "wares_s": 4
   },
   {
    "occupation": "wheelwright",
@@ -370,7 +406,8 @@
    "item": "spokeshave",
    "scope": "anywhere",
    "first_tier": 2,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 15
   },
   {
    "occupation": "baker",
@@ -380,7 +417,8 @@
    "item": "peel",
    "scope": "town",
    "first_tier": 1,
-   "last_tier": 4
+   "last_tier": 4,
+   "asks_s": 60
   }
  ],
  "things": [

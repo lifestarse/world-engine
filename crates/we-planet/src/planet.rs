@@ -7,12 +7,16 @@ use crate::climate::{daily_insolation, effective_obliquity_deg, make_climate, mo
 use crate::consts::MODEL_VERSION;
 use crate::error::PlanetError;
 use crate::grid::{grid, Grid};
+use crate::ground_water::GroundWater;
 use crate::hydrology::{build_rivers, make_hydrology, river_threshold, Lake, River, WaterInputs};
+use crate::ice::{land_ice, Colder, Year};
+use crate::matter::StarMatter;
 use crate::noise::Noise;
+use crate::ores::Matter;
 use crate::overrides::PlanetOverrides;
 use crate::records::*;
 use crate::refine::RefineCaches;
-use crate::relief::{apply_sea_level, erode, make_relief, relief_cap};
+use crate::relief::{apply_sea_level, erode, hills, make_relief, relief_cap};
 use crate::rng::{names, stream};
 use crate::stellar::{draw_perihelion, make_body, make_interior, make_star};
 use crate::surface::*;
@@ -92,7 +96,7 @@ pub struct Columns {
     pub wind_v: Col<f64>,
     pub biome: Col<Biome>,
     /// Indexed by `Resource`.
-    pub res: [Col<f64>; 9],
+    pub res: [Col<f64>; RESOURCES],
     /// [NEW] (s03 8.6) Net primary productivity, g m-2 yr-1 (1 dp).
     pub npp_g_m2_y: Col<f64>,
     /// [NEW] (s03 8.7) Soil texture.
@@ -101,6 +105,10 @@ pub struct Columns {
     pub soil_depth_m: Col<f64>,
     /// [NEW] Cell belongs to a closed (endorheic) basin.
     pub endorheic: Col<bool>,
+    /// [NEW] How high the land stands over its streams, m.
+    pub hills_m: Col<f64>,
+    /// [NEW] Salt of the sea, g/kg; 0 on land and under a sea of ice.
+    pub sea_salt: Col<f64>,
 }
 
 /// All fingerprinted data of a planet (s03 3.25). Physics records are stored unrounded.
@@ -295,7 +303,7 @@ pub struct CellView {
     pub wind_u: f64,
     pub wind_v: f64,
     pub biome: Biome,
-    pub resources: [f64; 9],
+    pub resources: [f64; RESOURCES],
     pub npp_g_m2_y: f64,
     pub soil: Soil,
     pub endorheic: bool,
@@ -453,38 +461,18 @@ pub fn generate(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<Plane
     let h = hyd.h.clone();
     let (river, mut rivers) = build_rivers(&g, &sea, &hyd, river_threshold(area, n));
     let (ice, wetland) = ice_and_wetlands(
-        n,
+        &g,
         atm.water_state,
         atm.land_plants,
         &sea,
         &clim.tm,
-        &clim.t_north_summer,
-        &clim.t_south_summer,
         &clim.months,
+        &clim.precip_share,
         &clim.precip,
         &clim.pet,
         &hyd,
     );
-    let res_noise = Noise::new(&mut stream(seed, planet_id, names::RESOURCES));
-    let res = make_resources(
-        &g,
-        &res_noise,
-        &ResourceInputs {
-            relief: &rel,
-            atmosphere: &atm,
-            interior: &interior,
-            star_age_gyr: star.age_gyr,
-            h: &h,
-            sea: &sea,
-            tm: &clim.tm,
-            precip: &clim.precip,
-            pet: &clim.pet,
-            runoff: &clim.runoff,
-            hyd: &hyd,
-            ice: &ice,
-            wetland: &wetland,
-        },
-    );
+    let hills_m = hills(&rel, &h, &sea, &ice, &clim.runoff, wet);
     let plants = atm.land_plants;
     let biome: Vec<Biome> = (0..n)
         .map(|i| {
@@ -541,6 +529,42 @@ pub fn generate(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<Plane
             )
         })
         .collect();
+    let res_noise = Noise::new(&mut stream(seed, planet_id, names::RESOURCES));
+    let t_c: Vec<f64> = clim.tm.iter().map(|t| t - 273.15).collect();
+    let metals = |m: &StarMatter| m.fe / m.si.max(1.0e-12);
+    let res = make_resources(
+        &g,
+        &res_noise,
+        &ResourceInputs {
+            matter: Matter {
+                g: &g,
+                relief: &rel,
+                atmosphere: &atm,
+                interior: &interior,
+                body: &body,
+                metals: metals(&star.matter) / metals(&StarMatter::of_feh(0.0)),
+                age_gyr: star.age_gyr,
+                h: &h,
+                sea: &sea,
+                t_c: &t_c,
+                precip: &clim.precip,
+                pet: &clim.pet,
+                runoff: &clim.runoff,
+                hyd: &hyd,
+                ice: &ice,
+                wetland: &wetland,
+                npp: &npp,
+                luck: &[],
+            },
+            ground: &soils,
+            hills_m: &hills_m,
+            precip_share: &clim.precip_share,
+        },
+    );
+    let salt = clim
+        .ocean
+        .as_ref()
+        .map_or_else(|| vec![0.0; n], |o| o.salt.clone());
     let mut lakes = hyd.lakes.clone();
     for lk in &mut lakes {
         lk.area_km2 = round_to(lk.area_km2, 1);
@@ -602,6 +626,8 @@ pub fn generate(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<Plane
         soil_texture: col(soils.iter().map(|s| s.texture).collect()),
         soil_depth_m: col(soils.iter().map(|s| round_to(s.depth_m, 1)).collect()),
         endorheic: col(hyd.endorheic_basin.clone()),
+        hills_m: rcol(&hills_m, 1),
+        sea_salt: rcol(&salt, 2),
     };
     let data = PlanetData {
         version: MODEL_VERSION,
@@ -690,6 +716,8 @@ impl Columns {
             self.soil_texture.len(),
             self.soil_depth_m.len(),
             self.endorheic.len(),
+            self.hills_m.len(),
+            self.sea_salt.len(),
         ];
         lens.iter().all(|&l| l == n) && self.res.iter().all(|c| c.len() == n)
     }
@@ -996,16 +1024,50 @@ impl Planet {
         })
     }
 
-    fn resources_at_unchecked(&self, i: usize) -> [f64; 9] {
+    fn resources_at_unchecked(&self, i: usize) -> [f64; RESOURCES] {
         std::array::from_fn(|k| self.data.columns.res[k].as_slice()[i])
     }
 
-    /// The nine resource values of a cell.
-    pub fn resources_at(&self, i: u32) -> Result<[f64; 9], PlanetError> {
+    /// The resource values of a cell.
+    pub fn resources_at(&self, i: u32) -> Result<[f64; RESOURCES], PlanetError> {
         if i as usize >= self.grid.n {
             return Err(PlanetError::BadCell(i));
         }
         Ok(self.resources_at_unchecked(i as usize))
+    }
+
+    /// \[NEW\] The water under a cell of the land; None in the sea, on a lake and for a bad index.
+    pub fn ground_water(&self, i: u32) -> Option<GroundWater> {
+        let c = &self.data.columns;
+        if i as usize >= self.grid.n || c.sea[cid(i)] || c.lake[cid(i)] >= 0 {
+            return None;
+        }
+        Some(GroundWater::of(
+            c.runoff_mm[cid(i)],
+            c.soil_texture[cid(i)],
+            c.hills_m[cid(i)],
+            c.t_mean_c[cid(i)],
+        ))
+    }
+
+    /// \[NEW\] Part of the planet whose land would lie under ice if it were so much colder ([`crate::ice`]).
+    pub fn land_ice_share(&self, colder: Colder) -> f64 {
+        if !self.data.atmosphere.water_state.is_condensed() {
+            return 0.0;
+        }
+        let c = &self.data.columns;
+        let year = Year {
+            months_c: c.t_month_c.as_slice(),
+            share: c.precip_share.as_slice(),
+            precip_mm: c.precip_mm.as_slice(),
+            sea: c.sea.as_slice(),
+        };
+        let ice = land_ice(&self.grid, &year, colder);
+        ice.iter()
+            .zip(&self.grid.frac)
+            .filter(|x| *x.0)
+            .map(|x| x.1)
+            .sum()
     }
 
     /// The cell nearest to a latitude / longitude.

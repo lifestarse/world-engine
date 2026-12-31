@@ -14,13 +14,13 @@ use crate::person::exchange::What;
 use crate::person::money::{settle_income, Accounts};
 use crate::person::obligations::ObligationStore;
 use crate::person::ties::{TieAxis, TieBases, TieBook, TieChange};
-use crate::person::work::{advance_pay, pay_due};
+use crate::person::work::{pay_due, PayMeans};
 use crate::person::{apply_batch, EconTable};
 use std::collections::BTreeMap;
 use we_contracts::effect::{Effect, FoodAt, Party, StoreOwner};
 use we_contracts::keys::VerbKey;
 use we_contracts::scales::MoodAxis;
-use we_core::id::{PersonId, WorldSeed};
+use we_core::id::PersonId;
 use we_core::time::LocalDay;
 
 /// Mutable access to minds (implemented by the world's person table).
@@ -78,12 +78,11 @@ pub fn apply_mind_effects<M: MindTable, E: EconTable>(
     effects: &[Effect],
     st: &mut MindStores<'_, M, E>,
     now: i64,
-    seed: WorldSeed,
     bases: &dyn TieBases,
     day_min: u32,
     cfg: &MindConfig,
 ) -> MindResult<Vec<MindEvent>> {
-    apply_action_effects(effects, None, st, now, seed, bases, day_min, cfg)
+    apply_action_effects(effects, None, st, now, bases, day_min, cfg)
 }
 
 /// Apply the mind-owned effects of one action at minute `now`. Returns the events of the changes.
@@ -98,7 +97,6 @@ pub fn apply_action_effects<M: MindTable, E: EconTable>(
     source: Option<&EffectSource>,
     st: &mut MindStores<'_, M, E>,
     now: i64,
-    seed: WorldSeed,
     bases: &dyn TieBases,
     day_min: u32,
     cfg: &MindConfig,
@@ -109,7 +107,7 @@ pub fn apply_action_effects<M: MindTable, E: EconTable>(
             skill, mark: true, ..
         } = e
         {
-            crate::mind::skills::SkillSheet::base().get(*skill)?;
+            crate::mind::skills::idx(*skill)?;
         }
     }
     let mut obligations = None;
@@ -206,7 +204,7 @@ pub fn apply_action_effects<M: MindTable, E: EconTable>(
             Effect::Skill { who, skill, mark } => {
                 if *mark {
                     if let Some(mind) = st.minds.mind_mut(*who) {
-                        mind.mark_used(*skill, now)?;
+                        mind.mark_used(*skill)?;
                     }
                 }
             }
@@ -243,7 +241,16 @@ pub fn apply_action_effects<M: MindTable, E: EconTable>(
                 Some(s) => (s.verb.clone(), s.who_for(who)),
                 None => (crate::person::verbs::vkey("effect"), None),
             };
-            let (ch, ev) = mind.feel(temper(seed, who), now, kind, other, dp, da, ds, &cfg.mood);
+            let (ch, ev) = mind.feel(
+                temper(&mind.nature),
+                now,
+                kind,
+                other,
+                dp,
+                da,
+                ds,
+                &cfg.mood,
+            );
             out.push(MindEvent::MoodChanged(MoodChanged {
                 pid: who,
                 dp: ch.dp,
@@ -274,17 +281,18 @@ pub fn raise_fear(
 }
 
 /// The economy part of a person's day: wages due from the employer and other incomes from their payers,
-/// as balanced effects plus events. Pay dates advance. `shop` = the market that food for work comes from (`pay_due`).
+/// as balanced effects plus events. `pay` is what there is to pay him with, `shop` the market that food for work comes
+/// from (`pay_due`).
 pub fn econ_day(
     econ: &mut crate::person::Econ,
     pid: PersonId,
     day: LocalDay,
-    shop: FoodAt,
+    (pay, shop): (&PayMeans, FoodAt),
 ) -> (Vec<Effect>, Vec<MindEvent>) {
     let mut fx = Vec::new();
     let mut ev = Vec::new();
     if let Some(job) = econ.job.as_mut() {
-        for e in pay_due(job, day, shop) {
+        if let Some(e) = pay_due(job, pay, shop) {
             if let Effect::Money { from, amount, .. } = &e {
                 ev.push(MindEvent::Wage(Wage {
                     from: *from,
@@ -294,7 +302,6 @@ pub fn econ_day(
             }
             fx.push(e);
         }
-        advance_pay(job, day);
     }
     for (kind, payer, amount) in settle_income(&mut econ.dues, day) {
         if payer != Party::Person(pid) {
@@ -317,12 +324,14 @@ pub fn econ_day(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::person::fixtures::{PLENTY, SHOP};
     use crate::person::money::{good, Wallet};
     use crate::person::ties::NoBases;
     use crate::person::Econ;
     use we_contracts::effect::ObligationOp;
     use we_contracts::keys::ObligationId;
     use we_contracts::scales::TieScale;
+    use we_core::id::WorldSeed;
     use we_core::scale::SkillId;
     use we_core::units::Money;
 
@@ -407,7 +416,7 @@ mod tests {
             ties: &mut ties,
             obligations: &mut obl,
         };
-        let ev = apply_mind_effects(&fx, &mut st, 100, seed, &NoBases, 1440, &cfg).unwrap();
+        let ev = apply_mind_effects(&fx, &mut st, 100, &NoBases, 1440, &cfg).unwrap();
         assert_eq!(econs[&b].wallet.cash, Money(20));
         assert!(minds[&b].marks.contains(&SkillId::CRAFT));
         assert_eq!(minds[&a].events.len(), 1);
@@ -435,7 +444,7 @@ mod tests {
             ties: &mut ties,
             obligations: &mut obl,
         };
-        assert!(apply_mind_effects(&bad, &mut st, 100, seed, &NoBases, 1440, &cfg).is_err());
+        assert!(apply_mind_effects(&bad, &mut st, 100, &NoBases, 1440, &cfg).is_err());
         let mut m = MindState::fresh(seed, a, 0);
         let f = raise_fear(&mut m, a, 5, 40.0, &cfg);
         assert!(matches!(f, MindEvent::FearChanged(FearChanged { fear, .. }) if fear == 40.0));
@@ -472,7 +481,7 @@ mod tests {
             ties: &mut ties,
             obligations: &mut obl,
         };
-        let ev = apply_mind_effects(&fx, &mut st, 100, seed, &NoBases, 1440, &cfg).unwrap();
+        let ev = apply_mind_effects(&fx, &mut st, 100, &NoBases, 1440, &cfg).unwrap();
         let want = crate::mind::mood::stress_at(
             &crate::mind::mood::stress_add(
                 &crate::mind::mood::StressAnchor { m: 100, v: 0 },
@@ -538,8 +547,7 @@ mod tests {
             ties: &mut ties,
             obligations: &mut obl,
         };
-        let ev = apply_action_effects(&fx, Some(&src), &mut st, 100, seed, &NoBases, 1440, &cfg)
-            .unwrap();
+        let ev = apply_action_effects(&fx, Some(&src), &mut st, 100, &NoBases, 1440, &cfg).unwrap();
         // The actor remembers the target; the target remembers the actor; kind is the verb.
         assert_eq!(minds[&a].events[0].kind.as_str(), "insult");
         assert_eq!(minds[&a].events[0].who, Some(b));
@@ -633,7 +641,7 @@ mod tests {
                 ties: &mut ties,
                 obligations: &mut obl,
             };
-            assert!(apply_mind_effects(&fx, &mut st, 100, seed, &NoBases, 1440, &cfg).is_err());
+            assert!(apply_mind_effects(&fx, &mut st, 100, &NoBases, 1440, &cfg).is_err());
             assert_eq!(minds, m0);
             assert_eq!(econs, e0);
             assert_eq!(ties, t0);
@@ -650,7 +658,7 @@ mod tests {
             amount: Money(100),
             payer: Party::Polity(we_core::id::PolityId(1)),
         });
-        let (fx, ev) = econ_day(&mut e, PersonId(1), LocalDay(0));
+        let (fx, ev) = econ_day(&mut e, PersonId(1), LocalDay(0), (&PLENTY, SHOP));
         assert_eq!(fx.len(), 1);
         assert_eq!(ev.len(), 1);
         assert!(we_contracts::effect::effects_errors(&fx).is_empty());

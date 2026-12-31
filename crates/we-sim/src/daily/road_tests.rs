@@ -20,8 +20,7 @@ fn near(or: &mut WorldOracles) -> (WorldState, Vec<PersonId>) {
     or.body
         .illnesses
         .values_mut()
-        .for_each(|s| s.cases_per_year = 0.0);
-    or.cfg.foul_days_per_year = 0.0;
+        .for_each(|s| (s.contagion, s.herd_leap, s.wild_leap) = (0.0, 0.0, 0.0));
     let (mut st, ids) = world(44, or);
     let b = st.sites.get_mut(site_b()).expect("b");
     (b.lat, b.lon, b.local_day) = (45.0, 11.0, crate::time::SiteDay::unit(1440, 11.0));
@@ -275,7 +274,7 @@ fn he_does_not_live_the_days_a_settlement_missed() {
         .is_empty());
 }
 
-/// No wage for the days away: the payday comes that many days later, and the rent of them is owed.
+/// No wage for the days away, and the rent of them is owed.
 #[test]
 fn no_wage_for_the_days_away() {
     let mut or = oracles(true);
@@ -291,7 +290,7 @@ fn no_wage_for_the_days_away() {
     {
         let e = &mut st.people.get_mut(me).expect("me").econ;
         let job = e.job.as_mut().expect("job");
-        (job.period_days, job.paid_to) = (30, LocalDay(day - 10));
+        job.owed_s = 7.0;
         e.home = Some(Home {
             place: None,
             housing: Housing::Rented,
@@ -328,10 +327,8 @@ fn no_wage_for_the_days_away() {
     to(&mut st, &or, back);
     let p = st.people.get(me).expect("me");
     assert!(p.is_at(site_a()) && p.ext.left.is_none());
-    assert_eq!(
-        p.econ.job.as_ref().expect("job").paid_to,
-        LocalDay(day - 10 + 12)
-    );
+    // Nobody worked and nobody paid meanwhile.
+    assert_eq!(p.econ.job.as_ref().expect("job").owed_s, 7.0);
     let home = p.econ.home.as_ref().expect("home");
     assert_eq!(home.paid_to, LocalDay(day + 2));
     assert!(

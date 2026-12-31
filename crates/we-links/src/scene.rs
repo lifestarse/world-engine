@@ -215,6 +215,9 @@ pub struct SceneActor {
     /// None = the human card (the template human, a person without a species, a bare world) or a beast.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub species: Option<SpeciesBody>,
+    /// \[NEW\] What he is like when he comes in, read off his mind (None = nobody of the world stands behind him: the mean).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traits: Option<we_mind::Traits>,
 }
 
 impl SceneActor {
@@ -285,6 +288,7 @@ impl SceneActor {
             in_town: None,
             unlisted_kg: 0.0,
             species: None,
+            traits: None,
         }
     }
     pub fn height_m(&self) -> f64 {
@@ -822,8 +826,8 @@ pub struct Scene {
     pub r_dry: f64,
     /// Heat capacity of the planet's air at constant pressure, J/(kg K).
     pub cp_j_kg_k: f64,
-    /// Local standard minute of the day (for meals and hearths).
-    pub local_min: Option<f64>,
+    /// It is the time of a meal here: the hearths are lit to cook.
+    pub meal_time: bool,
     /// Technology tier of the place (hearths and lights).
     pub tech: we_contracts::genesis::TechTier,
     /// Settlement of the scene (hazard ledger lookups).
@@ -910,7 +914,7 @@ impl Scene {
             gravity: physics.gravity_ms2,
             r_dry: physics.r_dry,
             cp_j_kg_k: physics.cp_j_kg_k,
-            local_min: None,
+            meal_time: false,
             tech: we_contracts::genesis::TechTier::DEFAULT,
             site: None,
             place_tags: Default::default(),

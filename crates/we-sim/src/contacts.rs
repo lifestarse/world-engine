@@ -421,7 +421,7 @@ fn tell_news(
         hearer_ref: PersonRef::actor(h),
         tie_ab: Some(&ab),
         tie_ba: Some(&ba),
-        talk_share: Some(we_mind::traits_of(st.seed, teller).share(Trait::Talk)),
+        talk_share: Some(st.traits(teller).share(Trait::Talk)),
         hearer_salience: None,
     };
     let rng = rumor_stream(st.seed, "talk", m);
@@ -447,7 +447,6 @@ fn feel_talk(
     day: LocalDay,
     m: i64,
 ) -> Option<SimEvent> {
-    let seed = st.seed;
     let p = st.people.get_mut(pid)?;
     match plan_verb(
         &vkey(verb::TALK),
@@ -459,7 +458,7 @@ fn feel_talk(
         Ok(plan) => {
             let (dp, da) = plan.mood;
             p.mind.feel(
-                we_mind::mind::mood::temper(seed, pid),
+                we_mind::mind::mood::temper(&p.mind.nature),
                 m,
                 vkey(verb::TALK),
                 Some(with),
@@ -505,7 +504,6 @@ pub fn conversed(
     }
     for (who, (_, with)) in last {
         let day = st.clock_of(who).local(Instant::at_minute(now)).day;
-        let seed = st.seed;
         let Some(p) = st.people.get_mut(who) else {
             continue;
         };
@@ -525,7 +523,7 @@ pub fn conversed(
         };
         let (dp, da) = (i32::from(plan.mood.0), i32::from(plan.mood.1));
         let (ch, ev) = p.mind.feel(
-            we_mind::mind::mood::temper(seed, who),
+            we_mind::mind::mood::temper(&p.mind.nature),
             now,
             vkey(verb::TALK),
             Some(with),
@@ -586,7 +584,7 @@ pub fn quarrel(
             )
         };
         let (grudge, fear) = (tie(TieAxis::Grudge), tie(TieAxis::Fear));
-        let obeys = we_mind::traits_of(st.seed, *x).share(Trait::Obedience);
+        let obeys = st.traits(*x).share(Trait::Obedience);
         let chance = cfg.quarrel_per_h * grudge / 100.0 * (1.0 - fear / 100.0) * (1.5 - obeys);
         grudge >= f64::from(cfg.quarrel_grudge)
             && det_unit(st.seed, D_QUARREL, (*x, *y, pm.div_euclid(60))) < chance
@@ -907,7 +905,7 @@ mod tests {
                 }
             }
             for pid in ids {
-                let share = we_mind::traits_of(st.seed, *pid).share(Trait::Talk);
+                let share = st.traits(*pid).share(Trait::Talk);
                 let a_day = f64::from(count.get(pid).copied().unwrap_or(0)) / n as f64;
                 if share < 0.5 {
                     quiet += 1;

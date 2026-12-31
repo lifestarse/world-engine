@@ -1,14 +1,28 @@
-//! What the people of a site pay: one price for the verb, the planner, the background day and the folds.
+//! What the people of a site pay: one price for the verb, the planner, the background day and the folds; and who is paid.
+//! What they give for food, wares, a rent or a repair comes into the till of the settlement (`till`), and out of it come
+//! the wages of all who work for it: it pays no more than it holds.
 use crate::events::SimEvent;
 use crate::oracles::{PolityUnavailable, WorldOracles};
 use crate::state::WorldState;
-use we_core::id::SiteId;
+use std::collections::BTreeMap;
+use we_contracts::effect::{FoodAt, Party};
+use we_contracts::larder::market;
+use we_contracts::makeup;
+use we_core::id::{PersonId, SiteId};
+use we_core::math;
 use we_core::time::Instant;
-use we_mind::person::money::SitePrices;
+use we_hazards::local::HazardParams;
+use we_mind::person::money::{main_ware, SitePrices};
+use we_mind::person::trades::work_in_kg;
+use we_mind::person::work::{Job, PayMeans};
 
 /// The market price of grain at a site in a timeline year. Ok(None) = this world has no market of grain (no
 /// society model, or one that does not know prices): every year is then a normal one.
-fn market(or: &WorldOracles, site: SiteId, year: i64) -> Result<Option<f64>, PolityUnavailable> {
+fn grain_market(
+    or: &WorldOracles,
+    site: SiteId,
+    year: i64,
+) -> Result<Option<f64>, PolityUnavailable> {
     or.polity
         .as_ref()
         .map_or(Ok(None), |p| p.site_grain(site, year))
@@ -24,12 +38,42 @@ pub fn grain_price(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant
         p.hear(&st.society.outside);
     }
     let shock = crate::hazards::grain_price_factor(st, site, at);
-    let market = market(or, site, at.year()).ok().flatten().unwrap_or(1.0);
+    let market = grain_market(or, site, at.year())
+        .ok()
+        .flatten()
+        .unwrap_or(1.0);
     Some(if shock > 1.0 {
         market.max(shock)
     } else {
         market
     })
+}
+
+/// [NEW] The part of the energy of the food people buy that is starch: what a bad harvest of grain takes away.
+fn starch_part() -> f64 {
+    static PART: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *PART.get_or_init(|| {
+        let of = |kind: &str| makeup::data().energy_kcal_kg.get(kind).copied();
+        let sells = market().sells.iter().filter_map(|(spec, ware)| {
+            let row = makeup::of(spec.as_str())?;
+            let starch = row.of.get("starch").copied().unwrap_or(0.0) * of("starch")?;
+            Some(ware.share * starch / makeup::kcal_per_kg(spec.as_str()))
+        });
+        sells.sum()
+    })
+}
+
+/// [NEW] Food there is at a price of grain, against what everybody needs (1), and what a kcal of it costs then against the
+/// work in it. At that price people get so much less grain (`grain_elasticity`), other food is there as ever, and by
+/// the same rule the lack of the whole has its price: one harvest is not told in two ways.
+pub(crate) fn food_there(or: &WorldOracles, grain: f64) -> Result<(f64, f64), String> {
+    let laws = HazardParams::from_config(&or.cfg.hazards).map_err(|e| e.to_string())?;
+    let e = laws.grain_elasticity;
+    if !(grain > 0.0) {
+        return Ok((1.0, 1.0));
+    }
+    let there = 1.0 - starch_part() * (1.0 - math::powf(grain, e));
+    Ok((there, math::powf(there, 1.0 / e)))
 }
 
 /// The prices of a site at `at`. None = no such site.
@@ -39,10 +83,103 @@ pub fn site_prices(
     site: SiteId,
     at: Instant,
 ) -> Option<SitePrices> {
+    let grain = grain_price(st, or, site, at)?;
     Some(SitePrices {
         ref_income: st.sites.get(site)?.ref_income,
-        grain: grain_price(st, or, site, at)?,
+        // An elasticity that cannot be read is reported with the food itself (`larder::fed_at`).
+        food: food_there(or, grain).map_or(1.0, |(_, price)| price),
     })
+}
+
+/// [NEW] The purse of a settlement: of its stalls and shops, its landlords and its builders. Who works for nobody in
+/// particular is paid out of it.
+pub(crate) fn till(st: &WorldState, site: SiteId) -> Party {
+    Party::Place(st.yard(site))
+}
+
+/// [NEW] What the hirers of a settlement have for its workers on a day of pay: each worker gets the same part of what he
+/// is owed, and in kind the same part of what his household lacks.
+#[derive(Default)]
+pub(crate) struct Purses {
+    /// Coin each hirer owes to those who were not paid yet today.
+    owed: BTreeMap<Party, f64>,
+    /// Where there is no coin: the food each household lacks until it goes shopping again, kcal, as far as the stall goes.
+    lacks: BTreeMap<PersonId, f64>,
+}
+
+impl Purses {
+    pub(crate) fn of(st: &WorldState, site: SiteId) -> Purses {
+        let mut p = Purses::default();
+        let mut in_kind = false;
+        for job in st
+            .residents(site)
+            .into_iter()
+            .filter_map(|id| st.people.get(id)?.econ.job.as_ref())
+        {
+            if job.wage.0 > 0 {
+                *p.owed.entry(job.hirer).or_default() += coin_owed(job);
+            }
+            in_kind |= job.wage.0 <= 0 && job.owed_s > 0.0;
+        }
+        if in_kind {
+            p.lacks = crate::larder::lack_kcal(st, site);
+            let all: f64 = p.lacks.values().sum();
+            let there = main_ware().map_or(0.0, |w| {
+                crate::larder::grams_in(st, FoodAt::Market(site), w)
+                    * makeup::kcal_per_kg(w.as_str())
+                    / 1000.0
+            });
+            let part = if all > there { there / all } else { 1.0 };
+            p.lacks.values_mut().for_each(|k| *k *= part);
+        }
+        p
+    }
+
+    /// What there is for this worker now.
+    pub(crate) fn means(&mut self, st: &WorldState, pid: PersonId) -> PayMeans {
+        let job = st.people.get(pid).and_then(|p| p.econ.job.as_ref());
+        let Some(job) = job.filter(|j| j.owed_s > 0.0) else {
+            return PayMeans::default();
+        };
+        if job.wage.0 > 0 {
+            let has = match job.hirer {
+                // Their books may go below zero.
+                Party::Polity(_) | Party::World => f64::INFINITY,
+                Party::Person(h) => st.people.get(h).map_or(0, |p| p.econ.wallet.cash.0) as f64,
+                other => st.accounts.balance(other).0 as f64,
+            };
+            let Some(all) = self.owed.get_mut(&job.hirer) else {
+                return PayMeans::default();
+            };
+            let coin = if has < *all {
+                (has / *all).max(0.0)
+            } else {
+                1.0
+            };
+            *all -= coin_owed(job);
+            return PayMeans { coin, food_kg: 0.0 };
+        }
+        let Some(ware) = main_ware() else {
+            return PayMeans::default();
+        };
+        let home = crate::larder::holder(st, pid);
+        let lack = self.lacks.get(&home).copied().unwrap_or(0.0);
+        let mut food_kg = lack / makeup::kcal_per_kg(ware.as_str());
+        if let Party::Person(_) = job.hirer {
+            food_kg =
+                food_kg.min(crate::larder::grams_in(st, FoodAt::Of(job.hirer), ware) / 1000.0);
+        }
+        let owed_kg = work_in_kg(ware).map_or(0.0, |s| job.owed_s / s);
+        food_kg = food_kg.min(owed_kg);
+        self.lacks
+            .insert(home, lack - food_kg * makeup::kcal_per_kg(ware.as_str()));
+        PayMeans { coin: 0.0, food_kg }
+    }
+}
+
+/// The coin for the work a hirer has not paid yet.
+fn coin_owed(job: &Job) -> f64 {
+    job.owed_s * job.wage.0 as f64 / market().month_work_s
 }
 
 /// The gap of a year whose market cannot be read. The log keeps a gap once per site and reason.
@@ -52,7 +189,7 @@ pub fn market_gap(
     site: SiteId,
     at: Instant,
 ) -> Option<SimEvent> {
-    let why = market(or, site, at.year()).err()?;
+    let why = grain_market(or, site, at.year()).err()?;
     st.gap("sim.prices.market_unavailable", format!("{site:?}: {why}"))
 }
 
@@ -63,17 +200,14 @@ mod tests {
     use crate::daily::DailySystem;
     use crate::oracles::{PolityFacts, PolityOracle};
     use crate::tests::{oracles, req, site_a, with_args, world};
-    use std::collections::BTreeMap;
     use std::sync::Arc;
-    use we_contracts::effect::{FoodAt, Party};
     use we_contracts::keys::PolityId;
     use we_contracts::keys::SpecKey;
-    use we_core::id::PersonId;
     use we_core::sched::Lod;
     use we_core::time::{LocalDay, MINUTES_PER_YEAR};
     use we_core::units::Money;
     use we_hazards::local as hz;
-    use we_mind::person::money::{food_price, meal_price, Stock};
+    use we_mind::person::money::{food_price, Stock};
 
     /// The price of grain by year; a year without a row is not recorded.
     struct Market(BTreeMap<i64, f64>);
@@ -142,11 +276,6 @@ mod tests {
         st.people.get(who).expect("person").econ.wallet.cash.0
     }
 
-    /// Three meals.
-    fn groceries(p: SitePrices) -> i64 {
-        3 * meal_price(p).expect("price").0
-    }
-
     /// The day that ends at the midnight of `day` is lived off screen from its start: the meals he had.
     fn live(
         st: &mut WorldState,
@@ -173,12 +302,13 @@ mod tests {
     /// The drought is in the market of its year and in the ledger of the site: people pay for the larger, not for both.
     #[test]
     fn one_bad_harvest_counts_once() {
-        for (market, shock, grain, two) in [
-            (Some(1.88), None, 1.88, 102),
-            (Some(1.88), Some(3.1748), 3.1748, 144),
-            (Some(4.0), Some(3.1748), 4.0, 168),
-            (Some(0.7), None, 0.7, 66),
-            (None, None, 1.0, 78),
+        let mut last = 0.0;
+        for (market, shock, grain) in [
+            (Some(0.7), None, 0.7),
+            (None, None, 1.0),
+            (Some(1.88), None, 1.88),
+            (Some(1.88), Some(3.1748), 3.1748),
+            (Some(4.0), Some(3.1748), 4.0),
         ] {
             let or = market.map_or_else(|| oracles(false), |g| with_market(&[(0, g)]));
             let (mut st, _) = alone(&or, 0);
@@ -186,8 +316,15 @@ mod tests {
                 drought(&mut st, f);
             }
             let p = site_prices(&st, &or, site_a(), st.now).expect("prices");
-            assert_eq!(p.grain, grain, "{market:?} {shock:?}");
-            assert_eq!(2 * groceries(p), two, "{market:?} {shock:?}");
+            let (there, price) = food_there(&or, grain).expect("a harvest");
+            assert_eq!(p.food, price, "{market:?} {shock:?}");
+            // Food follows grain, but there is other food too.
+            assert!(
+                price > last && (price < grain) == (grain > 1.0),
+                "{grain}: {price}"
+            );
+            assert_eq!(there < 1.0, grain > 1.0);
+            last = price;
         }
     }
 
@@ -284,7 +421,7 @@ mod tests {
         let (mut st, me) = alone(&or, 1000);
         st.sites.get_mut(site_a()).expect("site").lod = Lod::Background;
         let p = site_prices(&st, &or, site_a(), st.now).expect("prices");
-        assert_eq!(2 * groceries(p), 78, "the price of a normal year");
+        assert_eq!(p.food, 1.0, "the price of a normal year");
         let day = st.clock_of(me).local(st.now).day.0;
         let mut gaps = 0;
         for d in [day + 2, day + 3] {

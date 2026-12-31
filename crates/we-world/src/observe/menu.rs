@@ -159,15 +159,8 @@ impl<S: EventStore> Engine<S> {
         if (lit || senses.touch > 0.0) && g.place(here).is_some_and(|x| x.kind == PlaceKind::Market)
         {
             let lt = self.st.clock_of(pid).local(now);
-            let week = we_sim::time::week_calendar(self.st.seed);
-            if is_open(
-                OpenKind::Shop,
-                lt.minute,
-                lt.day_minutes,
-                None,
-                &week,
-                lt.day,
-            ) {
+            let light = we_sim::lacks::light_at(&self.st, pid);
+            if is_open(OpenKind::Shop, lt.minute, lt.day_minutes, None, light) {
                 open.push(StoreOf::Market);
             }
         }
@@ -584,8 +577,11 @@ impl<S: EventStore> Engine<S> {
             rows.sort_by_key(|(due, _)| *due);
             return rows.into_iter().map(|(_, d)| d).collect();
         }
+        let mut raw = false;
         let (class, fits): (&str, fn(&str, bool) -> bool) = match verb {
             "eat" => {
+                // Who never cooks eats the grain as it is.
+                raw = we_sim::action::eats_raw(&self.st, &self.or, pid);
                 let room = we_sim::effects::meal_room_kcal(&self.st, &self.or, pid, self.st.now);
                 // Below this the act itself says that he is sated.
                 if room.is_some_and(|kcal| !(kcal >= 1.0)) {
@@ -607,13 +603,28 @@ impl<S: EventStore> Engine<S> {
             }
             _ => return Vec::new(),
         };
-        let cooked = |l: &Lump| l.has(COOKED);
+        let cooked = |l: &Lump| raw || l.has(COOKED);
+        let cls = ClassId::new(class).ok();
+        // For what is in his hand the judge of the act itself is asked, as for every act his surroundings offer; for a
+        // store `we_sim::action::menu` has asked the judge of the verb.
+        let lets = |i: ItemId| {
+            let look = self.look_about(pid, &[], &[i], None)?;
+            let af = ActFrame {
+                cls: cls.clone()?,
+                lemma: None,
+                roles: BTreeMap::from([(Role::Patient, RoleFill::Entity(TargetRef::Item(i)))]),
+                unbound: Vec::new(),
+                source: FrameSource::Menu,
+            };
+            self.judge_free(pid, &look, &af).ok()
+        };
         let in_hand = held.iter().filter_map(|h| {
             let Some(HKey::Item(i)) = s.resolve(h.thing.0) else {
                 return None;
             };
             let done = self.st.items.get(i)?.lump.as_ref().is_some_and(cooked);
-            fits(h.what.as_str(), done).then(|| (foulness(&h.signs, h.smell), h.thing))
+            let fit = fits(h.what.as_str(), done) && lets(i).is_some();
+            fit.then(|| (foulness(&h.signs, h.smell), h.thing))
         });
         let own = stores.iter().filter(|w| w.whose == StoreOf::Home);
         let in_store = own.filter_map(|w| {

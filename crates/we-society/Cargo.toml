@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 we-core = { workspace = true }
 we-contracts = { workspace = true }
+we-body = { workspace = true }
 we-names = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

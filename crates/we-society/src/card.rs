@@ -7,6 +7,8 @@ use crate::rngx;
 use crate::DOM_PLACE;
 use serde::{Deserialize, Serialize};
 use we_contracts::genesis::TechTier;
+use we_contracts::keys::SpecKey;
+use we_contracts::larder::market;
 use we_core::math;
 
 /// Stateless places: food 3.0 months, stability 0.35.
@@ -41,8 +43,8 @@ pub struct CardInput<'a> {
     pub stability: f64,
     /// \[NEW\] s04 8.6: the province grain price index of the trade solve (1 = normal).
     pub grain_index: f64,
-    /// \[NEW\] s04 8.6: the province price index of salt, iron, cloth and timber (1 = normal).
-    pub goods_index: [f64; 4],
+    /// \[NEW\] s04 8.6: the province price index of iron (1 = normal).
+    pub iron_index: f64,
     pub res_salt: f64,
     pub res_iron: f64,
     pub res_coal: f64,
@@ -55,14 +57,12 @@ pub struct CardInput<'a> {
 /// s04 B.1 CRAFTS: a local resource above this level gives its craft.
 pub const CRAFT_THRESHOLD: f64 = 0.3;
 
+/// What a kg costs against a kg of grain in a normal year.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Prices {
     /// Price of grain against a normal year; what the people of the settlement pay for food follows it (we-sim `prices`).
     pub grain: f64,
-    pub salt: f64,
-    pub cloth: f64,
     pub iron: f64,
-    pub timber: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -93,31 +93,16 @@ pub fn card(i: &CardInput<'_>) -> SettlementCard {
     };
     let sc = scarcity(food);
     let k = rngx::key(i.seed, DOM_PLACE, ("card", i.id));
-    let gi = if i.grain_index.is_finite() && i.grain_index > 0.0 {
-        i.grain_index
-    } else {
-        1.0
+    // The work in a kg, and as much more as it lacks.
+    let index = |x: f64| if x.is_finite() && x > 0.0 { x } else { 1.0 };
+    let work = |spec: &str| {
+        let key = SpecKey::new(spec).ok();
+        key.and_then(|k| market().work_s_kg.get(&k).copied())
     };
-    let ix = |g: usize| {
-        i.goods_index
-            .get(g)
-            .copied()
-            .filter(|x| x.is_finite() && *x > 0.0)
-            .unwrap_or(1.0)
-    };
-    let price = |base: f64, grain: bool, ch: u64| {
-        base * if grain {
-            sc * gi
-        } else {
-            1.0 + 0.3 * (sc - 1.0)
-        } * (0.85 + 0.3 * rngx::unit(k, u64::from(i.id), ch))
-    };
+    let iron = work("iron").zip(work("grain")).map_or(1.0, |(i, g)| i / g);
     let prices = Prices {
-        grain: price(1.0, true, 0),
-        salt: price(2.5 * (1.5 - i.res_salt), false, 1) * ix(0),
-        cloth: price(6.0, false, 2) * ix(2),
-        iron: price(9.0 * (1.6 - i.res_iron), false, 3) * ix(1),
-        timber: price(1.6, false, 4) * ix(3),
+        grain: sc * index(i.grain_index),
+        iron: iron * index(i.iron_index),
     };
     let mut crafts = Vec::new();
     let mut add = |on: bool, c: &'static str| {
@@ -228,7 +213,7 @@ mod tests {
             food: 4.0,
             stability: 0.6,
             grain_index: 1.0,
-            goods_index: [1.0; 4],
+            iron_index: 1.0,
             res_salt: 0.5,
             res_iron: 0.6,
             res_coal: 0.0,
@@ -248,11 +233,9 @@ mod tests {
             (Market::Major, true, Authority::TownCouncil, true, 76)
         );
         assert_eq!(c.scarcity, 1.0);
-        assert!(
-            (0.85..1.15).contains(&c.prices.grain)
-                && c.crafts.contains(&"smiths")
-                && c.crafts.contains(&"weavers")
-        );
+        assert_eq!(c.prices.grain, 1.0);
+        assert!(c.prices.iron > 5.0 && c.crafts.contains(&"smiths"));
+        assert!(c.crafts.contains(&"weavers"));
         let v = card(&input(300));
         assert_eq!(
             (v.market, v.walls, v.authority, v.guard),
@@ -263,7 +246,7 @@ mod tests {
             ..input(12_000)
         });
         assert!(
-            hungry.prices.grain > 1.5 * c.prices.grain / 1.36
+            hungry.prices.grain > 1.5 * c.prices.grain
                 && hungry.crime_per_1000_y > c.crime_per_1000_y
         );
         assert_eq!(

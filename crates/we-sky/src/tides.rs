@@ -8,7 +8,7 @@
 use crate::astro::{self, remainder};
 use crate::consts::*;
 use crate::error::{fin, invalid, within, SkyError, SkyResult};
-use crate::sky::{local_theta, moon_vector, sun_vector, to_equator, MoonPhaseName};
+use crate::sky::{local_theta, moon_vector, sun_vector, suns, to_equator, MoonPhaseName};
 use crate::system::{tidal_torque, MoonPlane, PlanetSystem};
 use serde::{Deserialize, Serialize};
 use we_core::math::{self, PI, TAU};
@@ -63,6 +63,8 @@ impl core::ops::Mul for C64 {
 #[serde(rename_all = "snake_case")]
 pub enum BodyRef {
     Star,
+    /// \[NEW\] The second of two near stars that the planet circles together.
+    SecondStar,
     Moon(usize),
 }
 
@@ -348,7 +350,8 @@ fn body_tilt(sys: &PlanetSystem, moon: Option<&crate::system::Moon>) -> (f64, f6
     (0.5 * (1.0 - cos2), top, math::acos(math::sqrt(cos2)))
 }
 
-/// Tide-raising bodies of a system (star first, then moons in system order).
+/// Tide-raising bodies of a system: the star, the second of two near ones, then the moons in system order. A second star that
+/// stands outside is too far to raise a tide.
 pub fn forcers(sys: &PlanetSystem) -> Vec<Forcer> {
     let r = sys.planet.radius_m;
     let sp = &sys.spin;
@@ -372,17 +375,23 @@ pub fn forcers(sys: &PlanetSystem) -> Vec<Forcer> {
         lag_2: 0.0,
         mean_m: 0.0,
     };
-    let mut out = vec![blank(
-        BodyRef::Star,
-        sys.star.mass_kg / sys.planet.mass_kg,
-        sys.orbit.a_m,
-        (sp.omega - sp.sgn * sys.orbit.n).abs(),
-        sys.orbit.n,
-        sys.orbit.e,
-        sp.star_locked && sp.resonance == Some(1.0),
-        body_tilt(sys, None),
-        None,
-    )];
+    let star = |body, mass_kg: f64| {
+        blank(
+            body,
+            mass_kg / sys.planet.mass_kg,
+            sys.orbit.a_m,
+            (sp.omega - sp.sgn * sys.orbit.n).abs(),
+            sys.orbit.n,
+            sys.orbit.e,
+            sp.star_locked && sp.resonance == Some(1.0),
+            body_tilt(sys, None),
+            None,
+        )
+    };
+    // Two near stars weigh together what the planet circles.
+    let second_kg = sys.companion.as_ref().filter(|c| c.near).map(|c| c.mass_kg);
+    let mut out = vec![star(BodyRef::Star, sys.star.mass_kg - second_kg.unwrap_or(0.0))];
+    out.extend(second_kg.map(|kg| star(BodyRef::SecondStar, kg)));
     for m in &sys.moons {
         out.push(blank(
             BodyRef::Moon(m.index),
@@ -507,7 +516,11 @@ pub fn coast_response(sys: &PlanetSystem, point: &CoastPoint) -> SkyResult<Coast
 
 fn geometry(sys: &PlanetSystem, f: &Forcer, t: f64) -> (f64, f64, f64) {
     let v = match f.body {
-        BodyRef::Star => sun_vector(sys, t),
+        BodyRef::Star => suns(sys, t).0.at,
+        BodyRef::SecondStar => match suns(sys, t).1 {
+            Some(s) => s.at,
+            None => return (f64::INFINITY, 0.0, 0.0),
+        },
         BodyRef::Moon(i) => match sys.moon(i) {
             Ok(m) => moon_vector(sys, m, t),
             Err(_) => return (f64::INFINITY, 0.0, 0.0),
@@ -832,6 +845,12 @@ pub fn coarse_tide(c: &CoastResponse) -> CoarseTide {
         let rms_semi = math::sqrt((1.0 - s2 + 0.375 * s2 * s2).max(0.0));
         let a1 = 0.75 * h * math::sin(2.0 * lat).abs() * math::sin(2.0 * f.tilt).abs() / math::sqrt(2.0) * f.gain_1;
         let a2 = 0.75 * h * cl * cl * f.gain_2;
+        // Two near stars stand on one side and pull together.
+        if let (BodyRef::SecondStar, Some(p), Some(q)) = (f.body, peaks.last_mut(), typical.last_mut()) {
+            *p += a1 + a2;
+            *q += a1 + a2 * rms_semi;
+            continue;
+        }
         peaks.push(a1 + a2);
         typical.push(a1 + a2 * rms_semi);
     }
@@ -868,6 +887,32 @@ mod tests {
 
     fn earth() -> PlanetSystem {
         build_system(&earth_spec(), Stream::root(WorldSeed(1))).unwrap()
+    }
+
+    #[test]
+    fn two_near_stars_pull_each_from_its_place_and_both_are_eclipsed() {
+        let seed = || Stream::root(WorldSeed(3));
+        let one = build_system(&earth_spec(), seed()).unwrap();
+        let mut spec = earth_spec();
+        spec.companion = Some(crate::system::CompanionSpec {
+            mass_sun: 0.4,
+            luminosity_sun: 0.3,
+            radius_sun: 0.8,
+            separation_au: 0.2,
+            eccentricity: 0.1,
+            near: true,
+            tilt_deg: Some(1.0),
+        });
+        let two = build_system(&spec, seed()).unwrap();
+        let (a, b) = (forcers(&one), forcers(&two));
+        assert_eq!((b[0].body, b[1].body), (BodyRef::Star, BodyRef::SecondStar));
+        assert!((b[0].q + b[1].q - a[0].q).abs() < 1e-9 * a[0].q, "both weigh what the planet circles");
+        let coast = |s: &PlanetSystem| coast_response(s, &CoastPoint { lat: 20.0, open_ocean: true, ..Default::default() }).unwrap();
+        let (x, y) = (coarse_tide(&coast(&one)), coarse_tide(&coast(&two)));
+        assert!((x.neap_range_m - y.neap_range_m).abs() < 1e-6);
+        let ev = crate::sky::eclipses_between(&two, 0.0, 10.0 * two.orbit.period_s).unwrap();
+        let of = |second: bool| ev.iter().filter(|e| e.second == second).count();
+        assert!(of(false) > 20 && of(true) > 20, "{} and {}", of(false), of(true));
     }
 
     #[test]

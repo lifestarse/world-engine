@@ -230,7 +230,7 @@ fn word(rs: Relation, r: Relation, sex: Option<Sex>) -> Relation {
 
 /// The household and the papers after the death: a new head with the lease, the others in their relation to him, no job
 /// and no income of the dead, and the heir in his place as hirer, payer and landlord. The record of the dead himself
-/// keeps its words: names read them. A wage since the last payday lapses: no rule pays part of a month.
+/// keeps its words: names read them. What a hirer still owed him for his work lapses.
 fn succeed(st: &mut WorldState, dead: PersonId, successor: Option<PersonId>, heir: Party) {
     let Some(p) = st.people.get_mut(dead) else {
         return;
@@ -282,7 +282,8 @@ fn succeed(st: &mut WorldState, dead: PersonId, successor: Option<PersonId>, hei
     let ids: Vec<PersonId> = st.people.keys().collect();
     for id in ids {
         let own = heir == Party::Person(id);
-        let Some(p) = st.people.get_mut(id) else {
+        let till = (st.people.get(id)).map(|p| crate::prices::till(st, p.core.site));
+        let (Some(p), Some(till)) = (st.people.get_mut(id), till) else {
             continue;
         };
         let (away_job, away_lease) = p
@@ -295,7 +296,7 @@ fn succeed(st: &mut WorldState, dead: PersonId, successor: Option<PersonId>, hei
             .flatten()
             .filter(|j| j.hirer == gone)
         {
-            job.hirer = if own { Party::World } else { heir };
+            job.hirer = if own { till } else { heir };
         }
         for home in [p.econ.home.as_mut(), away_lease]
             .into_iter()
@@ -842,7 +843,6 @@ pub(crate) fn feel(
     at: Instant,
     code: &'static str,
 ) -> Vec<SimEvent> {
-    let seed = st.seed;
     let Some(p) = st
         .people
         .get_mut(pid)
@@ -852,7 +852,7 @@ pub(crate) fn feel(
     };
     let t = at.minute().0.max(p.mind.mood.m).max(p.mind.stress.m);
     match p.mind.feel_emotion(
-        temper(seed, pid),
+        temper(&p.mind.nature),
         t,
         vkey(verb),
         Some(about),

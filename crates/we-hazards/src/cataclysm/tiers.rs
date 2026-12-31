@@ -1,10 +1,11 @@
 //! Magnitude-frequency tiers and lazy bucket sampling (p5 3.3-3.4).
 
 use super::input::{PlanetInput, PowerLaw, RateInjection, TechEpoch};
+use super::stock::{self, Store};
 use super::types::{Kind, TierKey};
-use crate::physics::{epidemic, quake, star, volcano};
+use crate::physics::star;
 use serde::{Deserialize, Serialize};
-use we_core::math::{exp, log10, powf, sqrt};
+use we_core::math::{log10, powf, sqrt};
 
 /// Chains can act this long after their event at least, years.
 pub const CHAIN_TAIL_YEARS: f64 = 200.0;
@@ -16,13 +17,11 @@ pub trait SizeFrequency {
     fn survivor(&self, x: f64) -> f64;
 }
 
-/// The built-in and injected survivors.
+/// The survivors of what comes from outside, and of what people do.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "law", rename_all = "snake_case")]
 pub enum Survivor {
-    Quake,
-    Vei,
-    /// coeff x^-slope (default 1.4e-6, 2.15).
+    /// coeff x^-slope.
     Impact {
         coeff: f64,
         slope: f64,
@@ -32,13 +31,6 @@ pub enum Survivor {
     },
     /// x = 1/pc.
     SupernovaInv,
-    /// 1.5 exp(-(d - 0.2)/0.1).
-    Drought,
-    /// 0.5 exp(-(x - 0.2)/0.12).
-    Blight,
-    /// 3e-8 (1000/x).
-    Greenhouse,
-    Pandemic,
     /// 1 - x (technogenic severities).
     Linear,
 }
@@ -46,15 +38,9 @@ pub enum Survivor {
 impl SizeFrequency for Survivor {
     fn survivor(&self, x: f64) -> f64 {
         match *self {
-            Survivor::Quake => quake::quake_rate_above(x),
-            Survivor::Vei => volcano::vei_rate_above(x),
             Survivor::Impact { coeff, slope } => coeff * powf(x, -slope),
             Survivor::Flare { activity } => star::flare_rate_above(x, activity),
             Survivor::SupernovaInv => star::supernova_rate_within(1.0 / x),
-            Survivor::Drought => 1.5 * exp(-(x - 0.2) / 0.1),
-            Survivor::Blight => 0.5 * exp(-(x - 0.2) / 0.12),
-            Survivor::Greenhouse => 3e-8 * (1000.0 / x),
-            Survivor::Pandemic => epidemic::pandemic_rate_above(x),
             Survivor::Linear => 1.0 - x,
         }
     }
@@ -74,7 +60,8 @@ pub struct Tier {
     pub lo: f64,
     pub hi: f64,
     pub scale: u8,
-    pub survivor: Survivor,
+    /// None: the bursts of the stores of the kind (`stock`).
+    pub survivor: Option<Survivor>,
     pub factor: f64,
     /// Events per year.
     pub rate: f64,
@@ -96,6 +83,41 @@ impl Tier {
         window: Option<(f64, f64)>,
     ) -> Tier {
         let rate = (survivor.survivor(lo) - survivor.survivor(hi)) * factor;
+        Tier::at_rate(
+            key,
+            (lo, hi),
+            scale,
+            (Some(survivor), factor),
+            rate,
+            lookback,
+            window,
+        )
+    }
+    /// The band [lo, hi) of what the stores of a kind spend, as often as they do in the long mean.
+    fn spent(
+        key: TierKey,
+        (lo, hi): (f64, f64),
+        scale: u8,
+        stores: &[Store],
+        lookback: Option<f64>,
+    ) -> Tier {
+        let size = |x| stock::size_of(key.kind, x);
+        let rate = stores
+            .iter()
+            .filter(|s| s.kind() == key.kind)
+            .map(|s| s.law.rate_above(size(lo)) - s.law.rate_above(size(hi)))
+            .sum();
+        Tier::at_rate(key, (lo, hi), scale, (None, 1.0), rate, lookback, None)
+    }
+    fn at_rate(
+        key: TierKey,
+        (lo, hi): (f64, f64),
+        scale: u8,
+        (survivor, factor): (Option<Survivor>, f64),
+        rate: f64,
+        lookback: Option<f64>,
+        window: Option<(f64, f64)>,
+    ) -> Tier {
         let bucket_years = if rate > 0.0 {
             powf(10.0, log10(1.0 / rate).ceil().max(0.0))
         } else {
@@ -175,8 +197,14 @@ fn tech_rate(kind: Kind, e: &TechEpoch) -> f64 {
     }
 }
 
-/// All tiers of a planet, technology and rate injection, in the p5 3.3 order.
-pub fn build_tiers(planet: &PlanetInput, tech: &[TechEpoch], rates: &RateInjection) -> Vec<Tier> {
+/// All tiers of a planet, its stores, technology and rate injection. Droughts, blights and sicknesses have none: they come
+/// out of the weather, the fields and the settlements themselves, and the schedule only takes those it is given.
+pub fn build_tiers(
+    planet: &PlanetInput,
+    stores: &[Store],
+    tech: &[TechEpoch],
+    rates: &RateInjection,
+) -> Vec<Tier> {
     let mut out = Vec::new();
     let mut push = |t: Tier| {
         if t.rate > 0.0 {
@@ -184,80 +212,60 @@ pub fn build_tiers(planet: &PlanetInput, tech: &[TechEpoch], rates: &RateInjecti
         }
     };
     let n = TierKey::natural;
-    if !planet.boundaries.is_empty() {
-        let f =
-            planet.boundaries.iter().map(|b| b.weight).sum::<f64>() / quake::EARTH_BOUNDARY_WEIGHT;
-        for (i, (lo, hi, s)) in [(6.5, 7.5, 1), (7.5, 8.5, 2), (8.5, 9.6, 3)]
-            .into_iter()
-            .enumerate()
-        {
-            push(Tier::new(
-                n(Kind::Earthquake, i as u8),
-                lo,
-                hi,
-                s,
-                Survivor::Quake,
-                f,
-                None,
-                None,
-            ));
+    let bands: [(Kind, &[(f64, f64, u8)], Option<f64>); 3] = [
+        (
+            Kind::Earthquake,
+            &[(stock::LEAST_MW, 7.5, 1), (7.5, 8.5, 2), (8.5, 11.0, 3)],
+            None,
+        ),
+        (
+            Kind::Volcano,
+            &[
+                (stock::LEAST_VEI, 5.0, 1),
+                (5.0, 6.0, 2),
+                (6.0, 7.0, 3),
+                (7.0, 8.0, 4),
+                (8.0, 9.0, 5),
+            ],
+            None,
+        ),
+        (
+            Kind::Greenhouse,
+            &[(stock::LEAST_FLOOD_GTC, 2.0e4, 5)],
+            Some(200_000.0),
+        ),
+    ];
+    for (kind, list, lookback) in bands {
+        for (i, &(lo, hi, s)) in list.iter().enumerate() {
+            push(Tier::spent(n(kind, i as u8), (lo, hi), s, stores, lookback));
         }
     }
-    if !planet.volcanoes.is_empty() {
-        // `vei_rate_above` counts the whole Earth, the volcanism is per unit of surface.
-        let f = rates.volcano_factor.unwrap_or(planet.volcanism_index) * planet.area();
+    // Nothing falls that nobody counted: the small bodies are those of the system of the planet.
+    if let Some(p) = rates.impact {
         for (i, (lo, hi, s)) in [
-            (4.0, 5.0, 1),
-            (5.0, 6.0, 2),
-            (6.0, 7.0, 3),
-            (7.0, 8.0, 4),
-            (8.0, 8.8, 5),
+            (0.02, 0.1, 1),
+            (0.1, 0.5, 2),
+            (0.5, 2.0, 3),
+            (2.0, 8.0, 4),
+            (8.0, 30.0, 5),
         ]
         .into_iter()
         .enumerate()
         {
             push(Tier::new(
-                n(Kind::Volcano, i as u8),
+                n(Kind::Impact, i as u8),
                 lo,
                 hi,
                 s,
-                Survivor::Vei,
-                f,
+                Survivor::Impact {
+                    coeff: p.coeff,
+                    slope: p.slope,
+                },
+                planet.area(),
                 None,
                 None,
             ));
         }
-    }
-    let imp = match rates.impact {
-        Some(p) => Survivor::Impact {
-            coeff: p.coeff,
-            slope: p.slope,
-        },
-        None => Survivor::Impact {
-            coeff: 1.4e-6,
-            slope: 2.15,
-        },
-    };
-    for (i, (lo, hi, s)) in [
-        (0.02, 0.1, 1),
-        (0.1, 0.5, 2),
-        (0.5, 2.0, 3),
-        (2.0, 8.0, 4),
-        (8.0, 30.0, 5),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        push(Tier::new(
-            n(Kind::Impact, i as u8),
-            lo,
-            hi,
-            s,
-            imp,
-            planet.area(),
-            None,
-            None,
-        ));
     }
     let ff = rates.flare_factor.unwrap_or(1.0);
     for (i, (lo, hi, s)) in [(1e25, 1e26, 2), (1e26, 1e27, 3), (1e27, 1e29, 4)]
@@ -298,77 +306,6 @@ pub fn build_tiers(planet: &PlanetInput, tech: &[TechEpoch], rates: &RateInjecti
                 None,
             ));
         }
-    }
-    let land = planet.land();
-    push(Tier::new(
-        n(Kind::Drought, 0),
-        0.2,
-        0.4,
-        1,
-        Survivor::Drought,
-        land,
-        Some(40.0),
-        None,
-    ));
-    push(Tier::new(
-        n(Kind::Drought, 1),
-        0.4,
-        0.9,
-        2,
-        Survivor::Drought,
-        land,
-        Some(60.0),
-        None,
-    ));
-    push(Tier::new(
-        n(Kind::CropBlight, 0),
-        0.2,
-        0.45,
-        1,
-        Survivor::Blight,
-        land,
-        Some(6.0),
-        None,
-    ));
-    push(Tier::new(
-        n(Kind::CropBlight, 1),
-        0.45,
-        0.95,
-        2,
-        Survivor::Blight,
-        land,
-        None,
-        None,
-    ));
-    // A carbon pulse forces the CO2 already in the air; an air without CO2 has no such event.
-    if planet.co2_base_ppm().is_some() {
-        push(Tier::new(
-            n(Kind::Greenhouse, 0),
-            1000.0,
-            20000.0,
-            5,
-            Survivor::Greenhouse,
-            1.0,
-            Some(200_000.0),
-            None,
-        ));
-    }
-    let pf = rates.pandemic_factor.unwrap_or(1.0);
-    for (i, (lo, hi, s)) in [(0.001, 0.01, 2), (0.01, 0.1, 3), (0.1, 0.6, 4)]
-        .into_iter()
-        .enumerate()
-    {
-        let lb = LOOKBACK_BY_SCALE[s as usize].max(80.0);
-        push(Tier::new(
-            n(Kind::Pandemic, i as u8),
-            lo,
-            hi,
-            s,
-            Survivor::Pandemic,
-            pf,
-            Some(lb),
-            None,
-        ));
     }
     for e in tech {
         let window = Some((e.t0, e.t1));

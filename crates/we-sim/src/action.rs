@@ -454,6 +454,8 @@ pub static CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         skill: SkillSpec::Fixed(SkillId::CRAFT),
         difficulty: Difficulty::Easy,
+        // Whoever has no hand to hold a pot is not offered it, and it is refused to him by the same rule (`facts_of`).
+        hands: 1,
         ..house("cook", false)
     },
     house("buy", false),
@@ -771,7 +773,7 @@ enum Post {
     RentPaid(we_core::time::LocalDay),
     /// Hours of a shift, s, done on this local day: they bring forth what the trade makes, and mark the work skill once a
     /// day.
-    Worked(we_core::time::LocalDay, f64),
+    Worked(f64),
     /// \[NEW\] So many grams of a food of the stall, paid already, come into his hand.
     InHand(FoodAt, SpecKey, u32),
     /// \[NEW\] So many pieces of a ware, paid already, leave the store. The flag: he has them with him, not at home.

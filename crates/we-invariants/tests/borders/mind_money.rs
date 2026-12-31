@@ -1,7 +1,7 @@
 //! we-mind and the accounts: what one pays another has, and a purchase takes the price.
 use std::collections::BTreeMap;
-use we_checks::dice::{DiceScope, DiceSource};
 use we_contracts::effect::{Effect, FoodAt, Party};
+use we_contracts::larder::market;
 use we_core::id::{CellId, PersonId, PlaceId, SiteId, WorldSeed};
 use we_core::time::LocalDay;
 use we_core::units::Money;
@@ -9,16 +9,20 @@ use we_invariants::{none, Dice, Flow, Ledger};
 use we_mind::agency::background::{background_day, BackgroundCtx};
 use we_mind::config::MindConfig;
 use we_mind::effects::econ_day;
-use we_mind::mind::mood::temper;
-use we_mind::mind::skills::SkillSheet;
 use we_mind::mind::MindState;
 use we_mind::person::money::{good, goods, Accounts, Due, IncomeKind, Stock};
-use we_mind::person::work::{start_econ, StartEcon, WeekCalendar};
+use we_mind::person::work::{start_econ, PayMeans, StartEcon};
 use we_mind::person::{apply_batch, Econ};
 
 type Table = BTreeMap<PersonId, Econ>;
 
 const ME: PersonId = PersonId(1);
+
+/// A hirer who can pay all he owes.
+const PLENTY: PayMeans = PayMeans {
+    coin: 1.0,
+    food_kg: f64::INFINITY,
+};
 
 /// The market that food for work comes from.
 const SHOP: FoodAt = FoodAt::Market(SiteId {
@@ -157,7 +161,7 @@ fn income_comes_from_its_payer() {
     let before = ledger(&t, &acc);
     let mut all = Vec::new();
     for day in 0..100 {
-        let (fx, _) = econ_day(&mut e, ME, LocalDay(day), SHOP);
+        let (fx, _) = econ_day(&mut e, ME, LocalDay(day), (&PLENTY, SHOP));
         apply_batch(&fx, &mut t, &mut acc).unwrap();
         all.extend(fx);
     }
@@ -168,7 +172,7 @@ fn income_comes_from_its_payer() {
     assert_eq!(t[&PersonId(2)].wallet.cash, Money(10_000 - 270));
 }
 
-/// A day in the background and a day of a long skip pay the same: each month one wage.
+/// A day in the background and a day of a long skip pay the same: the work of each day once.
 #[test]
 fn a_wage_is_paid_once() {
     let seed = WorldSeed(11);
@@ -191,11 +195,11 @@ fn a_wage_is_paid_once() {
         &cfg.work,
     )
     .unwrap();
-    let wage = start.job.as_ref().unwrap().wage;
-    let (cal, dice) = (
-        WeekCalendar::of_seed(seed),
-        DiceSource::new(seed, DiceScope::Daily),
-    );
+    let mut start = start;
+    let job = start.job.as_mut().unwrap();
+    // The work of three months, done and not paid.
+    job.owed_s = 3.0 * market().month_work_s;
+    let wage = job.wage;
     let (mut lived, mut skipped) = (start.clone(), start);
     let mut mind = MindState::fresh(seed, ME, 0);
     let paid = |fx: &[Effect]| -> i64 {
@@ -214,19 +218,17 @@ fn a_wage_is_paid_once() {
             day: LocalDay(day),
             pay_day: LocalDay(day + 1),
             end_minute: (day + 1) * 1440,
-            cal: &cal,
-            temper: temper(seed, ME),
-            sheet: SkillSheet::base(),
-            dice: &dice,
+            day_min: 1440,
             works: true,
             pays_rent: true,
+            pay: PLENTY,
             shop: SHOP,
             eaten: 3,
             missed: 0,
             cfg: &cfg,
         };
         a += paid(&background_day(&mut lived, &mut mind, &ctx).effects);
-        b += paid(&econ_day(&mut skipped, ME, LocalDay(day + 1), SHOP).0);
+        b += paid(&econ_day(&mut skipped, ME, LocalDay(day + 1), (&PLENTY, SHOP)).0);
     }
     assert_eq!((a, b), (3 * wage.0, 3 * wage.0), "three months of {wage:?}");
 }

@@ -1,6 +1,9 @@
 //! State queries and checks, founding of states, rulers, heirs and factions, and the yearly step with decisions and state accounts.
 
 use super::*;
+use crate::hist::par::FREE_LAND;
+use crate::people;
+use crate::plague::{self, Dead, Plague, OUTBREAK};
 
 /// Stability of a state whose seat broke down, while 'internal' runs: 0.05 + 0.7 (0.28 - this) is above 1.
 const BROKEN: f64 = -1.1;
@@ -210,7 +213,7 @@ impl PolitySim {
             self.st.states[id as usize]
                 .provinces
                 .iter()
-                .map(|q| self.geo.provs[*q as usize].k),
+                .map(|q| self.keeps(*q as usize)),
         );
         let s = &mut self.st.states[id as usize];
         s.a = 0.0;
@@ -223,6 +226,49 @@ impl PolitySim {
         let s = &mut self.st.states[id as usize];
         s.a += math::ln(f);
         s.p *= f;
+    }
+
+    /// \[NEW\] The tier of the running year.
+    pub fn tier_now(&self) -> TechTier {
+        let past = self.cfg.later.iter().rev().find(|x| x.0 <= self.st.year);
+        past.map_or(self.cfg.tier, |x| x.1)
+    }
+
+    /// \[NEW\] What the land of a province keeps now against what it kept by the ways of the tier of the map.
+    pub(super) fn lift(&self, p: usize) -> f64 {
+        let (now, then) = (self.tier_now().index(), self.cfg.tier.index());
+        let keeps = &self.geo.provs[p].keeps;
+        if now == then || !(keeps[then] > 0.0) {
+            self.cfg.machines_keep
+        } else {
+            keeps[now] / keeps[then]
+        }
+    }
+
+    /// \[NEW\] People the land of a province keeps in number now.
+    pub(super) fn keeps(&self, p: usize) -> f64 {
+        self.geo.provs[p].k * self.lift(p)
+    }
+
+    /// \[NEW\] People that live on so much land in number: disorder leaves part of it untilled, as in the history (`hist::f0`).
+    fn lives_on(keeps: f64) -> f64 {
+        keeps * crate::hist::f0()
+    }
+
+    /// \[NEW\] What a head of the provinces wins of its need where land is free.
+    fn most(&self, provs: &[u32]) -> f64 {
+        let tier = self.tier_now().index();
+        let (mut all, mut k) = (0.0, 0.0);
+        for p in provs {
+            let here = self.keeps(*p as usize).max(0.0);
+            all += here * self.geo.provs[*p as usize].most[tier];
+            k += here;
+        }
+        if k > 0.0 {
+            all / k
+        } else {
+            0.0
+        }
     }
 
     // ------------------------------------------------------------ states and rulers
@@ -328,6 +374,9 @@ impl PolitySim {
             cap_since: year,
             famine: 0,
             harvest: 1.0,
+            plague: parent.map_or_else(Plague::default, |o| {
+                self.st.states[o as usize].plague.clone()
+            }),
         });
         for p in &provinces {
             let old = self.st.own[*p as usize];
@@ -342,6 +391,10 @@ impl PolitySim {
         let s = &mut self.st.states[id as usize];
         s.army = s.p * t.army * 0.7;
         s.treasury = s.p * t.output * s.tax * 0.25;
+        if parent.is_none() {
+            let crowd = self.crowd(id, people::even_fed());
+            self.st.states[id as usize].plague = Plague::settled(&crowd);
+        }
         self.crown(id, founder, house, None);
         id
     }
@@ -444,24 +497,16 @@ impl PolitySim {
     pub fn step(&mut self) {
         let ky = self.year_key();
         let t = *self.tech();
-        let growth0 = 0.018 * (25.0 / self.cfg.maturity_y).clamp(0.2, 1.4);
-        let climate = 0.035 * normal(ky, E_WORLD, ch::CLIMATE);
         let decisions = std::mem::take(&mut self.st.decisions);
         self.apply_internal_decisions(&decisions);
         // [NEW] what the year brings from outside
         let broken = self.struck_seats();
-        let harvest = self.apply_outside(&t, growth0);
+        let harvest = self.apply_outside(&t);
         // 2. accounting
         for id in self.alive() {
-            self.account(
-                id,
-                ky,
-                &t,
-                growth0,
-                climate,
-                harvest.get(&id).copied().unwrap_or((1.0, 1.0)),
-            );
+            self.account(id, ky, &t, harvest.get(&id).copied().unwrap_or((1.0, 1.0)));
         }
+        self.free_folk();
         // 3. diplomacy
         self.diplomacy(ky, &decisions);
         // 4-5. wars
@@ -490,7 +535,7 @@ impl PolitySim {
         }
         self.st.year += 1;
         if self.st.year.rem_euclid(SYNC_YEARS) == 0 {
-            self.sync_all(growth0);
+            self.sync_all();
         }
         if self.st.year.rem_euclid(FACTION_YEARS) == 0 {
             self.faction_drift();
@@ -581,12 +626,14 @@ impl PolitySim {
 
     /// \[NEW\] The input of the year (`PolityWorld::feed`): the dead, the driven out, the fallen, fines, battles, broken
     /// states. Returns the harvest factors by state (of all causes, of the weather alone), weighted by capacity. No draws.
-    pub(super) fn apply_outside(&mut self, t: &Tech, growth0: f64) -> BTreeMap<u32, (f64, f64)> {
+    pub(super) fn apply_outside(&mut self, t: &Tech) -> BTreeMap<u32, (f64, f64)> {
         let geo = self.geo.clone();
         let input = std::mem::take(&mut self.st.input);
-        // Counts go back to the undisturbed history as a population makes up a loss.
-        for x in self.st.moved.iter_mut().chain(self.st.lost.iter_mut()) {
-            *x += growth0 * *x * (1.0 - *x);
+        // Land without its dead feeds the others better: the gap closes as a people grows on it.
+        let pace = people::pace(self.cfg.maturity_y);
+        for x in self.st.lost.iter_mut().filter(|x| **x < 1.0) {
+            let fed = people::fed_on(*x, 1.0, FREE_LAND, 1.0);
+            *x = (*x * people::growth(fed, pace)).min(1.0);
         }
         self.strike(&input.provinces);
         for (id, x) in &input.states {
@@ -711,47 +758,70 @@ impl PolitySim {
         }
     }
 
-    /// Shares of a state's people lost to famine from outside, onto the factors of its provinces.
-    fn starve(&mut self, id: u32, weather: f64, node: f64) {
-        for p in self.st.states[id as usize].provinces.clone() {
-            self.st.moved[p as usize] *= 1.0 - weather;
-            self.st.lost[p as usize] *= 1.0 - node;
+    /// \[NEW\] The people of a state as a germ finds them.
+    fn crowd(&self, id: u32, fed: f64) -> we_body::contagion::Crowd {
+        let clean = self.tier_now() == TechTier::Modern;
+        let pace = people::pace(self.cfg.maturity_y);
+        plague::land(self.st.states[id as usize].p, fed, pace, clean)
+    }
+
+    /// \[NEW\] The germs of a year in a state. Strangers carry in what goes round among the neighbours.
+    fn germs(&mut self, id: u32, fed: f64) -> Dead {
+        let (crowd, near) = (self.crowd(id, fed), self.neighbours(id));
+        let mut mine = std::mem::take(&mut self.st.states[id as usize].plague);
+        let y = self.st.year;
+        let near: Vec<&Plague> = near
+            .iter()
+            .map(|o| &self.st.states[*o as usize].plague)
+            .collect();
+        let dice = |name: &str, k: u64| unit(self.key(("germ", (id, y), name)), 0, k);
+        let dead = mine.live(&crowd, &near, 1.0, dice);
+        self.st.states[id as usize].plague = mine;
+        dead
+    }
+
+    /// \[NEW\] Who lives under no state lives by the same law, each settlement on its own land.
+    fn free_folk(&mut self) {
+        let pace = people::pace(self.cfg.maturity_y);
+        let geo = self.geo.clone();
+        for (p, pr) in geo.provs.iter().enumerate() {
+            if self.st.own[p].is_some() {
+                continue;
+            }
+            let most = self.most(&[p as u32]);
+            let lift = self.lift(p);
+            for i in &pr.sites {
+                let keeps = Self::lives_on(geo.sites[*i as usize].ks * lift);
+                let t = &mut self.st.t[*i as usize];
+                *t *= people::growth(people::fed_on(*t, keeps, most, self.st.yields[p]), pace);
+            }
         }
     }
 
     /// Step 2 for one state. 'by_state': the harvest factor of all causes from outside, and of the weather alone.
-    pub(super) fn account(
-        &mut self,
-        id: u32,
-        ky: u64,
-        t: &Tech,
-        growth0: f64,
-        climate: f64,
-        by_state: (f64, f64),
-    ) {
+    pub(super) fn account(&mut self, id: u32, ky: u64, t: &Tech, by_state: (f64, f64)) {
         let e = e_state(id);
         let (p0, k) = (self.st.states[id as usize].p, self.st.states[id as usize].k);
         let at_war = self.wars_of(id) > 0;
         if p0 > 0.0 && k > 0.0 {
-            let draw = (1.0 + climate + 0.11 * normal(ky, e, ch::HARVEST)).clamp(0.45, 1.4);
-            let (all, weather) = by_state;
-            let harvest = draw * all;
-            let ratio = p0 / k;
+            let (harvest, weather) = by_state;
+            let most = self.most(&self.st.states[id as usize].provinces);
+            let pace = people::pace(self.cfg.maturity_y);
+            let usual = people::fed_on(p0, Self::lives_on(k), most, 1.0);
             let before = self.st.states[id as usize].food;
-            let (food, loss) = feed_year(before, harvest, ratio);
-            // Only what the outside adds goes onto the counts of the map: they know nothing of the draw.
-            let own = feed_year(before, draw, ratio).1;
-            let dry = feed_year(before, draw * weather, ratio)
-                .1
-                .max(own)
-                .min(loss.max(own));
-            self.starve(id, dry - own, loss.max(own) - dry);
+            let (food, fed) = feed_year(before, usual * harvest, usual);
+            let up = people::growth(fed, pace);
+            // What a cataclysm adds to the hunger of the year counts with its dead.
+            let dry = people::growth(feed_year(before, usual * weather, usual).1, pace);
+            if up < dry {
+                for p in self.st.states[id as usize].provinces.clone() {
+                    self.st.lost[p as usize] *= up / dry;
+                }
+            }
             let s = &mut self.st.states[id as usize];
             s.harvest = harvest;
             s.food = food;
-            let mut g = growth0 * (1.0 - ratio) + if s.food > 3.0 { 0.002 } else { -0.004 };
-            if loss > 0.0 {
-                g -= loss;
+            if up < FAMINE && fed < usual.min(FULL_MEALS) {
                 s.stability -= 0.10;
                 s.legitimacy -= 0.04;
                 s.famine += 1;
@@ -763,46 +833,24 @@ impl PolitySim {
                     None,
                     Some(self.geo.sites[worst as usize].prov),
                     Some(worst),
-                    vec![PCause::Value(loss)],
+                    vec![PCause::Value(1.0 - up)],
                 );
             }
-            let pe = 0.004 + 0.012 * math::powi(ratio.min(1.2), 3);
-            if unit(ky, e, ch::EPI) < pe {
-                let z = normal(ky, e, ch::EPI_SHARE);
-                let share = math::exp(math::ln(0.05) + 0.7 * z).clamp(0.01, 0.35);
-                g -= share;
+            let dead = self.germs(id, fed);
+            if dead.all > OUTBREAK {
                 self.st.states[id as usize].stability -= 0.06;
                 let cap = self.st.states[id as usize].capital;
-                let ev = self.event(
+                self.event(
                     PKind::Epidemic,
                     Scope::Place,
                     Some(id),
                     None,
                     Some(self.geo.sites[cap as usize].prov),
                     Some(cap),
-                    vec![PCause::Value(share)],
+                    vec![PCause::Value(dead.all)],
                 );
-                for o in self.neighbours(id) {
-                    if unit(ky, e_war(id, o), ch::EPI_NB) < 0.3
-                        && self.st.states[o as usize].p > 0.0
-                    {
-                        self.scale_people(o, 1.0 - 0.6 * share);
-                        self.st.states[o as usize].stability -= 0.03;
-                        let oc = self.st.states[o as usize].capital;
-                        self.event(
-                            PKind::Epidemic,
-                            Scope::Place,
-                            Some(o),
-                            Some(id),
-                            Some(self.geo.sites[oc as usize].prov),
-                            Some(oc),
-                            vec![PCause::Event(ev), PCause::Value(0.6 * share)],
-                        );
-                    }
-                }
             }
-            let f = (1.0 + g).max(0.2);
-            self.scale_people(id, f);
+            self.scale_people(id, up * (1.0 - dead.over));
             // economy
             let s = &self.st.states[id as usize];
             let income = s.p * t.output * s.tax;
@@ -1133,16 +1181,23 @@ impl PolitySim {
     }
 }
 
-/// Food stock after a year and the share that starves (B.4 step 2).
-pub(super) fn feed_year(food: f64, harvest: f64, ratio: f64) -> (f64, f64) {
-    let ration = (harvest / math::sqrt(ratio.max(0.05))).min(1.25);
-    let food = (food + 6.0 * (ration - 1.0)).clamp(0.0, 9.0);
-    let loss = if food <= 0.0 && harvest < 0.9 {
-        (0.03 + (0.9 - harvest) * 0.45).clamp(0.02, 0.22)
-    } else {
-        0.0
-    };
-    (food, loss)
+/// \[A\] What a head eats of its need where nothing is scarce, and the months the barns of a state hold.
+const FULL_MEALS: f64 = 1.5;
+pub(super) const BARNS: f64 = 9.0;
+/// Months in the food of a year.
+pub(super) const YEAR_MONTHS: f64 = 12.0;
+/// \[A\] A people that hunger makes smaller than this in a year remembers a famine.
+const FAMINE: f64 = 0.97;
+
+/// Months of food in store after a year and what a head ate of its need. Won: what the year gave a head; usual: what a
+/// common year gives. Who has enough stores the rest; a short year eats the store.
+pub(super) fn feed_year(food: f64, won: f64, usual: f64) -> (f64, f64) {
+    let eats = usual.min(FULL_MEALS);
+    if won >= eats {
+        return ((food + YEAR_MONTHS * (won - eats)).min(BARNS), eats);
+    }
+    let taken = (food / YEAR_MONTHS).min(eats - won);
+    ((food - YEAR_MONTHS * taken).max(0.0), won + taken)
 }
 
 /// Index drawn from weights with one uniform.

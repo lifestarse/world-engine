@@ -387,10 +387,7 @@ fn shift_due(e: &mut Engine<MemStore>, p: [PersonId; 2], id: SceneId) {
         "occupation": "clerk",
         "hirer": serde_json::to_value(we_contracts::effect::Party::World).unwrap(),
         "shift": {"start": lt.minute, "end": (lt.minute + 300) % lt.day_minutes},
-        "workdays": 127,
-        "wage": 0, "food": 0,
-        "period_days": 7,
-        "paid_to": 0,
+        "wage": 0,
         "state": "employed"
     }))
     .unwrap();

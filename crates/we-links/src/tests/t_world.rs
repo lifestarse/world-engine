@@ -1026,8 +1026,10 @@ fn the_rumor_talk_share_is_the_talkativeness_trait() {
     let b = add(&mut s, 2, 6.0, 5.0);
     s.knowledge.moments = 4;
     s.knowledge.talk.insert(a, 4);
-    let want = we_mind::mind::traits::traits_of(s.seed, we_core::id::PersonId(1))
-        .share(we_mind::mind::traits::Trait::Talk);
+    let who = we_core::id::PersonId(1);
+    let traits = we_mind::Nature::born(s.seed, who, None, 0, [None; 2]).traits(s.seed, who);
+    s.actor_mut(a).unwrap().traits = Some(traits);
+    let want = traits.share(we_mind::mind::traits::Trait::Talk);
     let p = crate::knowledge::pair_info(&s, a, b).unwrap();
     assert_eq!(p.talk_share, Some(want));
     assert!(want < 1.0, "a trait share, not 4 of 4 moments");
@@ -1246,14 +1248,11 @@ fn a_scene_actor_is_built_from_a_world_person() {
         b.wounds.push(cut);
         b.vit.loc_cause = Some(we_body::types::LocCause::Shock);
     }
-    // above the cap of the levels derived from a job (90), so it can only be the learned one
+    // more than any trade makes of him
     let craft = we_core::scale::SkillId::CRAFT;
-    st.people
-        .get_mut(who)
-        .unwrap()
-        .mind
-        .learned
-        .insert(craft, 97);
+    let now = st.now.minute().0;
+    let mind = &mut st.people.get_mut(who).unwrap().mind;
+    mind.set_level(craft, 97, now);
     let pos = we_core::geo::Xy::new(4.0, 5.0);
     let (a, gap) = crate::population::actor_of(&st, &or, who, pos, st.now).expect("a known person");
     assert_eq!(gap, None);
@@ -1302,16 +1301,8 @@ fn a_scene_actor_is_built_from_a_world_person() {
             true
         )]
     );
-    // the mind's whole skill sheet, the learned level over the derived one
-    let years = p.econ.job.as_ref().and_then(|j| j.years);
-    let levels = we_mind::mind::skills::skill_sheet(
-        st.seed,
-        who,
-        p.core.occupation.as_deref(),
-        years,
-        &p.mind.learned,
-    )
-    .unwrap();
+    // the mind's whole skill sheet
+    let levels = p.mind.sheet(now).unwrap();
     assert_eq!(
         a.sheet.skills,
         levels
@@ -1347,7 +1338,8 @@ fn a_scene_actor_is_built_from_a_world_person() {
     }
     // Skills that cannot be read are an error, not an actor without skills.
     let odd = we_core::scale::SkillId(u16::MAX);
-    st.people.get_mut(who).unwrap().mind.learned.insert(odd, 50);
+    let mind = &mut st.people.get_mut(who).unwrap().mind;
+    mind.set_level(odd, 50, now);
     assert_eq!(
         crate::population::actor_of(&st, &or, who, pos, st.now).err(),
         Some(ActorError::Skills(

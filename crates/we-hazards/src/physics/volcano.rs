@@ -2,10 +2,19 @@
 
 use we_core::math::{cbrt, exp, ln, log10, norm_cdf, powf, PI};
 
-/// Eruptions per year at or above a VEI on Earth (p5 3.2; Siebert, Simkin & Kimberly 2010 order).
-pub const VEI_RATE_POINTS: [(f64, f64); 6] = [(4.0, 0.1), (5.0, 0.02), (6.0, 0.01), (7.0, 0.001), (8.0, 2e-5), (8.8, 1e-6)];
-/// Holocene volcanoes on Earth (Siebert, Simkin & Kimberly 2010): per-vent rate divisor (s10 3.2).
-pub const HOLOCENE_VOLCANOES: f64 = 1550.0;
+/// \[A\] Rock an Earth throws out of its vents in bursts, km3 of foamed rock a year: its mantle melts some 25 km3 a year, a
+/// ninth of it above sinking slabs and hot spots under land; a tenth of that gets out in bursts, and the gas in it swells
+/// it 2.5 times.
+pub const THROWN_KM3_YR: f64 = 0.7;
+/// \[A\] The most the chamber under a vent gives at once, km3 of foamed rock: an arc volcano, a caldera.
+pub const CHAMBER_KM3: (f64, f64) = (200.0, 5000.0);
+/// \[A\] How much more melt comes up under a caldera than under an arc volcano.
+pub const CALDERA_DRAWS: f64 = 4.0;
+/// \[A\] Melt that heads of hot rock bring up in floods of basalt, km3 a year on an Earth, and the most of one flood.
+pub const FLOOD_KM3_YR: f64 = 0.05;
+pub const FLOOD_MOST_KM3: f64 = 4.0e6;
+/// \[A\] Carbon that comes out with one km3 of such basalt, Gt: half a percent of carbon dioxide in the melt.
+pub const FLOOD_GTC_PER_KM3: f64 = 0.0041;
 /// Dry tephra bulk density, kg/m3 (mid of 1200-1600, Spence et al. 2005).
 pub const ASH_RHO_DRY: f64 = 1400.0;
 /// Wet tephra bulk density, kg/m3 (mid of 1500-2000, Spence et al. 2005).
@@ -13,7 +22,9 @@ pub const ASH_RHO_WET: f64 = 1750.0;
 
 /// Roof classes of the ash fragility (Spence et al. 2005, NHESS 5:477). There is no default class: a
 /// person or place without a known building has no roof to resolve with.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum RoofClass {
     /// Timber roof, (4.5, 0.9) kPa (the roof the event's ash collapse share is computed for).
@@ -35,28 +46,13 @@ impl RoofClass {
     }
 }
 
-/// Log-linear interpolation of VEI_RATE_POINTS, clamped at the ends.
-pub fn vei_rate_above(v: f64) -> f64 {
-    let p = &VEI_RATE_POINTS;
-    if v <= p[0].0 {
-        return p[0].1;
-    }
-    if v > p[p.len() - 1].0 {
-        return p[p.len() - 1].1;
-    }
-    for w in p.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        if v <= b.0 {
-            let f = (v - a.0) / (b.0 - a.0);
-            let lr = log10(a.1) + f * (log10(b.1) - log10(a.1));
-            return powf(10.0, lr);
-        }
-    }
-    p[p.len() - 1].1
-}
 /// Erupted volume, km3: 10^(VEI - 5) (VEI 6 = 10 km3).
 pub fn vei_volume_km3(vei: f64) -> f64 {
     powf(10.0, vei - 5.0)
+}
+/// VEI of a volume, the inverse of [`vei_volume_km3`].
+pub fn vei_of_volume(volume_km3: f64) -> f64 {
+    5.0 + log10(volume_km3)
 }
 /// SO2 release, Mt: 17 (V/10)^0.6 (Pinatubo 10 km3 -> 17 Mt).
 pub fn eruption_so2_mt(volume_km3: f64) -> f64 {
@@ -116,8 +112,7 @@ mod tests {
         assert!((0.5..=1.6).contains(&c), "{c}");
         let big = sulfate_cooling_k(eruption_so2_mt(2800.0));
         assert!((2.5..=8.0).contains(&big), "{big}");
-        let r8 = 1.0 / vei_rate_above(8.0);
-        assert!((1e4..=1e5).contains(&r8));
+        assert_eq!(vei_of_volume(vei_volume_km3(6.5)), 6.5);
     }
 
     #[test]

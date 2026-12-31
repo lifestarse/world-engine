@@ -3,18 +3,13 @@
 use super::*;
 use crate::tests::{oracles, site_b, world};
 
-/// A world whose first resident of site b has a job with impossible years of tenure.
-fn bad_years(or: &WorldOracles) -> (WorldState, PersonId, PersonId) {
+/// A world whose first resident of site b has hours of a skill nobody knows.
+fn odd_skill(or: &WorldOracles) -> (WorldState, PersonId, PersonId) {
     let (mut st, ids) = world(34, or);
     let (bad, good) = (ids[5], ids[6]);
-    st.people
-        .get_mut(bad)
-        .expect("bad")
-        .econ
-        .job
-        .as_mut()
-        .expect("job")
-        .years = Some(-1.0);
+    let now = st.now.minute().0;
+    let mind = &mut st.people.get_mut(bad).expect("bad").mind;
+    mind.set_level(we_core::scale::SkillId(u16::MAX), 5, now);
     (st, bad, good)
 }
 
@@ -29,7 +24,7 @@ fn gaps_of(ev: &[SimEvent], prefix: &str) -> usize {
 #[test]
 fn an_offscreen_day_without_a_skill_sheet_is_a_gap() {
     let or = oracles(false);
-    let (mut st, bad, good) = bad_years(&or);
+    let (mut st, bad, good) = odd_skill(&or);
     let clock = st.sites.get(site_b()).expect("site").clock(st.epoch);
     let day = LocalDay(clock.local(st.now).day.0 + 1);
     let larder = we_contracts::effect::FoodAt::Of(Party::Person(bad));

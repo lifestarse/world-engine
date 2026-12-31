@@ -28,8 +28,7 @@ fn fold_to(st: &mut WorldState, to: Instant) -> Vec<SimEvent> {
     or.body
         .illnesses
         .values_mut()
-        .for_each(|s| s.cases_per_year = 0.0);
-    or.cfg.foul_days_per_year = 0.0;
+        .for_each(|s| (s.contagion, s.herd_leap, s.wild_leap) = (0.0, 0.0, 0.0));
     fold_timed(st, &or, to)
         .into_iter()
         .map(|(_, e)| e)

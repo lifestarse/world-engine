@@ -319,9 +319,12 @@ pub fn map_site(
     site.species = counts.species.get(&id).cloned().unwrap_or_default();
     site.reasons = counts.reasons.get(&id).cloned().unwrap_or_default();
     site.ground = we_society::geo::ground_at(&*model.surface, s.lat, s.lon, &site.reasons);
-    // [NEW] w1 8.9: the reference income of a settlement: the base of its country's money (F.5, drawn per country
-    // id, 0 = none) times the factor of its size. Below the Bronze tier there is no coin.
-    site.ref_income = if has_money(map.tech) {
+    // [NEW] What a month of work brings: the coin with the same work in it (`MarketData::month_pay`); from the industrial
+    // tier on (w1 8.9) the base of its country's money (F.5, drawn per country id, 0 = none) times the factor of its
+    // size. Below the Bronze tier there is no coin.
+    site.ref_income = if has_money(map.tech) && map.tech < TechTier::Industrial {
+        we_contracts::larder::market().month_pay()
+    } else if has_money(map.tech) {
         let money = CountryMoney::of(
             polity_seed(&model.conditions, bio),
             s.country_id.map_or(0, |c| c.0),
@@ -793,6 +796,7 @@ pub fn settle_new(
     fill_larders(st, or, new);
     let geared = origins_and_gear(st, new, radius_km(d, or));
     events.extend(geared);
+    we_sim::learning::years_before(st, or, new, now);
     for pid in new {
         let Some(site) = st.people.get(*pid).map(|p| p.core.site) else {
             continue;
@@ -928,6 +932,7 @@ pub fn populate(
     events.extend(we_sim::homes::assign(&mut st));
     fill_larders(&mut st, or, &ids);
     events.extend(origins_and_gear(&mut st, &ids, radius_km(d, or)));
+    we_sim::learning::years_before(&mut st, or, &ids, now);
     let sites: Vec<SiteId> = st.sites.keys().collect();
     for s in sites {
         we_sim::langs::refresh(&mut st, or, s, now);
@@ -1156,7 +1161,9 @@ fn home_people(
     let landlord = living
         .iter()
         .find(|k| k.rel == Relation::Landlord)
-        .map_or(Party::World, |k| Party::Person(k.pid));
+        .map_or(Party::Place(st.yard(home.city_id)), |k| {
+            Party::Person(k.pid)
+        });
     let earner = |init: &mut PersonInit| {
         init.occupation = Some(home.occupation.as_str().to_string());
         init.belongings = home

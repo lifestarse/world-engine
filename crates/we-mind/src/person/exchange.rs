@@ -537,7 +537,7 @@ mod tests {
         assert_eq!(a, b);
         assert!(a.steps >= 1 && a.steps <= 3);
         let t = StealTarget {
-            good: good("coin"),
+            what: What::Good(good("coin")),
             size: SizeClass::Tiny,
             held: false,
         };

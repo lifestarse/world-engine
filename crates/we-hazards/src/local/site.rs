@@ -15,11 +15,6 @@ pub const FAR_KM: f64 = 2000.0;
 pub const VENT_MIN: f64 = 0.35;
 /// One arc volcano per this much arc (de Bremond d'Ars et al. 1995, JGR 100:20421), km.
 pub const ARC_SPACING_KM: f64 = 70.0;
-/// Earth heat flow, W/m2 (Pollack et al. 1993): the reference the plate speed of a planet is scaled from.
-pub const EARTH_HEAT_FLOW: f64 = 0.087;
-/// Typical plate speed of the Earth, mm/yr (DeMets et al. 2010 MORVEL) [approximation]; `site_of` scales it by
-/// the heat flow of the planet.
-pub const PLATE_MM_YR: f64 = 50.0;
 
 /// A quake source near the site.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -29,6 +24,8 @@ pub struct QuakeSource {
     pub kind: BoundaryKind,
     pub sea: bool,
     pub length_km: f64,
+    /// \[NEW\] Seismic moment the plates store in it a year, N m.
+    pub stores_nm_yr: f64,
     /// \[NEW\] Cosine between the fault and the direction from the site to its middle: 0 = the fault runs across the
     /// line of sight, 1 = along it.
     pub along: f64,
@@ -147,7 +144,8 @@ pub struct Site {
     pub coast_km: Option<f64>,
     pub sea_depth_m: Option<f64>,
     pub quake_sources: Vec<QuakeSource>,
-    pub plate_mm_yr: f64,
+    /// Heat the ground lets out, W/m2: how deep the rock breaks.
+    pub heat_flow_w_m2: f64,
     pub edge_km: f64,
     /// Vents around the site: a fact of the place. Its eruptions come from the planet schedule.
     pub volcanoes: Vec<VolcanoSource>,
@@ -198,7 +196,7 @@ impl Site {
             coast_km: None,
             sea_depth_m: None,
             quake_sources: Vec::new(),
-            plate_mm_yr: PLATE_MM_YR,
+            heat_flow_w_m2: crate::cataclysm::EARTH_HEAT_FLOW,
             edge_km: 100.0,
             volcanoes: Vec::new(),
             volcanism: 1.0,
@@ -380,7 +378,11 @@ pub fn site_of(planet: &Planet, lat: f64, lon: f64) -> Result<Site, PlanetError>
     let radius_km = known(planet.body.radius_km, f64::MIN_POSITIVE, "radius_km")?;
     let g_m_s2 = known(planet.body.gravity_ms2, f64::MIN_POSITIVE, "gravity_ms2")?;
     let volcanism = known(planet.interior.volcanism_index, 0.0, "volcanism_index")?;
-    let plate_mm_yr = PLATE_MM_YR * planet.interior.heat_flow_w_m2 / EARTH_HEAT_FLOW;
+    let heat_flow_w_m2 = known(
+        planet.interior.heat_flow_w_m2,
+        f64::MIN_POSITIVE,
+        "heat_flow_w_m2",
+    )?;
     let edge = we_core::math::sqrt(cv.area_km2.max(0.0));
     let steps = (FAR_KM / edge.max(1.0)).floor() as usize + 1;
     // BFS over neighbours.
@@ -420,12 +422,14 @@ pub fn site_of(planet: &Planet, lat: f64, lon: f64) -> Result<Site, PlanetError>
         let b = boundary.get(ju).copied().unwrap_or_default();
         if let Some(k) = quake_kind(b) {
             if d <= FAR_KM {
-                if let Some(along) = fault_along(planet, at, j) {
+                let border = we_cosmos::assembly::plate_border(planet, ju);
+                if let (Some(along), Some((rate, km))) = (fault_along(planet, at, j), border) {
                     quake_sources.push(QuakeSource {
                         dist_km: we_core::math::round_to(d, 1),
                         kind: k,
                         sea: sea.get(ju).copied().unwrap_or(false),
                         length_km: we_core::math::round_to(edge, 1),
+                        stores_nm_yr: k.stores(km, rate, heat_flow_w_m2),
                         along,
                     });
                 }
@@ -503,7 +507,7 @@ pub fn site_of(planet: &Planet, lat: f64, lon: f64) -> Result<Site, PlanetError>
         coast_km,
         sea_depth_m,
         quake_sources,
-        plate_mm_yr,
+        heat_flow_w_m2,
         edge_km: edge,
         volcanoes,
         volcanism,

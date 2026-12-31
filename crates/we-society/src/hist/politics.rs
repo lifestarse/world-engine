@@ -4,7 +4,12 @@ use super::*;
 
 impl Hist {
     pub(super) fn biggest(&self, set: impl Iterator<Item = u32>) -> Option<u32> {
-        set.max_by(|a, b| self.prov[*a as usize].p.total_cmp(&self.prov[*b as usize].p).then(b.cmp(a)))
+        set.max_by(|a, b| {
+            self.prov[*a as usize]
+                .p
+                .total_cmp(&self.prov[*b as usize].p)
+                .then(b.cmp(a))
+        })
     }
 
     pub(super) fn new_state(&mut self, p: u32, parent: u32, kind: EventKind, k: u64) -> u32 {
@@ -12,12 +17,38 @@ impl Hist {
         let house = self.next_house;
         self.next_house += 1;
         let ev = self.event(kind, Some(p), Some(id), vec![Cause::Target(parent)]);
-        let len = TRUCE_MAX.min(TRUCE_MIN + ((TRUCE_MAX - TRUCE_MIN + 1) as f64 * unit(k, u64::from(id), 6)).floor() as i64);
+        let len = TRUCE_MAX.min(
+            TRUCE_MIN
+                + ((TRUCE_MAX - TRUCE_MIN + 1) as f64 * unit(k, u64::from(id), 6)).floor() as i64,
+        );
         let par = &self.states[parent as usize];
         let st = HState {
-            alive: true, cap: p, faith: self.prov[p as usize].fa, house, ruler_age: 25, level: 1, law: 0, founded: self.year, ended: NOEND, founder: p,
-            p_s: 0.0, s_s: par.s_s, w_s: par.w_s, war_cost: 0.0, crisis: 0.0, was_zero: par.was_zero, was_hi: par.was_hi, last_b: -1, last_u: -1, war_t: -1,
-            war_ev: -1, tr_with: i64::from(parent), tr_until: self.year + len, mem: BTreeSet::new(), end_cause: None, parent: Some(parent),
+            alive: true,
+            cap: p,
+            faith: self.prov[p as usize].fa,
+            house,
+            ruler_age: 25,
+            level: 1,
+            law: 0,
+            founded: self.year,
+            ended: NOEND,
+            founder: p,
+            p_s: 0.0,
+            s_s: par.s_s,
+            w_s: par.w_s,
+            war_cost: 0.0,
+            crisis: 0.0,
+            was_zero: par.was_zero,
+            was_hi: par.was_hi,
+            last_b: -1,
+            last_u: -1,
+            war_t: -1,
+            war_ev: -1,
+            tr_with: i64::from(parent),
+            tr_until: self.year + len,
+            mem: BTreeSet::new(),
+            end_cause: None,
+            parent: Some(parent),
             cap_since: self.year,
         };
         self.states.push(st);
@@ -50,7 +81,9 @@ impl Hist {
     }
 
     pub(super) fn split(&mut self, part: &[u32], parent: u32, kind: EventKind, k: u64) {
-        let Some(head) = self.biggest(part.iter().copied()) else { return };
+        let Some(head) = self.biggest(part.iter().copied()) else {
+            return;
+        };
         let id = self.new_state(head, parent, kind, k);
         for q in part.iter().filter(|q| **q != head) {
             let ev = self.event(EventKind::Join, Some(*q), Some(id), vec![]);
@@ -82,8 +115,13 @@ impl Hist {
                 if !st.alive {
                     return 0.0;
                 }
-                let a = self.input.armies[self.prov[st.cap as usize].tk] * pc[s] / (1.0 + st.w_s / W_REF);
-                if st.s_s <= 0.0 { a * BANKRUPT_MULT } else { a }
+                let a = self.input.armies[self.prov[st.cap as usize].tk] * pc[s]
+                    / (1.0 + st.w_s / W_REF);
+                if st.s_s <= 0.0 {
+                    a * BANKRUPT_MULT
+                } else {
+                    a
+                }
             })
             .collect();
         // (a) conquest
@@ -112,7 +150,7 @@ impl Hist {
                     continue;
                 }
                 let da = g.dkm[sa.cap as usize][p as usize] + near;
-                let dec_a = math::round_to(math::exp(-da / self.input.reach_km[self.prov[sa.cap as usize].tk]), 12);
+                let dec_a = math::exp(-da / self.input.reach_km[self.prov[sa.cap as usize].tk]);
                 let dec_t = self.dec(g, self.states[t as usize].cap, *q);
                 let r = army[a as usize] * dec_a / (army[t as usize] * dec_t * DEF_BONUS + 1e-300);
                 let better = match best.get(&a) {
@@ -132,13 +170,24 @@ impl Hist {
             }
             let b = best.get(&a).copied();
             if st.war_t < 0 {
-                let Some((r, p, q, t, dec_a, dec_t)) = b else { continue };
+                let Some((r, p, q, t, dec_a, dec_t)) = b else {
+                    continue;
+                };
                 if r >= 1.0 && st.s_s > 0.0 && unit(k, u64::from(a), 0) < WAR_P {
                     let ra = army[a as usize] / (army[t as usize] + 1e-300);
                     let rd = dec_a / (dec_t + 1e-300);
                     let big = |x: f64| x.max(1.0 / x.max(1e-300));
-                    let main = if big(ra) >= big(rd) { Main::Army } else { Main::Distance };
-                    let ev = self.event(EventKind::War, None, Some(a), vec![Cause::Ratio(r), Cause::Target(t), Cause::Main(main)]);
+                    let main = if big(ra) >= big(rd) {
+                        Main::Army
+                    } else {
+                        Main::Distance
+                    };
+                    let ev = self.event(
+                        EventKind::War,
+                        None,
+                        Some(a),
+                        vec![Cause::Ratio(r), Cause::Target(t), Cause::Main(main)],
+                    );
                     self.states[a as usize].war_t = i64::from(t);
                     self.states[a as usize].war_ev = i64::from(ev);
                     attempts.push((r, a, p, q, t, ev));
@@ -146,7 +195,9 @@ impl Hist {
             } else {
                 let ev = st.war_ev.max(0) as u32;
                 match b {
-                    Some((r, p, q, t, _, _)) if r >= 1.0 && unit(k, u64::from(a), 2) >= PEACE_P => attempts.push((r, a, p, q, t, ev)),
+                    Some((r, p, q, t, _, _)) if r >= 1.0 && unit(k, u64::from(a), 2) >= PEACE_P => {
+                        attempts.push((r, a, p, q, t, ev))
+                    }
                     _ => {
                         self.event(EventKind::Peace, None, Some(a), vec![Cause::Event(ev)]);
                         self.states[a as usize].war_t = -1;
@@ -158,17 +209,36 @@ impl Hist {
         attempts.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)));
         for (r, a, p, q, t, war_ev) in attempts {
             let qi = q as usize;
-            if self.prov[p as usize].owner != a || self.prov[qi].owner != t || !(self.prov[qi].occ < 0 || self.prov[qi].occ == i64::from(a)) {
+            if self.prov[p as usize].owner != a
+                || self.prov[qi].owner != t
+                || !(self.prov[qi].occ < 0 || self.prov[qi].occ == i64::from(a))
+            {
                 continue;
             }
-            let win = if r.is_finite() { r * r / (1.0 + r * r) } else { 1.0 };
+            let win = if r.is_finite() {
+                r * r / (1.0 + r * r)
+            } else {
+                1.0
+            };
             let m = g.m[qi];
             let left = m - self.prov[qi].front.min(m);
-            let steps = if r.is_finite() { (r.floor() as u32).min(left) } else { left };
+            let steps = if r.is_finite() {
+                (r.floor() as u32).min(left)
+            } else {
+                left
+            };
             for s in [a, t] {
                 self.states[s as usize].war_cost += WAR_COST;
-                let ps: f64 = self.states[s as usize].mem.iter().map(|x| self.prov[*x as usize].p).sum();
-                let f = if ps > 0.0 { (WAR_DEAD_MULT * WAR_DEAD * army[s as usize] / ps).min(WAR_DEAD_CAP) } else { 0.0 };
+                let ps: f64 = self.states[s as usize]
+                    .mem
+                    .iter()
+                    .map(|x| self.prov[*x as usize].p)
+                    .sum();
+                let f = if ps > 0.0 {
+                    (WAR_DEAD_MULT * WAR_DEAD * army[s as usize] / ps).min(WAR_DEAD_CAP)
+                } else {
+                    0.0
+                };
                 let mem: Vec<u32> = self.states[s as usize].mem.iter().copied().collect();
                 for x in mem {
                     let pr = &mut self.prov[x as usize];
@@ -197,17 +267,53 @@ impl Hist {
         }
         // (b) union
         let nbr_states = |h: &Hist, a: u32| -> BTreeSet<u32> {
-            h.states[a as usize].mem.iter().flat_map(|p| h.input.adj[*p as usize].iter().map(|x| h.prov[x.0 as usize].owner)).filter(|o| *o != a).collect()
+            h.states[a as usize]
+                .mem
+                .iter()
+                .flat_map(|p| {
+                    h.input.adj[*p as usize]
+                        .iter()
+                        .map(|x| h.prov[x.0 as usize].owner)
+                })
+                .filter(|o| *o != a)
+                .collect()
         };
         let mut used: BTreeSet<u32> = BTreeSet::new();
         for a in 0..ns0 as u32 {
             let sa = &self.states[a as usize];
-            if !sa.alive || sa.war_t >= 0 || used.contains(&a) || unit(k, u64::from(a), 3) >= UNION_P {
+            if !sa.alive
+                || sa.war_t >= 0
+                || used.contains(&a)
+                || unit(k, u64::from(a), 3) >= UNION_P
+            {
                 continue;
             }
             let near = nbr_states(self, a);
-            let Some(b) = near.iter().copied().filter(|x| self.states[*x as usize].faith == sa.faith).max_by(|x, y| army[*x as usize].total_cmp(&army[*y as usize]).then(y.cmp(x))) else { continue };
-            let threat = near.iter().copied().filter(|x| *x != b && army[*x as usize] > army[a as usize] && army[*x as usize] > army[b as usize]).max_by(|x, y| army[*x as usize].total_cmp(&army[*y as usize]).then(y.cmp(x)));
+            let Some(b) = near
+                .iter()
+                .copied()
+                .filter(|x| self.states[*x as usize].faith == sa.faith)
+                .max_by(|x, y| {
+                    army[*x as usize]
+                        .total_cmp(&army[*y as usize])
+                        .then(y.cmp(x))
+                })
+            else {
+                continue;
+            };
+            let threat = near
+                .iter()
+                .copied()
+                .filter(|x| {
+                    *x != b
+                        && army[*x as usize] > army[a as usize]
+                        && army[*x as usize] > army[b as usize]
+                })
+                .max_by(|x, y| {
+                    army[*x as usize]
+                        .total_cmp(&army[*y as usize])
+                        .then(y.cmp(x))
+                });
             let Some(c) = threat else { continue };
             let sb = &self.states[b as usize];
             if used.contains(&b) || !sb.alive || !(sa.p_s < sb.p_s || (sa.p_s == sb.p_s && a > b)) {
@@ -217,11 +323,23 @@ impl Hist {
             if self.prov[sa.cap as usize].fa != sb.faith {
                 t *= FAITH_PEN;
             }
-            t = (t - SIZE_PEN * ((sa.mem.len() + sb.mem.len()) as f64 - SIZE_FREE).max(0.0)).max(0.0);
+            t = (t - SIZE_PEN * ((sa.mem.len() + sb.mem.len()) as f64 - SIZE_FREE).max(0.0))
+                .max(0.0);
             if t < SEC_BELOW {
                 continue;
             }
-            self.event(EventKind::Union, None, Some(b), vec![Cause::Target(c), Cause::Value(army[a as usize]), Cause::Value(army[b as usize]), Cause::Value(army[c as usize]), Cause::Target(a)]);
+            self.event(
+                EventKind::Union,
+                None,
+                Some(b),
+                vec![
+                    Cause::Target(c),
+                    Cause::Value(army[a as usize]),
+                    Cause::Value(army[b as usize]),
+                    Cause::Value(army[c as usize]),
+                    Cause::Target(a),
+                ],
+            );
             let mem: Vec<u32> = self.states[a as usize].mem.iter().copied().collect();
             for q in mem {
                 let ev = self.event(EventKind::Join, Some(q), Some(b), vec![]);
@@ -235,15 +353,41 @@ impl Hist {
         let mut collapsed: BTreeSet<u32> = BTreeSet::new();
         for sid in 0..ns0 as u32 {
             let st = &self.states[sid as usize];
-            if !(st.alive && st.s_s == 0.0 && st.w_s >= W_COLL && st.mem.len() >= 2 && unit(k, u64::from(sid), 4) < COLL_P) {
+            if !(st.alive
+                && st.s_s == 0.0
+                && st.w_s >= W_COLL
+                && st.mem.len() >= 2
+                && unit(k, u64::from(sid), 4) < COLL_P)
+            {
                 continue;
             }
-            let leave: BTreeSet<u32> = st.mem.iter().copied().filter(|p| *p != st.cap && self.prov[*p as usize].coh < COLL_COH).collect();
+            let leave: BTreeSet<u32> = st
+                .mem
+                .iter()
+                .copied()
+                .filter(|p| *p != st.cap && self.prov[*p as usize].coh < COLL_COH)
+                .collect();
             if leave.is_empty() {
                 continue;
             }
             let (lb, lu) = (st.last_b, st.last_u);
-            self.event(EventKind::Collapse, None, Some(sid), vec![if lb >= 0 { Cause::Event(lb as u32) } else { Cause::Bankrupt }, if lu >= 0 { Cause::Event(lu as u32) } else { Cause::Unrest }]);
+            self.event(
+                EventKind::Collapse,
+                None,
+                Some(sid),
+                vec![
+                    if lb >= 0 {
+                        Cause::Event(lb as u32)
+                    } else {
+                        Cause::Bankrupt
+                    },
+                    if lu >= 0 {
+                        Cause::Event(lu as u32)
+                    } else {
+                        Cause::Unrest
+                    },
+                ],
+            );
             for comp in self.components(&leave) {
                 self.split(&comp, sid, EventKind::BirthCollapse, k);
             }
@@ -253,7 +397,9 @@ impl Hist {
         let owner0: Vec<u32> = self.prov.iter().map(|p| p.owner).collect();
         let in_zone = |h: &Hist, p: u32| {
             let pr = &h.prov[p as usize];
-            pr.coh < SEC_BELOW && h.states[owner0[p as usize] as usize].cap != p && !collapsed.contains(&owner0[p as usize])
+            pr.coh < SEC_BELOW
+                && h.states[owner0[p as usize] as usize].cap != p
+                && !collapsed.contains(&owner0[p as usize])
         };
         let zone: BTreeSet<u32> = (0..n as u32).filter(|p| in_zone(self, *p)).collect();
         let mut gone: BTreeSet<u32> = BTreeSet::new();
@@ -261,7 +407,11 @@ impl Hist {
             let pr = &self.prov[q as usize];
             let risk = SEC_P * (SEC_BELOW - pr.coh) / SEC_BELOW;
             let sid = pr.owner;
-            if unit(k, u64::from(q), 5) >= risk || gone.contains(&q) || sid != owner0[q as usize] || self.states[sid as usize].cap == q {
+            if unit(k, u64::from(q), 5) >= risk
+                || gone.contains(&q)
+                || sid != owner0[q as usize]
+                || self.states[sid as usize].cap == q
+            {
                 continue;
             }
             let st = &self.states[sid as usize];
@@ -270,14 +420,39 @@ impl Hist {
                 // war; min_by keeps the first minimum, so the array is in label order.
                 (self.dec(g, st.cap, q), Main::Distance),
                 (if pr.fa != st.faith { FAITH_PEN } else { 1.0 }, Main::Faith),
-                (1.0 - SIZE_PEN * (st.mem.len() as f64 - SIZE_FREE).max(0.0), Main::Size),
+                (
+                    1.0 - SIZE_PEN * (st.mem.len() as f64 - SIZE_FREE).max(0.0),
+                    Main::Size,
+                ),
                 (1.0 / (1.0 + st.w_s / W_REF), Main::War),
             ];
-            let main = factors.iter().copied().min_by(|a, b| a.0.total_cmp(&b.0)).map_or(Main::Distance, |x| x.1);
+            let main = factors
+                .iter()
+                .copied()
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map_or(Main::Distance, |x| x.1);
             let coh = pr.coh;
-            self.event(EventKind::Revolt, Some(q), Some(sid), vec![Cause::Value(coh), Cause::Main(main)]);
-            let same: BTreeSet<u32> = zone.iter().copied().filter(|p| owner0[*p as usize] == sid && !gone.contains(p) && self.prov[*p as usize].owner == sid && self.states[sid as usize].cap != *p).collect();
-            let part = self.components(&same).into_iter().find(|c| c.contains(&q)).unwrap_or_else(|| vec![q]);
+            self.event(
+                EventKind::Revolt,
+                Some(q),
+                Some(sid),
+                vec![Cause::Value(coh), Cause::Main(main)],
+            );
+            let same: BTreeSet<u32> = zone
+                .iter()
+                .copied()
+                .filter(|p| {
+                    owner0[*p as usize] == sid
+                        && !gone.contains(p)
+                        && self.prov[*p as usize].owner == sid
+                        && self.states[sid as usize].cap != *p
+                })
+                .collect();
+            let part = self
+                .components(&same)
+                .into_iter()
+                .find(|c| c.contains(&q))
+                .unwrap_or_else(|| vec![q]);
             gone.extend(part.iter().copied());
             self.split(&part, sid, EventKind::BirthSecession, k);
         }
@@ -295,7 +470,12 @@ impl Hist {
     }
 
     pub(super) fn take(&mut self, a: u32, t: u32, q: u32, war_ev: u32, m: u32) {
-        let ev = self.event(EventKind::Take, Some(q), Some(a), vec![Cause::Event(war_ev), Cause::Front(m)]);
+        let ev = self.event(
+            EventKind::Take,
+            Some(q),
+            Some(a),
+            vec![Cause::Event(war_ev), Cause::Front(m)],
+        );
         self.move_prov(q, a, COH_NEW, ev);
         if self.states[t as usize].mem.is_empty() {
             self.end_state(t, EndCause::Conquered);
@@ -303,7 +483,12 @@ impl Hist {
             if let Some(c) = self.biggest(self.states[t as usize].mem.iter().copied()) {
                 self.states[t as usize].cap = c;
                 self.states[t as usize].cap_since = self.year;
-                self.event(EventKind::CapitalMoved, Some(c), Some(t), vec![Cause::Event(ev)]);
+                self.event(
+                    EventKind::CapitalMoved,
+                    Some(c),
+                    Some(t),
+                    vec![Cause::Event(ev)],
+                );
             }
         }
     }
@@ -319,7 +504,12 @@ impl Hist {
             let level = self.states[s].level;
             if want != level && u < LEVEL_RISK {
                 self.states[s].level += (want - level).signum();
-                self.event(EventKind::Level, None, Some(s as u32), vec![Cause::Value(cnt as f64)]);
+                self.event(
+                    EventKind::Level,
+                    None,
+                    Some(s as u32),
+                    vec![Cause::Value(cnt as f64)],
+                );
             } else if u > 1.0 - LAW_RISK {
                 self.states[s].law = (self.states[s].law + 1) % 4;
                 let w = self.states[s].w_s;
@@ -338,7 +528,12 @@ impl Hist {
                 let q = self.input.adj[p][pick(k, p as u64, 1, deg) as usize].0 as usize;
                 if old[q] != old[p] {
                     self.prov[p].fa = old[q];
-                    self.event(EventKind::Convert, Some(p as u32), Some(owner), vec![Cause::Target(q as u32)]);
+                    self.event(
+                        EventKind::Convert,
+                        Some(p as u32),
+                        Some(owner),
+                        vec![Cause::Target(q as u32)],
+                    );
                 }
             } else if u > 1.0 - SCHISM {
                 self.prov[p].fa = self.next_faith;
@@ -352,16 +547,33 @@ impl Hist {
         for p in 0..self.prov.len() {
             if unit(k, p as u64, 9) < KIN_SHIFT {
                 let up = (mix(k, p as u64, 10) >> 8) & 1 == 1;
-                self.prov[p].kin = (self.prov[p].kin + if up { 1 } else { -1 }).rem_euclid(KIN_KINDS);
+                self.prov[p].kin =
+                    (self.prov[p].kin + if up { 1 } else { -1 }).rem_euclid(KIN_KINDS);
                 let owner = self.prov[p].owner;
-                self.event(EventKind::Kin, Some(p as u32), Some(owner), vec![Cause::Drift]);
+                self.event(
+                    EventKind::Kin,
+                    Some(p as u32),
+                    Some(owner),
+                    vec![Cause::Drift],
+                );
             }
         }
     }
 
     /// People of every settlement: P\[prov\] * share.
     pub fn settlement_people(&self) -> Vec<f64> {
-        self.input.prov_of.iter().zip(&self.input.share).map(|(p, s)| if *p >= 0 { self.prov[*p as usize].p * s } else { 0.0 }).collect()
+        self.input
+            .prov_of
+            .iter()
+            .zip(&self.input.share)
+            .map(|(p, s)| {
+                if *p >= 0 {
+                    self.prov[*p as usize].p * s
+                } else {
+                    0.0
+                }
+            })
+            .collect()
     }
 
     pub fn people(&self) -> f64 {
@@ -369,21 +581,32 @@ impl Hist {
     }
 
     pub fn alive(&self) -> impl Iterator<Item = u32> + '_ {
-        self.states.iter().enumerate().filter(|s| s.1.alive).map(|s| s.0 as u32)
+        self.states
+            .iter()
+            .enumerate()
+            .filter(|s| s.1.alive)
+            .map(|s| s.0 as u32)
     }
 
     /// A.3.11: (total, bad). Every non-founder province of a state with >= 2 provinces must point at
     /// an acquisition event for exactly (province, state).
     pub fn check_acquired(&self) -> (usize, usize) {
         let (mut total, mut bad) = (0, 0);
-        for (sid, st) in self.states.iter().enumerate().filter(|s| s.1.alive && s.1.mem.len() >= 2) {
+        for (sid, st) in self
+            .states
+            .iter()
+            .enumerate()
+            .filter(|s| s.1.alive && s.1.mem.len() >= 2)
+        {
             for p in &st.mem {
                 total += 1;
                 let pr = &self.prov[*p as usize];
                 let ok = if pr.acq < 0 {
                     st.founder == *p
                 } else {
-                    self.events.get(pr.acq as usize).is_some_and(|e| e.kind.is_acquisition() && e.prov == Some(*p) && e.state == Some(sid as u32))
+                    self.events.get(pr.acq as usize).is_some_and(|e| {
+                        e.kind.is_acquisition() && e.prov == Some(*p) && e.state == Some(sid as u32)
+                    })
                 };
                 if !ok {
                     bad += 1;
@@ -399,15 +622,32 @@ impl Hist {
         for (p, pr) in self.prov.iter().enumerate() {
             let st = &self.states[pr.owner as usize];
             if !st.alive || !st.mem.contains(&(p as u32)) {
-                e.push(format!("province {p}: owner {} dead or not listing it", pr.owner));
+                e.push(format!(
+                    "province {p}: owner {} dead or not listing it",
+                    pr.owner
+                ));
             }
-            if !(pr.p.is_finite() && pr.p >= 0.0 && pr.s >= 0.0 && pr.w >= 0.0 && (0.0..=1.0).contains(&pr.imm) && (0.0..=1.0).contains(&pr.coh)) {
+            if !(pr.p.is_finite()
+                && pr.p >= 0.0
+                && pr.s >= 0.0
+                && pr.w >= 0.0
+                && (0.0..=1.0).contains(&pr.plague.mean)
+                && (0.0..=1.0).contains(&pr.coh))
+            {
                 e.push(format!("province {p}: number out of range"));
             }
         }
-        let listed: usize = self.states.iter().filter(|s| s.alive).map(|s| s.mem.len()).sum();
+        let listed: usize = self
+            .states
+            .iter()
+            .filter(|s| s.alive)
+            .map(|s| s.mem.len())
+            .sum();
         if listed != self.prov.len() {
-            e.push(format!("{listed} provinces listed by living states, {} exist", self.prov.len()));
+            e.push(format!(
+                "{listed} provinces listed by living states, {} exist",
+                self.prov.len()
+            ));
         }
         for (s, st) in self.states.iter().enumerate() {
             if st.alive && (st.mem.is_empty() || self.prov[st.cap as usize].owner != s as u32) {
@@ -419,7 +659,9 @@ impl Hist {
         }
         let (_, bad) = self.check_acquired();
         if bad > 0 {
-            e.push(format!("{bad} provinces without a matching acquisition event"));
+            e.push(format!(
+                "{bad} provinces without a matching acquisition event"
+            ));
         }
         e
     }
@@ -435,16 +677,28 @@ impl Hist {
 
     pub(super) fn dec(&self, g: &Geom, cap: u32, q: u32) -> f64 {
         let t = self.prov[cap as usize].tk;
-        math::round_to(math::exp(-g.dr[cap as usize][q as usize] / self.input.reach_km[t]), 12)
+        math::exp(-g.dr[cap as usize][q as usize] / self.input.reach_km[t])
     }
 
     pub(super) fn truce(&self, a: u32, b: u32) -> bool {
-        let t = |x: u32, y: u32| self.states[x as usize].tr_with == i64::from(y) && self.year < self.states[x as usize].tr_until;
+        let t = |x: u32, y: u32| {
+            self.states[x as usize].tr_with == i64::from(y)
+                && self.year < self.states[x as usize].tr_until
+        };
         t(a, b) || t(b, a)
     }
 
     pub(super) fn end_state(&mut self, sid: u32, cause: EndCause) {
-        self.event(EventKind::End, None, Some(sid), vec![if cause == EndCause::Conquered { Cause::Conquered } else { Cause::Union }]);
+        self.event(
+            EventKind::End,
+            None,
+            Some(sid),
+            vec![if cause == EndCause::Conquered {
+                Cause::Conquered
+            } else {
+                Cause::Union
+            }],
+        );
         let year = self.year;
         let st = &mut self.states[sid as usize];
         st.alive = false;

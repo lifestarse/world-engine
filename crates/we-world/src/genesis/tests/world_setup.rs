@@ -323,8 +323,7 @@ pub(super) fn conditions_the_life_model_refuses_end_genesis_with_its_error() {
     }
 }
 
-/// The rates of the disasters are those of this planet: its volcanism (per unit of
-/// surface: the tiers take the area), its distance to the star and the small bodies of its system. What is not known is a gap.
+/// The rates of the disasters are those of this planet: its distance to the star and the small bodies of its system. What is not known is a gap.
 #[test]
 pub(super) fn the_cataclysm_rates_are_those_of_the_planet() {
     use we_hazards::cataclysm::PlanetInput;
@@ -334,7 +333,6 @@ pub(super) fn the_cataclysm_rates_are_those_of_the_planet() {
     let mut gaps = Vec::new();
     let r = cataclysm_rates(&model, &input, &mut gaps);
     assert!(gaps.is_empty(), "{gaps:?}");
-    assert_eq!(r.volcano_factor, Some(input.volcanism_index));
     assert_eq!(r.flare_factor, Some(1.0 / (input.a_au * input.a_au)));
     // The law times the area of the tiers gives back the impacts of the orbits, at both fitted diameters.
     let law = r.impact.expect("an impact law");
@@ -345,12 +343,10 @@ pub(super) fn the_cataclysm_rates_are_those_of_the_planet() {
         let got = input.area() * law.coeff * we_core::math::powf(d, -law.slope);
         assert!((got / want - 1.0).abs() < 1e-9, "{d} km: {got} {want}");
     }
-    // Twice as far from its star a planet has a quarter of the flares; a quiet one has no eruptions.
+    // Twice as far from its star a planet has a quarter of the flares.
     input.a_au *= 2.0;
-    input.volcanism_index = 0.0;
     let far = cataclysm_rates(&model, &input, &mut gaps);
     assert!((far.flare_factor.unwrap() / r.flare_factor.unwrap() - 0.25).abs() < 1e-12);
-    assert_eq!(far.volcano_factor, Some(0.0));
     input.a_au = f64::NAN;
     let unknown = cataclysm_rates(&model, &input, &mut gaps);
     assert_eq!(unknown.flare_factor, None);
@@ -498,17 +494,14 @@ pub(super) fn settlements_pay_on_the_scale_of_their_country() {
     };
     let (or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
     let (st, _, info) = populate(seed, &spec, &cfg, &d, &or).unwrap();
-    let model = d.model.as_ref().unwrap();
-    let money_seed = polity_seed(&model.conditions, model.biosphere.as_ref().unwrap());
+    let month = we_contracts::larder::market().month_pay();
     let mut countries = BTreeSet::new();
     for (id, s) in st.sites.iter() {
         let on_map = map.settlement(id).expect("a settlement of the map");
-        let money = CountryMoney::of(money_seed, on_map.country_id.map_or(0, |c| c.0));
         countries.insert(on_map.country_id);
         assert_eq!(
-            s.ref_income,
-            Money(money.reference(tier_of(on_map.urban).rank())),
-            "{id:?}"
+            s.ref_income, month,
+            "{id:?}: metal weighs the same everywhere"
         );
     }
     assert!(countries.len() > 1, "a country beside the home's");
@@ -523,16 +516,11 @@ pub(super) fn settlements_pay_on_the_scale_of_their_country() {
         .find(|(_, p)| p.core.natural == natural)
         .unwrap();
     assert_eq!(p.core.site, away.settlement_id);
-    let wage = p.econ.job.as_ref().expect("a job").wage.0 as f64;
-    let permille = f64::from(
-        we_mind::mind::occupations::occupation(trade.as_str())
-            .expect("a row")
-            .income_permille,
-    );
-    let usual = st.sites.get(p.core.site).unwrap().ref_income.0 as f64 * permille / 1000.0;
+    let job = p.econ.job.as_ref().expect("a job");
+    assert_eq!(job.occupation, trade.as_str());
     assert!(
-        (0.5..1.5).contains(&(wage / usual)),
-        "{wage} for about {usual}"
+        (month.0 - job.wage.0).abs() < 10,
+        "an hour for an hour: {job:?}"
     );
 }
 
@@ -760,7 +748,7 @@ pub(super) fn a_neolithic_home_has_no_coin() {
         assert_eq!(p.literacy.unwrap_or(0), 0, "{name}");
         if let Some(j) = &p.econ.job {
             assert_eq!(j.wage, Money::ZERO, "{name}");
-            fed += u32::from(j.food > 0);
+            fed += u32::from(j.employed());
         }
     }
     assert!(

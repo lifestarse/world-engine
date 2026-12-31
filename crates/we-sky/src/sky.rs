@@ -168,7 +168,7 @@ pub struct MoonInSky {
 // ------------------------------------------------------------------------------------------ positions
 
 /// What the planet circles, seen from it, planet-orbit plane (p3 3.5): the star, or the middle between two near ones. Years, seasons
-/// and tides go by it, light by [`suns`]. M0 = -varpi: mean longitude 0 at t = 0.
+/// and phases go by it, light, tides and eclipses by [`suns`]. M0 = -varpi: mean longitude 0 at t = 0.
 pub fn sun_vector(sys: &PlanetSystem, t: f64) -> BodyVec {
     let o = &sys.orbit;
     o.star_at(o.m0 + angle_mod(o.n, t))
@@ -763,11 +763,13 @@ pub struct EclipseEvent {
     pub kind: EclipseKind,
     /// Solar: (r_planet + r_penumbra - miss)/r_planet share; lunar: umbral magnitude (>= 1 total).
     pub magnitude: f64,
+    /// \[NEW\] It is the second sun of a pair whose light is lost; the first still shines on the moon and on the planet.
+    #[serde(default)]
+    pub second: bool,
 }
 
-/// Perpendicular miss distance of a moon from the star-planet axis (m) and along-axis distance.
-fn axis_miss(sys: &PlanetSystem, moon: &Moon, t: f64, solar: bool) -> (f64, f64, f64) {
-    let s = sun_vector(sys, t);
+/// Perpendicular miss distance of a moon from the axis between a sun at `s` and the planet (m) and along-axis distance.
+fn axis_miss(sys: &PlanetSystem, s: BodyVec, moon: &Moon, t: f64, solar: bool) -> (f64, f64, f64) {
     let m = moon_vector(sys, moon, t);
     let dir = astro::scale(s.xyz(), if solar { 1.0 / s.r } else { -1.0 / s.r });
     let along = astro::dot(m.xyz(), dir);
@@ -782,21 +784,34 @@ fn syzygy_indices(base: f64, rate: f64, t0: f64, t1: f64) -> SkyResult<core::ops
 
 /// Every eclipse in [t0, t1] (global, as seen from anywhere on the planet). Syzygies come from the mean
 /// lunation; the minimum of the miss distance is refined by Brent's method ([NEW], p3 8; was golden
-/// section). A window of more than `MAX_TOTAL_SCAN_STEPS` syzygies of one moon, or too far from the
+/// section). Of a pair each sun that makes day has eclipses of its own. A window of more than `MAX_TOTAL_SCAN_STEPS` syzygies of one moon, or too far from the
 /// epoch, is refused.
 pub fn eclipses_between(sys: &PlanetSystem, t0: f64, t1: f64) -> SkyResult<Vec<EclipseEvent>> {
     check_interval(t0, t1)?;
     let mut out = Vec::new();
     let rp = sys.planet.radius_m;
-    for moon in &sys.moons {
-        let rate = moon.n_ecl - sys.orbit.n;
+    let sun = |second: bool, t: f64| match suns(sys, t) {
+        (_, Some(two)) if second => two,
+        (one, _) => one,
+    };
+    let two = suns(sys, t0).1.is_some_and(|s| makes_day(s.flux_w_m2()));
+    // How fast each sun goes round the sky on the mean: a star that stands outside goes its own way.
+    let round = |second: bool| match &sys.companion {
+        Some(c) if second && !c.near => c.n * if math::cos(c.tilt_rad) < 0.0 { -1.0 } else { 1.0 },
+        _ => sys.orbit.n,
+    };
+    let passes = sys.moons.iter().flat_map(|m| [(m, false), (m, true)]);
+    for (moon, second) in passes.filter(|x| two || !x.1) {
+        let rate = moon.n_ecl - round(second);
         if rate == 0.0 {
             continue;
         }
         let syn = TAU / rate.abs();
-        let elong = |t: f64| moon_vector(sys, moon, t).lon - sun_vector(sys, t).lon;
+        let elong = |t: f64| moon_vector(sys, moon, t).lon - sun(second, t).at.lon;
         let base = elong(0.0);
-        for k in syzygy_indices(base, rate, t0, t1)? {
+        // A sun of a pair runs ahead of its mean way and falls behind it.
+        let pad = if sys.companion.is_some() { syn / 2.0 } else { 0.0 };
+        for k in syzygy_indices(base, rate, t0 - pad, t1 + pad)? {
             let target = k as f64 * PI;
             let mut t = (target - base) / rate;
             for _ in 0..8 {
@@ -804,17 +819,17 @@ pub fn eclipses_between(sys: &PlanetSystem, t0: f64, t1: f64) -> SkyResult<Vec<E
             }
             let solar = k.rem_euclid(2) == 0;
             let w = syn / 20.0;
-            let tm = crate::optim::brent_min(|x| axis_miss(sys, moon, x, solar).0, t - w, t + w, 0.01, 200).x;
+            let tm = crate::optim::brent_min(|x| axis_miss(sys, sun(second, x).at, moon, x, solar).0, t - w, t + w, 0.01, 200).x;
             if tm < t0 || tm > t1 || sys.moon_fallen(moon, tm) {
                 continue;
             }
-            let (miss, along, sun_r) = axis_miss(sys, moon, tm, solar);
+            let Sun { at, radius_m: rs, .. } = sun(second, tm);
+            let (miss, along, sun_r) = axis_miss(sys, at, moon, tm, solar);
             if along <= 0.0 {
                 continue;
             }
             let rm = moon.radius_m;
             if solar {
-                let rs = sys.star.radius_m;
                 let pen = rm + along * (rs + rm) / sun_r;
                 let umb = rm - along * (rs - rm) / sun_r;
                 if miss < rp + pen {
@@ -823,10 +838,10 @@ pub fn eclipses_between(sys: &PlanetSystem, t0: f64, t1: f64) -> SkyResult<Vec<E
                     } else {
                         EclipseKind::SolarPartial
                     };
-                    out.push(EclipseEvent { t_s: tm, moon_index: moon.index, kind, magnitude: (rp + pen - miss) / rp });
+                    out.push(EclipseEvent { t_s: tm, moon_index: moon.index, kind, magnitude: (rp + pen - miss) / rp, second });
                 }
             } else {
-                let (umbra, penumbra) = shadow_radii(sys, sys.star.radius_m, sun_r, along);
+                let (umbra, penumbra) = shadow_radii(sys, rs, sun_r, along);
                 if miss < penumbra + rm {
                     let mag = (umbra + rm - miss) / (2.0 * rm);
                     let kind = if miss < umbra - rm {
@@ -836,13 +851,13 @@ pub fn eclipses_between(sys: &PlanetSystem, t0: f64, t1: f64) -> SkyResult<Vec<E
                     } else {
                         EclipseKind::LunarPenumbral
                     };
-                    out.push(EclipseEvent { t_s: tm, moon_index: moon.index, kind, magnitude: mag });
+                    out.push(EclipseEvent { t_s: tm, moon_index: moon.index, kind, magnitude: mag, second });
                 }
             }
         }
     }
-    out.sort_by(|a, b| a.t_s.total_cmp(&b.t_s).then(a.moon_index.cmp(&b.moon_index)));
-    out.dedup_by(|a, b| a.moon_index == b.moon_index && a.kind == b.kind && (a.t_s - b.t_s).abs() < 3600.0);
+    out.sort_by(|a, b| a.t_s.total_cmp(&b.t_s).then(a.moon_index.cmp(&b.moon_index)).then(a.second.cmp(&b.second)));
+    out.dedup_by(|a, b| a.moon_index == b.moon_index && a.second == b.second && a.kind == b.kind && (a.t_s - b.t_s).abs() < 3600.0);
     Ok(out)
 }
 

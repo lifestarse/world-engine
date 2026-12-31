@@ -1,6 +1,5 @@
 {
  "store_days": 30,
- "month_work_s": 633600,
  "wares": {
   "firewood": {
    "unit_kg": 10,
@@ -232,6 +231,216 @@
   "groceries": {
    "kg": 1.5,
    "seconds": 3600
+  },
+  "portion": {
+   "kg": 1,
+   "seconds": 1200,
+   "takes": {
+    "groceries": 1.28,
+    "firewood": 0.5
+   }
+  },
+  "meat": {
+   "kg": 1,
+   "seconds": 5400
+  },
+  "fowl": {
+   "kg": 1,
+   "seconds": 5400
+  },
+  "fish": {
+   "kg": 1,
+   "seconds": 3600
+  },
+  "egg": {
+   "kg": 1,
+   "seconds": 2400
+  },
+  "offal": {
+   "kg": 1,
+   "seconds": 2700
+  },
+  "fat": {
+   "kg": 1,
+   "seconds": 10800
+  },
+  "lard": {
+   "kg": 1,
+   "seconds": 1800,
+   "takes": {
+    "fat": 0.9
+   }
+  },
+  "milk": {
+   "kg": 1,
+   "seconds": 1200
+  },
+  "soured_milk": {
+   "kg": 1,
+   "seconds": 60,
+   "takes": {
+    "milk": 1.05
+   }
+  },
+  "butter": {
+   "kg": 1,
+   "seconds": 1800,
+   "takes": {
+    "milk": 20
+   }
+  },
+  "cheese": {
+   "kg": 1,
+   "seconds": 1800,
+   "takes": {
+    "milk": 9
+   }
+  },
+  "honey": {
+   "kg": 1,
+   "seconds": 7200
+  },
+  "flour": {
+   "kg": 1,
+   "seconds": 1200,
+   "takes": {
+    "grain": 1.15
+   }
+  },
+  "dough": {
+   "kg": 1,
+   "seconds": 300,
+   "takes": {
+    "flour": 0.7
+   }
+  },
+  "bread": {
+   "kg": 1,
+   "seconds": 600,
+   "takes": {
+    "dough": 1.15,
+    "firewood": 1
+   }
+  },
+  "flatbread": {
+   "kg": 1,
+   "seconds": 900,
+   "takes": {
+    "flour": 0.86,
+    "firewood": 1
+   }
+  },
+  "dumplings": {
+   "kg": 1,
+   "seconds": 900,
+   "takes": {
+    "flour": 0.4,
+    "meat": 0.1
+   }
+  },
+  "porridge": {
+   "kg": 1,
+   "seconds": 300,
+   "takes": {
+    "grain": 0.33,
+    "firewood": 0.5
+   }
+  },
+  "peas": {
+   "kg": 1,
+   "seconds": 3000
+  },
+  "turnip": {
+   "kg": 1,
+   "seconds": 330
+  },
+  "potato": {
+   "kg": 1,
+   "seconds": 450
+  },
+  "vegetables": {
+   "kg": 1,
+   "seconds": 600
+  },
+  "sauerkraut": {
+   "kg": 1,
+   "seconds": 600,
+   "takes": {
+    "vegetables": 1.1
+   }
+  },
+  "fruit": {
+   "kg": 1,
+   "seconds": 600
+  },
+  "berries": {
+   "kg": 1,
+   "seconds": 1800
+  },
+  "mushrooms": {
+   "kg": 1,
+   "seconds": 1800
+  },
+  "herbs": {
+   "kg": 1,
+   "seconds": 3600
+  },
+  "nuts": {
+   "kg": 1,
+   "seconds": 7200
+  },
+  "nut_flour": {
+   "kg": 1,
+   "seconds": 1200,
+   "takes": {
+    "nuts": 1.05
+   }
+  },
+  "hay": {
+   "kg": 1,
+   "seconds": 60
+  },
+  "brew": {
+   "kg": 1,
+   "seconds": 900,
+   "takes": {
+    "grain": 0.25,
+    "firewood": 0.5
+   }
+  },
+  "mead": {
+   "kg": 1,
+   "seconds": 600,
+   "takes": {
+    "honey": 0.25
+   }
+  },
+  "decoction": {
+   "kg": 1,
+   "seconds": 300,
+   "takes": {
+    "herbs": 0.05,
+    "firewood": 0.2
+   }
+  },
+  "salt": {
+   "kg": 1,
+   "seconds": 3600,
+   "takes": {
+    "firewood": 5
+   }
+  },
+  "soap": {
+   "kg": 0.1,
+   "seconds": 600,
+   "takes": {
+    "fat": 0.7,
+    "firewood": 5
+   }
+  },
+  "water": {
+   "kg": 1,
+   "seconds": 30
   }
  },
  "trades": {
@@ -284,11 +493,6 @@
    "hide",
    "arrows"
   ],
-  "herder": [
-   "groceries",
-   "wool",
-   "hide"
-  ],
   "fisher": [
    "groceries",
    "rope"
@@ -311,5 +515,8 @@
   "farmer",
   "ploughman",
   "farm_worker"
+ ],
+ "herd": [
+  "herder"
  ]
 }

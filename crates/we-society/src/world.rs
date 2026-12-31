@@ -17,7 +17,7 @@ use crate::DOM_POLITY;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use we_contracts::polity::{PeopleFactor, PolityYearInput, ProvinceSpot, RulerCard};
+use we_contracts::polity::{PeopleFactor, PolityYearInput, ProvinceSpot, RulerCard, SitePeople};
 use we_contracts::scales::Sex;
 use we_core::canon::Hash128;
 use we_core::id::{CellId, SiteId};
@@ -346,6 +346,18 @@ impl PolityWorld {
         })
     }
 
+    /// \[NEW\] Who lives in settlement 'i' now.
+    pub fn settlement_people(&self, i: u32) -> Result<SitePeople, PolityError> {
+        let at = self.geo().sites.get(i as usize);
+        let p = at.ok_or(PolityError::UnknownSettlement(i))?.prov as usize;
+        let (urban, rural) = self.sim.urban_rural(i as usize);
+        Ok(SitePeople {
+            people: urban + rural,
+            urban,
+            kept: self.sim.st.lost[p],
+        })
+    }
+
     /// settlement(id) card (B.5).
     pub fn settlement(&self, i: u32) -> Result<SettlementView, PolityError> {
         let g = self.geo();
@@ -379,7 +391,7 @@ impl PolityWorld {
             food: st.map_or(card::STATELESS_FOOD, |s| s.food),
             stability: st.map_or(card::STATELESS_STABILITY, |s| s.stability),
             grain_index: self.sim.grain_index(site.prov),
-            goods_index: self.sim.goods_index(site.prov),
+            iron_index: self.sim.goods_index(site.prov)[1],
             res_salt: r[0],
             res_iron: r[1],
             res_coal: r[2],
