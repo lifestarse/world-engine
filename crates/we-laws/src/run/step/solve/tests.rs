@@ -965,3 +965,39 @@ fn what_could_grow_fast_but_rests_at_0_holds_nothing_up() {
     near(&w, "T", 310.0, 1e-3);
     assert!(w.work().0 < 100, "{} steps", w.work().0);
 }
+
+/// What boiled dry leaves a mote of 2e-12 kg. The step of a difference quotient of its heat may not be a share of the scale of that store (1 J): it would
+/// warm the mote by 500 K, and what dies above 350 K only would seem to die or to come to life with every hundredth of a degree.
+#[test]
+fn a_mote_is_looked_at_by_steps_that_hardly_warm_it() {
+    let book = json!({
+        "world": {"T_air": "300 K"},
+        "words": {"touch": ["1", "how much of it lies free"]},
+        "kinds": {
+            "k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"},
+            "k2": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}
+        },
+        "reactions": [{"id": "r1", "by": ["dies"], "turn": {"k1": -1, "k2": 1}}],
+        "laws": [
+            {"id": "dies", "on": ["a", "r"], "do": [
+                {"turn": "(1e-7 s^-1 + 1e4 s^-1*max(0, (min(a.T, 373 K)-350 K)/(1 K)))*a.kg.k1"}
+            ]},
+            {"id": "cools", "on": ["a", "b"], "do": [
+                {"energy": "l.touch*7e-3 W K^-1*(a.T-b.T)", "from": "a", "to": "b"}
+            ]},
+            {"id": "settles", "on": ["a", "b"], "do": [
+                {"move": "l.touch*5e-18 kg s^-1", "of": "k1", "from": "b", "to": "a"}
+            ]}
+        ]
+    });
+    let a = json!({"stuff": {"k1": "1e-15 kg", "k2": "2e-12 kg"}, "T": "300 K"});
+    let b = json!({"stuff": {"k1": "1000 kg"}, "T": "287 K"});
+    let thing =
+        json!({"nodes": {"a": a, "b": b}, "links": [{"a": "a", "b": "b", "par": {"touch": "1"}}]});
+    let (w, gaps) = ran_with(book, thing, 3_600_000);
+    assert!(gaps.is_empty(), "{gaps:?}");
+    near(&w, "T", 287.0, 1e-3);
+    // 5e-18 kg/s for an hour, and next to none of it dies.
+    near(&w, "kg.k1", 1.9e-14, 1e-16);
+    assert!(w.work().0 < 100, "{:?} steps and laws", w.work());
+}

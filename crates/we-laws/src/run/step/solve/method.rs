@@ -38,7 +38,7 @@ const FILM: f64 = 1e-6;
 /// The most that the step of a difference quotient warms a node, K, or as a share of its temperature if that is more: beside 1e34 K a step of so
 /// many K is lost in the last digit.
 const WARMER: f64 = 0.05;
-const WARMER_SHARE: f64 = 1e-7;
+const WARMER_SHARE: f64 = 1e-6;
 
 /// Where the difference quotient of a store that holds `x` looks, if the store changes by `rate` per second at the start.
 ///
@@ -200,9 +200,9 @@ impl<'a> System<'a> {
                 beside = x + FILM * x;
             }
             // And a node by steps that hardly warm it, however little it still holds of what its heat was measured by.
-            // One that holds what it did is looked at as far off as any store: that slope lies nearer to the way it goes.
+            // This is for every node: 1e-6 J, a share of the scale of the store, warm a mote of 2e-12 kg by 250 K, though it holds all that it did.
             let hot = self.isl.warmth.iter().find(|w| w.heat == slot);
-            if let Some(w) = hot.filter(|w| drained(self.ctx, values, w)) {
+            if let Some(w) = hot {
                 let t = temperature(self.ctx, values, w).map_or(0.0, f64::abs);
                 let most = WARMER.max(WARMER_SHARE * t) * capacity(self.ctx, values, w);
                 if most > 0.0 && (beside - x).abs() > most {
@@ -620,7 +620,7 @@ pub(super) fn work_out(
     all_sound.then_some((trial, lasts && error > 1.0))
 }
 
-/// Does a node hold less than half of its first heat capacity? The care for the last films is for such a one; any other is worked out as if there were none.
+/// Does a node hold less than half of its first heat capacity? Then its temperature counts to the last of it ([`GONE`]).
 fn drained(ctx: &Ctx<'_>, values: &[f64], w: &Warmth) -> bool {
     capacity(ctx, values, w) < 0.5 * w.capacity0
 }
