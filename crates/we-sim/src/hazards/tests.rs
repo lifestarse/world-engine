@@ -876,7 +876,7 @@ impl crate::oracles::MatterOracle for AllGas {
 }
 
 /// A family of two in the dwelling 301 with a room and a yard, the others in no home; goods in their stock and three
-/// things: a sword and a loaf on the floor of the room and a rake in the yard.
+/// things: a cloth and a bread on the floor of the room and a rake in the yard.
 fn furnished(seed: u64) -> (WorldState, WorldOracles, [PersonId; 2]) {
     let part = |id: PlaceId, kind: PlaceKind, light: Light| Place {
         parent: Some(HOUSE),
@@ -925,8 +925,8 @@ fn furnished(seed: u64) -> (WorldState, WorldOracles, [PersonId; 2]) {
     }
     let now = st.now;
     for (key, kind, at) in [
-        ("sword", ItemKind::Weapon, ROOM),
-        ("loaf", ItemKind::Food, ROOM),
+        ("cloth", ItemKind::Clothing, ROOM),
+        ("bread", ItemKind::Food, ROOM),
         ("rake", ItemKind::Tool, YARD),
     ] {
         let spec = ThingSpec {
@@ -955,7 +955,10 @@ fn furnished(seed: u64) -> (WorldState, WorldOracles, [PersonId; 2]) {
 /// What is left of the food in the larder of a person, g of portions and of groceries, and of his soap.
 fn left_of(st: &WorldState, pid: PersonId) -> [u32; 3] {
     let econ = &st.people.get(pid).expect("p").econ;
-    let g = |k: &str| econ.larder.grams(&we_contracts::keys::SpecKey::new(k).expect("spec"));
+    let g = |k: &str| {
+        econ.larder
+            .grams(&we_contracts::keys::SpecKey::new(k).expect("spec"))
+    };
     let soap = GoodId::new("soap").expect("good");
     [g("portion"), g("groceries"), econ.stock.count(&soap)]
 }
@@ -1005,8 +1008,8 @@ fn afternoon(
     whole.then_some((st, rows, both))
 }
 
-/// Fire takes a home whole, whoever brought it: the entry and the room are ruins and the yard is not, all goods and the
-/// things in the room are gone, both are displaced once, and the loss is told once.
+/// Fire takes a home whole, whoever brought it: the entry and the room are ruins and the yard is not, all goods are gone, the
+/// things in the room burnt, both are displaced once, and the loss is told once.
 #[test]
 fn fire_takes_a_home_whatever_lit_it() {
     let fires = [
@@ -1041,11 +1044,15 @@ fn fire_takes_a_home_whatever_lit_it() {
                 "{name}: {ev:?}"
             );
         }
-        assert!(
-            things_at(&st, ROOM).is_empty(),
-            "{name}: {:?}",
-            things_at(&st, ROOM)
-        );
+        // The bread lay in the fire, and the laws of matter say what is left of it; the cloth has no matter yet and is gone.
+        for it in st.items.at_place(ROOM) {
+            let burnt = |l: &we_contracts::lump::Lump| l.past.iter().any(|s| s.fire.is_some());
+            let lost = it
+                .lump
+                .as_ref()
+                .map_or(it.state == ItemState::Broken, burnt);
+            assert!(lost, "{name}: {it:?}");
+        }
         assert_eq!(
             ev.iter()
                 .filter(|e| matches!(e, SimEvent::HomeDamaged { .. }))
@@ -1054,7 +1061,7 @@ fn fire_takes_a_home_whatever_lit_it() {
             "{name}: {ev:?}"
         );
         let room = ROOM.to_string();
-        assert_eq!(ev.iter().filter(|e| matches!(e, SimEvent::ThingsLost { place, goods, .. } if *place == room && goods.len() == 2)).count(), 1, "{name}: {ev:?}");
+        assert_eq!(ev.iter().filter(|e| matches!(e, SimEvent::ThingsBurnt { place, goods, .. } if *place == room && goods.len() == 2)).count(), 1, "{name}: {ev:?}");
         if name == "hearth" {
             assert_eq!(
                 (level(YARD), things_at(&st, YARD)),
@@ -1124,7 +1131,11 @@ fn the_absent_keep_what_they_carry() {
         .expect("a family that gets out");
     assert_eq!((left_of(&st, out), left_of(&st, inside)), ([0; 3], [0; 3]));
     let carried = |pid: PersonId| st.items.on(ActorId::Person(pid)).len();
-    assert_eq!((carried(out), carried(inside)), (1, 1), "the knife at his belt");
+    assert_eq!(
+        (carried(out), carried(inside)),
+        (1, 1),
+        "the knife at his belt"
+    );
 }
 
 /// Stormy hours on every day, but no month climate on odd standard days.

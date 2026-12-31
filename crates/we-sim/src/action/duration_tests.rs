@@ -64,12 +64,25 @@ fn seconds(mut st: WorldState, or: &WorldOracles, r: &ActionRequest) -> f64 {
 fn cold_hands_bandage_and_draw_slower() {
     let or = oracles(false);
     for verb in ["bandage", "draw"] {
-        let [warm, cold] = [0.0, 1.0].map(|exposure| {
+        // Hands that have lost more than four tenths of their skill dress no wound at all (surgery).
+        let numb = if verb == "bandage" { 0.4 } else { 1.0 };
+        let [warm, cold] = [0.0, numb].map(|exposure| {
             let (mut st, me) = postman(&or, exposure);
             wounded(&mut st, me, 2);
             if verb == "bandage" {
                 let me_a = ActorId::Person(me);
-                st.items.create(&mut st.ids, ItemKind::Misc, SpecKey::new("bandage").expect("key"), 0.1, ItemSize::Small, ItemAt::Person { slot: PersonSlot::Bag, holder: me_a }, Some(me_a));
+                st.items.create(
+                    &mut st.ids,
+                    ItemKind::Misc,
+                    SpecKey::new("bandage").expect("key"),
+                    0.1,
+                    ItemSize::Small,
+                    ItemAt::Person {
+                        slot: PersonSlot::Bag,
+                        holder: me_a,
+                    },
+                    Some(me_a),
+                );
             }
             let knife = thing_in(&mut st, me, PersonSlot::Belt);
             let r = if verb == "draw" {

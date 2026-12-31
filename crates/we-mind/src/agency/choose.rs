@@ -9,7 +9,7 @@
 //! somebody he cannot stand.
 
 use crate::agency::schedule::{
-    rested_min, schedule_day, schedule_window, waking_day, Role, RoleScores, Waking, SCORE_REST,
+    rested_min, schedule_day, schedule_window, Role, RoleScores, Waking, SCORE_REST,
 };
 use crate::config::MindConfig;
 use crate::det::{det_u64, D_CHOOSE};
@@ -271,7 +271,7 @@ pub fn scores(view: &AgentView, local_minute: u32, cfg: &MindConfig) -> RoleScor
             }
         } else {
             // The urgency alone passes the free time after 14 h, and bedtime would creep back day by day.
-            sleepy = pressure.is_some_and(|p| p >= waking_day(view.day_minutes));
+            sleepy = pressure.is_some_and(|p| p >= view.waking.awake_min(view.day_minutes));
         }
     }
     if sleepy {
@@ -928,8 +928,8 @@ mod tests {
             .get(&Rl::Sleep)
             .copied()
         };
-        assert_eq!(evening(waking_day(1440) - 1, &c), None);
-        assert_eq!(evening(waking_day(1440), &c), Some(640));
+        assert_eq!(evening(Waking::default().awake_min(1440) - 1, &c), None);
+        assert_eq!(evening(Waking::default().awake_min(1440), &c), Some(640));
         assert_eq!(evening(LIMIT_SLEEP, &c), Some(1000));
         assert_eq!(
             evening(900, &p()),

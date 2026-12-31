@@ -1543,3 +1543,11 @@ The owner, 2026-12-28, after live trials of entries 108 to 117: food, the dead a
     - At a New Year the local day that ends still belongs to the old year, and a run of the countries goes only forward: it was built anew twice at the end of the day (25 ms each). The old year is asked first, then the new one, when the world is opened and at each look.
     - Lots of one larder that are worked out exactly, and lots of one dish, go side by side (`many.rs`, which the bodies of the day use too) and are booked in their order.
     - **Left:** one exact dish of a driven household, the end of the day in a town of 30, the store on the disk.
+205. **The old failures of we-sim: five laws mended, the other tests told of laws that are gone [NEW]** (extends 152, 196).
+    - A day is paid at the prices it began with, the stall filled by them too; on the first day of a year food was bought at the prices of the new one.
+    - What a barn holds beyond the need until the harvest is spread over the time after it too; it all fell on the last days before the harvest and broke the price every year (`Place::eat`).
+    - A room of a home that stands in no register of places burns like any other: its place is asked of the place graph (`remains::in_fire`).
+    - Who was woken by a cry within a slice left his old waking in the agenda, so the fingerprint hung on the cut.
+    - `waking_day`, two thirds of the cycle for everybody, is gone: `Waking::awake_min` follows the age and the kind, and on a long day the night is as long as the body sleeps, not 3/8 of the cycle.
+    - Expectations changed, no tolerance widened: a made thing weighs what is left when it is made; a letter has somebody it is for; the book of a body is closed at the end of its step; who has no home carries his food; a bare world has oxygen; a hazard is told (`HazardTold`); a refusal carries a code; the dead have no body among the people; hands colder than 0.4 dress no wound at all; a dear year is measured by the price of a kcal; a cry for help may break off what somebody is at, if he then tended another; clothes are chosen for his own flesh; sleep and its windows follow the age.
+    - **Left:** a cooled body makes as much heat as a warm one, so at -10 C and in the wind it lives on at 25.6 C (we-body, `thermal.rs`): one test waits for it. MODEL_VERSION is not raised.

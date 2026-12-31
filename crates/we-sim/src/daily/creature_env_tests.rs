@@ -58,12 +58,15 @@ fn creatures_read_one_weather_sample_and_miss_nothing_of_the_ground() {
     // The full outside environment: 6 mm of rain in the hours before made mud.
     let full = crate::sky::outside_body_env(&st, &or, site_a(), at);
     assert_eq!(full.surface, Some(we_contracts::scales::Surface::Mud));
-    let want = stepped(&full);
+    let mut want = stepped(&full);
     assert_ne!(
         want,
         stepped(&BodyEnv::default()),
         "the weather reaches the body"
     );
+
+    // What passed through a creature is booked at the end of its step.
+    want.needs.reserves.take_book();
 
     for n in 0..2 {
         let id = CreatureId(77 + n);

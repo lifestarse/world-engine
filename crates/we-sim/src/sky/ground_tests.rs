@@ -946,10 +946,11 @@ fn old_snow_and_the_decided_darkness_of_a_bare_world_slow_the_walk_outside() {
 fn the_outside_of_a_bare_world_reads_the_ground_but_not_the_light_or_the_slope() {
     let mut or = WorldOracles::bare();
     let (st, site) = world_at(45.0, 10.0);
-    // The gravity and the pressure of a bare world are those of its configured place and need no weather.
+    // The gravity, the pressure and the oxygen of a bare world are those of its configured place and need no weather.
     let place = BodyEnv {
         gravity_ms2: Some(or.bare.physics.gravity_ms2),
         pressure_hpa: Some(or.bare.physics.pressure_bar * 1000.0),
+        o2_hpa: Some(or.bare.physics.o2_bar * 1000.0),
         ..BodyEnv::default()
     };
     assert_eq!(

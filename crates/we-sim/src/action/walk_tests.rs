@@ -683,8 +683,9 @@ fn the_hurt_man_is_dressed_by_his_healer() {
         &ask,
         Some(now),
     );
+    // Refused before he sets out.
     assert_eq!(
-        out.verdict.reason.as_ref().map(|c| c.as_str()),
+        out.verdict.code.as_ref().map(|c| c.as_str()),
         Some("care.no_healer")
     );
     // A healer without cloth, when the hurt man has none either, is no healer to go to.

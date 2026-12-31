@@ -1030,7 +1030,10 @@ mod tests {
             (mass_kg("blanket"), mass_kg("needle"), mass_kg("cloak")),
             (Some(1.5), Some(0.002), Some(1.5))
         );
-        assert!(mass_kg("groceries").is_none(), "food has the weight of its lots");
+        assert!(
+            mass_kg("groceries").is_none(),
+            "food has the weight of its lots"
+        );
         // One row for a key, in one of the two tables, and every weapon and armour has its row in the fight tables.
         let keys: Vec<&str> = CATALOG
             .iter()
@@ -1114,15 +1117,15 @@ mod tests {
         let (mut st, ids) = world(61, &or);
         let me = ids[2];
         let both = [true, true];
-        give(
-            &mut st,
-            me,
-            &[("spear", 1), ("shield", 1), ("blanket", 2)],
-        );
+        give(&mut st, me, &[("spear", 1), ("shield", 1), ("blanket", 2)]);
         assert_eq!(hands_free(&st, me, both, None), 2, "both hang on his back");
+        // He has no home to keep his food in, so he has it on him.
+        let p = st.people.get(me).expect("me");
+        assert!(p.ext.home.is_none() && p.econ.home.is_none());
+        let food = p.econ.larder.kg();
         assert!(
-            (gear_kg(&st, me) - (6.5 + 3.0)).abs() < 1e-9
-                && (uncounted_kg(&st, me) - 3.0).abs() < 1e-9
+            (gear_kg(&st, me) - (6.5 + 3.0 + food)).abs() < 1e-9
+                && (uncounted_kg(&st, me) - 3.0 - food).abs() < 1e-9
         );
         give(&mut st, me, &[("bow", 1)]);
         let bow = the(&st, me, "bow");

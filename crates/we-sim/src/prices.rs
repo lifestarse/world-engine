@@ -563,14 +563,21 @@ mod tests {
                 .day;
             [1, 2].map(|d| {
                 purse(&mut st, me, 10_000);
+                let fed = |st: &WorldState| {
+                    let p = st.people.get(me).expect("me");
+                    p.econ.larder.kcal(false) + f64::from(p.ext.off.kcal)
+                };
+                let before = fed(&st);
                 live(&mut st, &or, me, LocalDay(new_year.0 + d));
-                10_000 - cash(&st, me)
+                let coins = 10_000 - cash(&st, me);
+                (coins, coins as f64 / (fed(&st) - before))
             })
         };
         let (same, dear) = (spent(1.0), spent(10.0794));
-        assert!(same[0] > 0 && same[1] > 0, "{same:?}");
+        assert!(same[0].0 > 0 && same[1].0 > 0, "{same:?}");
         assert_eq!(dear[0], same[0], "the day that began in the old year");
-        assert!(dear[1] > 2 * same[1], "{dear:?} {same:?}");
+        // In the bad year he buys for a day and lays nothing in, so it is the price of a kcal that tells.
+        assert!(dear[1].1 > 2.0 * same[1].1, "{dear:?} {same:?}");
     }
 
     #[test]

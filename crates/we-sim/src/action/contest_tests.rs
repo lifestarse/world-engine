@@ -449,7 +449,7 @@ fn a_traveller_cannot_go_to_a_place_and_that_is_no_gap() {
     assert_eq!(st.whereabouts.bound_for(who), Some(elsewhere));
 }
 
-/// The dead keep their body but are no opponent: the judge refuses the contest, nothing is rolled
+/// The body of the dead is a thing among the others, and they are no opponent: the judge refuses the contest, nothing is rolled
 /// and no trace is left on them.
 #[test]
 fn a_dead_person_is_no_opponent() {
@@ -460,7 +460,7 @@ fn a_dead_person_is_no_opponent() {
     assert!(st
         .people
         .get(other)
-        .is_some_and(|p| !p.core.alive && p.body.is_some()));
+        .is_some_and(|p| !p.core.alive && p.body.is_none()));
     for verb in ["hide", "lie", "wrestle"] {
         let (out, ev) = run(
             &mut st,
@@ -1240,14 +1240,17 @@ fn who_is_held_goes_nowhere() {
     assert!(out.done, "{:?}", out.verdict);
 }
 
-/// Two people who stand nowhere in particular, each with 1000 coins and 20 pieces of groceries.
+/// What each of the two traders has in his purse: a week's pay and more.
+const PURSE: i64 = 10_000;
+
+/// Two people who stand nowhere in particular, each with `PURSE` coins and 20 pieces of groceries.
 fn traders(seed: u64, or: &WorldOracles) -> (WorldState, PersonId, PersonId) {
     let (mut st, ids) = world(seed, or);
     let (me, other) = (ids[2], ids[1]);
     for pid in [me, other] {
         st.whereabouts.remove(ActorId::Person(pid));
         let econ = &mut st.people.get_mut(pid).expect("person").econ;
-        econ.wallet.cash = Money(1000);
+        econ.wallet.cash = Money(PURSE);
         crate::larder::stock(
             &mut st,
             FoodAt::Of(Party::Person(pid)),
@@ -1322,7 +1325,7 @@ fn a_neighbour_trades_at_the_price_of_the_day() {
     };
     let (he_sells, he_buys) = (quote(other, me), quote(me, other));
     assert!(
-        he_sells.floor.0 > 1 && he_buys.ask.0 < 1000,
+        he_sells.floor.0 > 1 && he_buys.ask.0 < PURSE,
         "{he_sells:?} {he_buys:?}"
     );
     let of = |st: &WorldState, who: PersonId| {
@@ -1344,7 +1347,7 @@ fn a_neighbour_trades_at_the_price_of_the_day() {
         );
         assert_eq!(
             (of(&st, me), of(&st, other)),
-            ((1000, 20), (1000, 20)),
+            ((PURSE, 20), (PURSE, 20)),
             "{verb}"
         );
     }
@@ -1357,8 +1360,8 @@ fn a_neighbour_trades_at_the_price_of_the_day() {
             trade(&mut st, &or, me, other, verb, args(price), now),
             Ok(())
         );
-        let mine = (1000 + coins * price, (20 + 5 * things) as u32);
-        let his = (1000 - coins * price, (20 - 5 * things) as u32);
+        let mine = (PURSE + coins * price, (20 + 5 * things) as u32);
+        let his = (PURSE - coins * price, (20 - 5 * things) as u32);
         assert_eq!((of(&st, me), of(&st, other)), (mine, his), "{verb}");
     }
     let mut st = st;

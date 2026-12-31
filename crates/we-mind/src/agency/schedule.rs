@@ -75,6 +75,12 @@ impl Waking {
         }
     }
 
+    /// \[NEW\] Minutes of real time he is awake between two sleeps on a day of this length: 960 of a 1440 min day for a
+    /// grown body, less for a child, more for the old.
+    pub fn awake_min(&self, day_minutes: u32) -> u32 {
+        sleep_cycle(day_minutes) * self.awake().unsigned_abs() / DAY.unsigned_abs()
+    }
+
     /// The meals, minutes after waking: each in the middle of its share of the waking hours.
     fn meals_after(&self) -> impl Iterator<Item = i32> {
         let (awake, n) = (self.awake(), i32::from(self.meals));
@@ -167,11 +173,6 @@ pub fn sleep_cycle(day_minutes: u32) -> u32 {
 /// \[NEW\] Sleep pressure below which a person counts as rested: 3/8 of the cycle (540 of a 1440 min day).
 pub fn rested_min(day_minutes: u32) -> u32 {
     sleep_cycle(day_minutes) * 3 / 8
-}
-
-/// \[NEW\] A normal waking day: 2/3 of the cycle (960 of a 1440 min day).
-pub fn waking_day(day_minutes: u32) -> u32 {
-    sleep_cycle(day_minutes) * 2 / 3
 }
 
 /// \[NEW\] A full sleep of somebody of this age, human years (`we_body::sleep::sleep_need_min`): 480 of a 1440 min day
@@ -310,7 +311,9 @@ pub fn schedule_day(
     let before = (wake_local - f64::from(local_minute))
         .rem_euclid(len)
         .rem_euclid(cycle);
-    if before > 0.0 && before <= cycle * 3.0 / 8.0 {
+    // As much of the cycle as his body sleeps of a day.
+    let night = cycle * (1.0 - f64::from(day.awake()) / f64::from(DAY));
+    if before > 0.0 && before <= night {
         RoleScores::from([(Role::Sleep, SCORE_SLEEP)])
     } else if out.contains_key(&Role::Sleep) {
         RoleScores::from([(Role::Rest, SCORE_REST), (Role::Talk, SCORE_TALK)])
@@ -391,7 +394,8 @@ mod tests {
                 schedule_day(*m, std, 4000, &w, None).contains_key(&Role::Sleep)
             })
             .count();
-        assert!((1450..1550).contains(&asleep), "{asleep}");
+        // A third of the time, as on a day of one night: a grown body sleeps no longer for the length of its day.
+        assert!((1283..1383).contains(&asleep), "{asleep}");
     }
 
     #[test]

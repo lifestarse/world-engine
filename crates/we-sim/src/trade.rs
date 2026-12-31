@@ -562,11 +562,18 @@ impl Place {
             }
         }
         let daily = self.daily(day);
-        let (_, days) = self.wants(day);
+        let (lacks, days) = self.wants(day);
         let all = need + self.named;
+        // What lies there beyond the need until the harvest: grain keeps, so it is held for the time after it too.
+        let over = if sown {
+            (self.barn - lacks).max(0.0)
+        } else {
+            0.0
+        };
+        let next = day.season.year_d / day.season.reaps.len().max(1) as f64;
         // The followed people get their part of it when they ask for it.
         self.cover = if all > 0.0 {
-            (daily + self.barn / days) / all
+            (daily + (self.barn - over) / days + over / (days + next)) / all
         } else {
             1.0
         };

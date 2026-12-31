@@ -582,7 +582,7 @@ fn day_kcal(st: &WorldState, pid: PersonId) -> f64 {
 fn stall_for(st: &WorldState, pid: PersonId) -> Option<Stall> {
     let site = st.people.get(pid)?.core.site;
     let (grams, kcal) = sound(&st.sites.get(site)?.market.larder);
-    let days = crate::larder::shares(st, site, kcal).days;
+    let days = crate::larder::shares(st, site, kcal, st.now).days;
     let share_kcal = (days < 1.0).then(|| day_kcal(st, pid) * days);
     Some(Stall {
         grams,
@@ -625,7 +625,7 @@ fn ask_for_food(
                 .share_kcal
                 .map_or(1.0, |k| k / day_kcal(st, pid));
         let mut ev = Vec::new();
-        if crate::larder::shop_for(st, or, pid, site, share.max(1.0), at, &mut ev) >= 1.0 {
+        if crate::larder::shop_for(st, or, pid, site, share.max(1.0), (at, at), &mut ev) >= 1.0 {
             return Some((pid, ev));
         }
     }
@@ -1299,7 +1299,6 @@ pub fn run_npcs(
         .iter()
         .filter_map(|id| st.people.get(*id).map(|p| (*id, p.plan.clone())))
         .collect();
-    let before: BTreeMap<PersonId, i64> = plans.iter().map(|(id, p)| (*id, p.busy_until)).collect();
     // Who lies unconscious lives these minutes in his turns, beside those who help him.
     let start = st.now.minute().0;
     st.fallen.clear();
@@ -1358,10 +1357,11 @@ pub fn run_npcs(
         if looked_at.contains(&id) {
             continue;
         }
-        let old = before.get(&id).copied();
         let Some(p) = st.people.get_mut(id) else {
             continue;
         };
+        // The agenda holds the clock as the state has it: a cry in this very step may have moved it since the step began.
+        let old = Some(p.plan.busy_until);
         if !p.core.alive {
             // His clock stops at his death, however the advance was cut.
             let where_ = p.plan.where_;
@@ -1917,7 +1917,7 @@ mod sleep_tests {
     use crate::tests::{oracles, req, site_a, world};
     use we_core::id::ActorId;
     use we_core::time::Span;
-    use we_mind::agency::schedule::{rested_min, waking_day};
+    use we_mind::agency::schedule::{rested_min, sleep_len};
 
     /// People who decide for themselves sleep one night a day (s07 3.10), not a second one because
     /// they woke before the night window closed.
@@ -2011,20 +2011,23 @@ mod sleep_tests {
                     last = *start;
                 }
             }
+            // As long as somebody of his age sleeps, a third of the time a grown one.
+            let age = st.people.get(*me).expect("me").core.age_years(st.now);
+            let len = i64::from(sleep_len(DAY as u32, age));
             let a_day = sleeps.iter().map(|(_, m, _)| *m).sum::<i64>() as f64 / 8.0;
             assert!(
-                (720.0..=880.0).contains(&a_day),
-                "{me:?}: {a_day} min a local day"
+                (a_day - 2.0 * len as f64).abs() <= 80.0,
+                "{me:?}: {a_day} min a local day, {len} a sleep"
             );
             // The last sleep of the day ends when his body wakes in the dark of his place, the other a cycle before.
             let wake = i64::from(crate::lacks::waking(&st, &or, *me, day(0)).wake) * DAY / 1440;
-            let windows = [wake - 450, wake + 750];
+            let windows = [wake - len, wake - len + DAY / 2];
             let near = |m: i64, to: i64| ((m - to + DAY / 2).rem_euclid(DAY) - DAY / 2).abs() <= 60;
             assert!(
                 sleeps.iter().all(|(m, _, before)| windows
                     .into_iter()
                     .any(|w| near(*m, w) || near(*before, w))),
-                "{me:?}: {sleeps:?}"
+                "{me:?}: {sleeps:?}, windows {windows:?}"
             );
         }
     }
@@ -2074,10 +2077,8 @@ mod sleep_tests {
                 .expect("a body")
         };
         let evening = pressure(&st, bed);
-        assert!(
-            evening > rested_min(1440) && evening <= waking_day(1440),
-            "{evening}"
-        );
+        let need = crate::lacks::waking(&st, &or, me, bed).awake_min(1440);
+        assert!(evening > rested_min(1440) && evening <= need, "{evening}");
         let (out, _) = action::run(&mut st, &or, &mut NoExecutor, &req(me, "sleep"), None);
         assert!(out.done, "{:?}", out.verdict);
         let woken = bed.saturating_add(Span::hours(1));

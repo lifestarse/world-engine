@@ -1647,12 +1647,14 @@ pub(crate) struct Shares {
     pub(crate) days: f64,
     /// For how many days each household has food: of its own, and what it may buy.
     of: BTreeMap<PersonId, f64>,
+    /// At the prices of this instant they buy: a day is paid at those it began with.
+    priced: Instant,
 }
 
 /// \[NEW\] So many kcal offered at a site go round so that the emptiest larders are filled first, all to the same number of
 /// days: who holds more than that by himself keeps it and buys nothing. Worked out once for a day, before the first sits
 /// down: worked out anew for each, it would give the last a third of what the first got.
-pub(crate) fn shares(st: &WorldState, site: SiteId, offered: f64) -> Shares {
+pub(crate) fn shares(st: &WorldState, site: SiteId, offered: f64, priced: Instant) -> Shares {
     let held = |id: &PersonId| {
         st.people
             .get(*id)
@@ -1679,6 +1681,7 @@ pub(crate) fn shares(st: &WorldState, site: SiteId, offered: f64) -> Shares {
             .into_iter()
             .map(|(id, _, own)| (id, own.max(days)))
             .collect(),
+        priced,
     }
 }
 
@@ -1727,20 +1730,20 @@ pub(crate) fn on_stall(st: &WorldState, site: SiteId) -> f64 {
         .sum()
 }
 
-/// The household of payer buys so many kcal at a stall, as far as that and its means go (`prices::Counter`). What it
-/// bought, kcal.
+/// The household of payer buys so many kcal at a stall at `at`, at the prices of `priced`, as far as that and its means go
+/// (`prices::Counter`). What it bought, kcal.
 pub(crate) fn shop_for(
     st: &mut WorldState,
     or: &WorldOracles,
     payer: PersonId,
     shop: SiteId,
     kcal: f64,
-    at: Instant,
+    (at, priced): (Instant, Instant),
     out: &mut Vec<SimEvent>,
 ) -> f64 {
     let stall = FoodAt::Market(shop);
     age_one(st, or, stall, at, false, out);
-    let Some(counter) = crate::prices::Counter::of(st, or, shop, payer, at) else {
+    let Some(counter) = crate::prices::Counter::of(st, or, shop, payer, priced) else {
         return 0.0;
     };
     let mut offers: BTreeMap<SpecKey, (f64, f64)> = BTreeMap::new();
@@ -1804,7 +1807,7 @@ pub(crate) fn treat(
     let spare = (held - need_of(st, h) * market().shop_days).clamp(0.0, kcal);
     let mut give = spare;
     if kcal - spare >= 1.0 {
-        give += shop_for(st, or, helper, shop, kcal - spare, at, out);
+        give += shop_for(st, or, helper, shop, kcal - spare, (at, shares.priced), out);
     }
     let own = of(helper);
     let (served, ev) = serve(st, or, helper, eater, give.min(kcal), (own, shares), at);
@@ -1854,7 +1857,7 @@ pub(crate) fn serve(
                     break;
                 }
                 let kcal = shares.shopping(st, payer, lacks);
-                if !(shop_for(st, or, payer, site, kcal, at, &mut out) > 0.0) {
+                if !(shop_for(st, or, payer, site, kcal, (at, shares.priced), &mut out) > 0.0) {
                     break;
                 }
             }
@@ -2143,6 +2146,7 @@ pub(crate) fn fill(
     if s.lod == Lod::Statistical || (!new && s.market.filled >= day) {
         return out;
     }
+    let begin = s.clock(st.epoch).day_start(day);
     let days = if new {
         market().stall_days
     } else {
@@ -2152,7 +2156,9 @@ pub(crate) fn fill(
     age_one(st, or, stall, at, false, &mut out);
     throw_bad(st, stall);
     let need: f64 = needs(st, site).values().sum();
-    let fed = fed_at(st, or, site, at, &mut out);
+    crate::trade::live(st, or, site, at);
+    // There is so much as on the day that ends here, not as after the midnight that settles it.
+    let fed = fed_at(st, or, site, begin, &mut out);
     let full = need * market().stall_days * fed;
     let rooms: Vec<(SpecKey, f64)> = market()
         .sells

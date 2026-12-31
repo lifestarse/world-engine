@@ -691,6 +691,11 @@ pub(super) fn wspec09_the_body_follows_the_weather_within_the_day() {
         for (_, p) in st.people.iter_mut() {
             p.cursor = start;
         }
+        // The flesh he dresses in the morning.
+        let flesh = (st.people.get(ids[0]))
+            .and_then(|p| p.body.as_ref())
+            .expect("body")
+            .shell();
         crate::daily::DailySystem::Bodies.run(&mut st, &or, site_a(), LocalDay(d), at);
         let s = st.sites.get(site_a()).expect("a");
         let slices =
@@ -701,10 +706,10 @@ pub(super) fn wspec09_the_body_follows_the_weather_within_the_day() {
             .get(ids[0])
             .and_then(|p| p.body.clone())
             .expect("body");
-        (b, slices)
+        (b, slices, flesh)
     };
-    let (calm, calm_slices) = run(16.0);
-    let (hot, hot_slices) = run(40.0);
+    let (calm, calm_slices, flesh) = run(16.0);
+    let (hot, hot_slices, _) = run(40.0);
     // Slices of at most an hour, end to end over the local day.
     assert_eq!(hot_slices.first().map(|s| s.from), Some(start));
     assert_eq!(hot_slices.last().map(|s| s.to), Some(at));
@@ -736,18 +741,10 @@ pub(super) fn wspec09_the_body_follows_the_weather_within_the_day() {
     let end = air(hot_slices.last().expect("last"));
     assert!(end > 16.5, "the house still holds the heat: {end}");
     let (cc, ch) = (calm.clothing.clo, hot.clothing.clo);
-    assert!(
-        (cc - crate::sky::dress_clo(
-            &we_checks::cold::Shell::default(),
-            16.0,
-            1.0,
-            crate::sky::INDOOR_WIND_M_S,
-            1.0
-        ))
-        .abs()
-            < 1e-9,
-        "calm {cc}"
-    );
+    // Dressed for the 16 C of the room by his own flesh, which the books of his body change within the day (`needs`).
+    let dressed = |b| crate::sky::dress_clo(b, 16.0, 1.0, crate::sky::INDOOR_WIND_M_S, 1.0);
+    let (a, z) = (dressed(&flesh), dressed(&calm.shell()));
+    assert!((a.min(z)..=a.max(z)).contains(&cc), "calm {cc}, {a} to {z}");
     assert!(
         ch < cc - 0.01,
         "clothing calm {cc:.3} clo, after the hot hours {ch:.3} clo"

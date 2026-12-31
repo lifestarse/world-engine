@@ -1003,10 +1003,20 @@ fn a_late_product_weighs_what_is_left() {
     };
     for (left, planned, want) in [(1.0, 1.5, 1.0), (2.0, 1.5, 1.5)] {
         st.items.get_mut(loaf).expect("loaf").mass_kg = left;
-        assert_eq!(
-            settle_late(&st, &[made(planned)]),
-            (vec![made(want)], vec![])
+        // The plan stays as it is; what it weighs is decided where it is made.
+        let (kept, left_out) = settle_late(&st, &[made(planned)]);
+        assert_eq!((&kept, left_out), (&vec![made(planned)], vec![]));
+        let mut then = st.clone();
+        let at = then.now;
+        apply_effects(&mut then, &or, &kept, None, at).expect("made");
+        let rag = then.items.at_place(PLACE);
+        let rag = rag.iter().find(|i| i.spec.as_str() == "rag").expect("rag");
+        assert!(
+            (rag.mass_kg - want).abs() < 1e-9,
+            "{} of {want}",
+            rag.mass_kg
         );
+        assert!(then.items.get(loaf).is_none(), "the material is over");
     }
 }
 

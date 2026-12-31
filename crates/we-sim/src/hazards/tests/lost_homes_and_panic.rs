@@ -674,7 +674,7 @@ pub(super) fn a_panic_of_a_missed_day_repeats_no_hour_already_lived() {
     let mut fled = 0;
     for seed in 40..60 {
         let (long, ev, back) = run(seed, &[600]);
-        let mut free: BTreeMap<ActorId, Instant> = BTreeMap::new();
+        let mut free: BTreeMap<ActorId, (Instant, Instant)> = BTreeMap::new();
         for e in &ev {
             if let SimEvent::Action {
                 actor, verb, start, ..
@@ -693,12 +693,19 @@ pub(super) fn a_panic_of_a_missed_day_repeats_no_hour_already_lived() {
             else {
                 continue;
             };
+            let last = free.get(actor).copied();
+            // A cry for help breaks off what he is at (`care::cry_for_help`): in the hours it was to take he sees to another.
+            let called = last.is_some_and(|(since, until)| {
+                ev.iter().any(|e| {
+                    matches!(e, SimEvent::Care { by, whom, at, .. }
+                        if ActorId::Person(*by) == *actor && by != whom && (since..until).contains(at))
+                })
+            });
             assert!(
-                free.get(actor).is_none_or(|t| start >= t),
-                "seed {seed}: {actor:?} starts {verb:?} at {start:?}, busy until {:?}",
-                free.get(actor)
+                called || last.is_none_or(|(_, t)| *start >= t),
+                "seed {seed}: {actor:?} starts {verb:?} at {start:?}, busy {last:?}"
             );
-            free.insert(*actor, *end);
+            free.insert(*actor, (*start, *end));
             fled += usize::from(verb.as_str() == crate::action::FLEE && *start == back);
         }
         let (short, _, _) = run(seed, &[10; 60]);

@@ -11,7 +11,7 @@ use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::time::{Instant, LocalDay, Span};
 use we_core::units::Money;
 use we_mind::agency::choose::{best_roles, talk_target, AgentView};
-use we_mind::agency::schedule::{sleep_len, waking_day, Role};
+use we_mind::agency::schedule::{sleep_len, Role};
 use we_mind::det::{det_unit, D_QUARREL};
 use we_mind::events::{Memory, MindEvent, MoodChanged, TieChanged};
 use we_mind::mind::traits::Trait;
@@ -231,7 +231,7 @@ fn planned_talks(
             let here = crate::agents::where_at(st, *pid, at).map(|now| {
                 crate::action::roof_of(st, *pid, Instant::at_minute(from)).unwrap_or(now)
             });
-            let woke = from - i64::from(waking_day(eve.day_minutes));
+            let woke = from - i64::from(eve.waking.awake_min(eve.day_minutes));
             (
                 *pid,
                 Walker {
@@ -927,8 +927,10 @@ mod tests {
                     );
                 } else if share > 0.5 {
                     talkative += 1;
+                    // In every free hour, so by the hours his age is awake: 960 minutes of a grown body.
+                    let awake = crate::lacks::waking(&st, &or, *pid, st.now).awake_min(1440);
                     assert!(
-                        (3.0..=11.5).contains(&a_day),
+                        (3.0..=11.5 * f64::from(awake) / 960.0).contains(&a_day),
                         "{pid:?}, share {share}: {a_day} talks a day"
                     );
                 }

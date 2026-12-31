@@ -157,7 +157,18 @@ fn the_hands_of_the_species_gate_the_hand_verbs() {
 #[test]
 fn a_body_without_hands_is_offered_no_hand_verb_and_runs_none() {
     let (mut st, or, who) = native_world();
-    st.items.create(&mut st.ids, we_contracts::scales::ItemKind::Food, we_contracts::keys::SpecKey::new("mead").unwrap(), 1.0, we_contracts::scales::ItemSize::Medium, we_contracts::items::ItemAt::Person { slot: we_contracts::scales::PersonSlot::Bag, holder: ActorId::Person(who) }, Some(ActorId::Person(who)));
+    st.items.create(
+        &mut st.ids,
+        we_contracts::scales::ItemKind::Food,
+        we_contracts::keys::SpecKey::new("mead").unwrap(),
+        1.0,
+        we_contracts::scales::ItemSize::Medium,
+        we_contracts::items::ItemAt::Person {
+            slot: we_contracts::scales::PersonSlot::Bag,
+            holder: ActorId::Person(who),
+        },
+        Some(ActorId::Person(who)),
+    );
     become_native(&mut st, who, Some(SpeciesId(79)), None);
     for (verb, v) in menu(&st, &or, who) {
         assert!(
@@ -206,7 +217,18 @@ fn a_species_missing_from_the_biosphere_is_a_gap() {
     };
     for (gear, done) in [(None, true), (Some("bow"), false)] {
         let (mut st, or, who) = native_world();
-        st.items.create(&mut st.ids, we_contracts::scales::ItemKind::Food, we_contracts::keys::SpecKey::new("mead").unwrap(), 1.0, we_contracts::scales::ItemSize::Medium, we_contracts::items::ItemAt::Person { slot: we_contracts::scales::PersonSlot::Bag, holder: ActorId::Person(who) }, Some(ActorId::Person(who)));
+        st.items.create(
+            &mut st.ids,
+            we_contracts::scales::ItemKind::Food,
+            we_contracts::keys::SpecKey::new("mead").unwrap(),
+            1.0,
+            we_contracts::scales::ItemSize::Medium,
+            we_contracts::items::ItemAt::Person {
+                slot: we_contracts::scales::PersonSlot::Bag,
+                holder: ActorId::Person(who),
+            },
+            Some(ActorId::Person(who)),
+        );
         become_native(&mut st, who, Some(SpeciesId(99)), gear);
         let (_, ev) = run(&mut st, &or, &mut LocalExecutor, &req(who, "kneel"), None);
         assert_eq!(gaps(&ev), 0);
@@ -233,9 +255,26 @@ fn a_species_missing_from_the_biosphere_is_a_gap() {
 #[test]
 fn writing_needs_a_fine_grip() {
     let (mut st, or, who) = native_world();
+    let me = ActorId::Person(who);
+    let bag = we_contracts::items::ItemAt::Person {
+        slot: we_contracts::scales::PersonSlot::Bag,
+        holder: me,
+    };
+    let (kind, size) = (
+        we_contracts::scales::ItemKind::Text,
+        we_contracts::scales::ItemSize::Small,
+    );
+    let letter = we_contracts::keys::SpecKey::new("letter").unwrap();
+    let letter = st
+        .items
+        .create(&mut st.ids, kind, letter, 0.01, size, bag, Some(me));
+    let write = ActionRequest {
+        target: Some(TargetRef::Item(letter)),
+        ..req(who, "write")
+    };
     for (species, writes) in [(81, false), (82, true)] {
         become_native(&mut st, who, Some(SpeciesId(species)), None);
-        let v = judge(&st, &or, &req(who, "write"));
+        let v = judge(&st, &or, &write);
         assert_eq!(v.ok, writes, "{species}: {v:?}");
         if !writes {
             assert_eq!(

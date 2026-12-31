@@ -1768,7 +1768,13 @@ fn things_hit(
         _ => return Vec::new(),
     };
     let burnt: BTreeSet<ItemId> = if to.is_none() {
-        crate::remains::in_fire(st, place, at, at.saturating_add(room_burns()))
+        let spot = or.place_graph(site).and_then(|g| g.place(place).ok());
+        let known = spot.map(|p| crate::remains::KnownPlace {
+            site,
+            indoors: p.is_indoors(),
+            wet: false,
+        });
+        crate::remains::in_fire(st, place, known, at, at.saturating_add(room_burns()))
             .into_iter()
             .collect()
     } else {

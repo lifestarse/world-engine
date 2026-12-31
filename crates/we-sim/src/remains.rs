@@ -450,10 +450,12 @@ pub fn shift(
 }
 
 /// \[NEW\] The room burns from `from` to `until`: everything there that is matter, also inside another thing, lies in that
-/// fire. What is under the ground or under stones does not. Returns what burns.
+/// fire. What is under the ground or under stones does not. `known`: what the place graph says of the place, for the rooms
+/// of a home that stand in no register (`place_kind`). Returns what burns.
 pub(crate) fn in_fire(
     st: &mut WorldState,
     place: PlaceId,
+    known: Option<KnownPlace>,
     from: Instant,
     until: Instant,
 ) -> Vec<ItemId> {
@@ -472,7 +474,7 @@ pub(crate) fn in_fire(
     if tops.is_empty() {
         return out;
     }
-    let Some(k) = place_kind(st, place) else {
+    let Some(k) = place_kind(st, place).or(known) else {
         st.gap("sim.remains.no_spot", format!("{place:?}"));
         return out;
     };

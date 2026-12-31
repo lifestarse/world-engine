@@ -295,11 +295,16 @@ fn a_sickness_of_the_schedule_brings_one_carrier() {
                 .filter(|(_, e)| matches!(e, SimEvent::FellIll { .. }))
                 .collect();
             let sick = &st.sites.get(site_a()).expect("site").sick;
-            let of = |m: &BTreeMap<IllnessId, we_body::contagion::Held>| m.get(&germ).map_or(0.0, |h| h.ill);
+            let of = |m: &BTreeMap<IllnessId, we_body::contagion::Held>| {
+                m.get(&germ).map_or(0.0, |h| h.ill)
+            };
             (rows, of(&sick.held), of(&sick.land))
         };
         let whole = run(&[YEAR, 4 * YEAR]);
-        assert_eq!(whole, run(&[YEAR, YEAR + 100_000, 2 * YEAR + 777, 4 * YEAR]));
+        assert_eq!(
+            whole,
+            run(&[YEAR, YEAR + 100_000, 2 * YEAR + 777, 4 * YEAR])
+        );
         let here = whole.0.len() as f64 + whole.1;
         assert!(here <= 1.0 && whole.2 == 1.0, "seed {seed}: {whole:?}");
         carriers += here;
@@ -629,7 +634,10 @@ fn two_floods_in_two_towns_are_two_facts() {
     };
     let now = st.now;
     for site in [a, b] {
-        assert!(wide::tell(&mut st, &or, site, &news, now, false).is_empty());
+        let told = wide::tell(&mut st, &or, site, &news, now, false);
+        let town = format!("hazard.flood.c{}n{}.d6", site.cell.0, site.nth);
+        let fact = FactId::new(town).expect("fact");
+        assert_eq!(told, [SimEvent::HazardTold { site, fact }]);
     }
     let knows = |st: &WorldState, pid: PersonId, town: &str| {
         st.knowledge

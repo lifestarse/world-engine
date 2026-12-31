@@ -774,7 +774,7 @@ fn table(
     let watched = mode == DayMode::Watched;
     out.extend(crate::home_goods::keep_up(st, or, site, ended, at, watched));
     // One share for all, worked out before the first eats.
-    let shares = crate::larder::shares(st, site, crate::larder::on_stall(st, site));
+    let shares = crate::larder::shares(st, site, crate::larder::on_stall(st, site), begin);
     let mut hungry = Vec::new();
     for pid in st.residents(site) {
         let shop = (site, Some(&shares));
@@ -905,7 +905,7 @@ pub(super) fn sit_down(
         Some(s) => s,
         None => {
             let offered = crate::larder::on_stall(st, shop_site);
-            now = crate::larder::shares(st, shop_site, offered);
+            now = crate::larder::shares(st, shop_site, offered, begins);
             &now
         }
     };
