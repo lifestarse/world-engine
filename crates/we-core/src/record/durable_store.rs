@@ -4,11 +4,16 @@ use super::*;
 
 impl DirStore {
     pub(super) fn write_anchor(&self, h: Head) -> Result<(), StoreError> {
-        let a = AnchorFile {
-            seq: h.seq.0,
-            head: h.hash.hex(),
-        };
-        put_file(&self.anchor_path(), &canon::to_canon_bytes(&a)?)
+        write_anchor_at(&self.anchor_path(), h)?;
+        if let Some(behind) = &self.behind {
+            behind.caught_up();
+        }
+        Ok(())
+    }
+
+    /// Waits until the disk has all rows that were written; the lag of the anchor after them.
+    fn on_disk(&self) -> Option<String> {
+        self.behind.as_ref().and_then(behind::Behind::settle)
     }
 
     /// Directory of this store.
@@ -19,6 +24,8 @@ impl DirStore {
 
 impl Drop for DirStore {
     fn drop(&mut self) {
+        // The last rows go down before anybody else may open the store.
+        self.behind = None;
         // The lock file stays; closing it releases the OS lock. Clear the pid for the fallback.
         if let Some(f) = self.lock.take() {
             let _ = f.set_len(0);
@@ -50,10 +57,21 @@ impl EventStore for DirStore {
                 return Err(StoreError::VersionMismatch { found: m });
             }
         }
+        // Snapshots and manifests are waited for: their files are put in place by the rows that name them.
+        let mut waits = !self.ahead_of_disk || snapshot.is_some() || manifest_row.is_some();
+        if !waits && self.behind.is_none() {
+            self.behind = behind::Behind::new(self.anchor_path(), std::fs::File::sync_all);
+            waits = self.behind.is_none();
+        }
+        if waits {
+            self.on_disk();
+        }
+        self.behind.as_ref().map_or(Ok(()), behind::Behind::check)?;
         self.finish_pending_rename()?;
         let last_seq = rows[rows.len() - 1].seq;
         let mut undo_files: Vec<PathBuf> = Vec::new();
         let mut undo_lens: Vec<(PathBuf, Option<u64>)> = Vec::new();
+        let mut unsynced = Vec::new();
         let result = (|| -> Result<(), StoreError> {
             if let Some(s) = snapshot {
                 let tmp = self.snapshot_tmp();
@@ -93,7 +111,11 @@ impl EventStore for DirStore {
                     .open(&path)
                     .map_err(io_err)?;
                 f.write_all(&buf).map_err(io_err)?;
-                f.sync_all().map_err(io_err)?;
+                if waits {
+                    f.sync_all().map_err(io_err)?;
+                } else {
+                    unsynced.push((path, f));
+                }
             }
             Ok(())
         })();
@@ -115,7 +137,7 @@ impl EventStore for DirStore {
             }
             return Err(e);
         }
-        // Rows are durable: the commit happened. What fails from here on is reported as lag.
+        // Rows are durable, or on their way: the commit happened. What fails from here on is reported as lag.
         let mut lag: Vec<String> = Vec::new();
         if snapshot.is_some() {
             if let Err(e) = std::fs::rename(self.snapshot_tmp(), self.snapshot_path()) {
@@ -135,8 +157,13 @@ impl EventStore for DirStore {
             seq: last.seq,
             hash: last.hash,
         };
-        if let Err(e) = self.write_anchor(self.head) {
-            lag.push(format!("anchor not written: {e}"));
+        match &self.behind {
+            Some(behind) if !waits => behind.give(unsynced, self.head),
+            _ => {
+                if let Err(e) = self.write_anchor(self.head) {
+                    lag.push(format!("anchor not written: {e}"));
+                }
+            }
         }
         self.anchor_lag = (!lag.is_empty()).then(|| lag.join("; "));
         Ok(self.head)
@@ -226,6 +253,7 @@ impl EventStore for DirStore {
         if let Some(a) = self.anchor_read {
             return Ok(Some(a));
         }
+        self.on_disk();
         let Some(b) = read_opt(&self.anchor_path())? else {
             return Ok(None);
         };
@@ -247,7 +275,11 @@ impl EventStore for DirStore {
         }
     }
     fn anchor_lag(&self) -> Option<String> {
-        self.anchor_lag.clone()
+        let late = self.on_disk();
+        self.anchor_lag.clone().or(late)
+    }
+    fn write_behind(&mut self, on: bool) {
+        self.ahead_of_disk = on;
     }
 }
 

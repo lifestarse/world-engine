@@ -205,6 +205,10 @@ pub trait EventStore {
     fn anchor_lag(&self) -> Option<String> {
         None
     }
+    /// On: the next appends return when their rows are written to the log, and the sync goes on behind: a killed program
+    /// loses none of them, a machine that loses its power can lose the last. Off, as every store begins: an append returns
+    /// when its rows and all before them are durable.
+    fn write_behind(&mut self, _on: bool) {}
 }
 
 /// Checks every store performs before writing anything.
@@ -505,6 +509,9 @@ pub struct DirStore {
     /// Read-only stores: the anchor as it was before the log was scanned. The writer makes rows durable before it
     /// moves the anchor, so this one is never ahead of the head that was found after it.
     anchor_read: Option<Head>,
+    /// Whether appends leave the sync to `behind` (`write_behind`).
+    ahead_of_disk: bool,
+    behind: Option<behind::Behind>,
 }
 
 /// One parsed segment: its complete rows and its last commit marker (the seq it names and the byte
@@ -588,6 +595,8 @@ pub struct Record<S: EventStore> {
 mod tests;
 
 mod store_files;
+
+mod behind;
 use store_files::*;
 
 mod durable_store;

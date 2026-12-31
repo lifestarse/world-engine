@@ -188,7 +188,12 @@ impl<S: EventStore> Engine<S> {
             let to = self.st.now;
             self.emit(WorldEvent::Advanced { to });
         }
-        self.commit_input().map_err(EngineError::Commit)?;
+        // Who draws the world does not wait for the disk to sync a step: it is written, and a killed program loses
+        // nothing. What a controller put in is synced before the answer, and with it all steps before.
+        self.record.store_mut().write_behind(self.ahead.is_some());
+        let written = self.commit_input();
+        self.record.store_mut().write_behind(false);
+        written.map_err(EngineError::Commit)?;
         Ok(StepReport {
             now: self.st.now,
             stopped,

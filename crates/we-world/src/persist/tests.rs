@@ -38,10 +38,11 @@ fn refused_rollback(e: &mut Engine<MemStore>, to: EventSeq) -> RollbackError {
     err
 }
 
-/// A store that fails one append, after `fail_after` more successful ones.
+/// A store that fails one append, after `fail_after` more successful ones; `for_good`: and all that follow.
 struct FailsLater {
     inner: MemStore,
     fail_after: Option<u32>,
+    for_good: bool,
 }
 
 impl EventStore for FailsLater {
@@ -56,6 +57,7 @@ impl EventStore for FailsLater {
         let left = self.fail_after;
         self.fail_after = left.and_then(|n| n.checked_sub(1));
         if left == Some(0) {
+            self.fail_after = self.for_good.then_some(0);
             return Err(StoreError::Io("injected append failure".into()));
         }
         self.inner.append(rows, snapshot)
@@ -94,6 +96,7 @@ fn a_store_failure_while_opening_is_not_a_failed_replay() {
     let store = FailsLater {
         inner: e.into_store(),
         fail_after: Some(0),
+        for_good: false,
     };
     match Engine::open(store, None) {
         Err(LoadError::Store(StoreError::Io(m))) => assert!(m.contains("injected"), "{m}"),
@@ -111,6 +114,7 @@ fn failed_rollback_commit(cfg: &EngineConfig) -> Engine<FailsLater> {
     let store = FailsLater {
         inner: e.into_store(),
         fail_after: None,
+        for_good: false,
     };
     let mut e = Engine::open(store, Some(cfg.clone())).expect("open with another configuration");
 
@@ -125,6 +129,50 @@ fn failed_rollback_commit(cfg: &EngineConfig) -> Engine<FailsLater> {
         "the RolledBack row waits for the retry"
     );
     e
+}
+
+/// The step whose commit fails has been lived in memory and is refused in the answer. From then on the world stands: it is
+/// never more than this one step ahead of its log, and the log opens where the last answer that was good left it.
+#[test]
+fn a_store_that_fails_for_good_stops_the_world_one_refused_step_ahead_of_its_log() {
+    let mut e = bare(15);
+    e.close().expect("close");
+    let store = FailsLater {
+        inner: e.into_store(),
+        fail_after: None,
+        for_good: true,
+    };
+    let mut e = Engine::open(store, None).expect("open");
+    e.go_live();
+    let answered = e.step(Span::minutes(1)).expect("step").now;
+    let logged = e.fingerprint().expect("fingerprint");
+    e.record.store_mut().fail_after = Some(0);
+    let mut stands = None;
+    for _ in 0..3 {
+        match e.step(Span::minutes(1)) {
+            Err(EngineError::Commit(m)) => assert!(m.contains("injected"), "{m}"),
+            other => panic!("expected a failed commit, got {other:?}"),
+        }
+        assert!(e.degraded().is_some());
+        assert_eq!(e.now(), answered + Span::minutes(1));
+        let fp = e.fingerprint().expect("fingerprint");
+        assert_eq!(
+            *stands.get_or_insert(fp),
+            fp,
+            "a refused step moves nothing"
+        );
+    }
+    let who = e.st.people.iter().next().expect("somebody").0;
+    assert!(matches!(
+        e.attach(who, crate::control::ControlMode::External),
+        Err(crate::error::AttachError::Commit(_))
+    ));
+    assert!(matches!(e.close(), Err(EngineError::Store(_))));
+    let again = Engine::open(e.into_store().inner, None).expect("reopen");
+    assert_eq!(
+        (again.now(), again.fingerprint().expect("fingerprint")),
+        (answered, logged)
+    );
 }
 
 /// The retry before the next input must write the snapshot of the engine's configuration too:

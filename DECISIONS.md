@@ -1502,3 +1502,9 @@ The owner, 2026-12-28, after live trials of entries 108 to 117: food, the dead a
     - While `seconds_to` looks for the time of cooking, all pieces of the lot run along behind the guesses, and `heat` goes on from there: cutting a run changes no bit of it.
     - Tests: we-world `ahead::tests`.
     - **Left:** recipes for a new air, exact cooking and the end of the local day still take 50 to 150 ms in one answer.
+200. **A live step does not wait for the disk to sync, and a failed sync is final [NEW].** (extends 83)
+    - A step or an advance of a live world returns when its rows are written to the log; the sync and the anchor follow on a thread (`EventStore::write_behind`). A killed program loses nothing. A machine that loses its power can lose the last steps. Every input of a controller is durable when it returns, as before, with all rows before it.
+    - A failed sync is final. A second sync of the same file can report success though the pages of the first are lost, so until the store is opened again every append is refused before it writes, and the anchor stays at the last head that was synced, also for rows handed over after the failure. Opening reads the log as after a break and writes the rows behind the anchor into a new file before the anchor passes them; if that fails the store does not open.
+    - The step whose commit is refused has been lived in memory: the world stands one refused input ahead of its log, and every later input is refused before it runs.
+    - Tests: we-core `record::behind::tests`, we-world `persist::tests::a_store_that_fails_for_good_stops_the_world_one_refused_step_ahead_of_its_log`.
+    - **Left:** a row is written before the answer, so a disk that is busy with other work can still hold a step for seconds. After a failed commit `quit` of `we serve` answers with an error and the program ends only when its input is closed.

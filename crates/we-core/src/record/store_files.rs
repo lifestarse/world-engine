@@ -40,6 +40,9 @@ impl<S: EventStore> EventStore for Shared<S> {
     fn anchor_lag(&self) -> Option<String> {
         self.0.borrow().anchor_lag()
     }
+    fn write_behind(&mut self, on: bool) {
+        self.0.borrow_mut().write_behind(on);
+    }
 }
 
 pub(super) fn io_err(e: impl core::fmt::Display) -> StoreError {
@@ -64,6 +67,15 @@ pub(super) fn put_file(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
         f.sync_all().map_err(io_err)?;
     }
     rename_synced(&tmp, path)
+}
+
+/// Writes the anchor file.
+pub(super) fn write_anchor_at(path: &Path, h: Head) -> Result<(), StoreError> {
+    let a = AnchorFile {
+        seq: h.seq.0,
+        head: h.hash.hex(),
+    };
+    put_file(path, &canon::to_canon_bytes(&a)?)
 }
 
 /// Rename `from` over `to`, then fsync the directory (best effort).
@@ -219,6 +231,8 @@ impl DirStore {
             lock: Some(lock),
             anchor_lag: None,
             anchor_read: None,
+            ahead_of_disk: false,
+            behind: None,
         };
         put_file(&s.manifest_path(), &canon::to_canon_bytes(versions)?)?;
         s.write_anchor(Head::EMPTY)?;
@@ -238,6 +252,8 @@ impl DirStore {
             lock: Some(lock),
             anchor_lag: None,
             anchor_read: None,
+            ahead_of_disk: false,
+            behind: None,
         };
         match s.recover() {
             Ok(()) => Ok(s),
@@ -258,6 +274,8 @@ impl DirStore {
             lock: None,
             anchor_lag: None,
             anchor_read: None,
+            ahead_of_disk: false,
+            behind: None,
         };
         // Before the log: a commit that ends in between moves the head past this anchor, never the anchor past the
         // head. A missing or malformed anchor stays None here and is reported by whoever asks for it.
@@ -442,6 +460,12 @@ impl DirStore {
         // Catch the anchor up if a previous anchor write failed after a durable commit.
         if let Ok(Some(a)) = self.anchor() {
             if a.seq < self.head.seq {
+                // Nobody knows whether the disk has the rows behind the anchor: a sync that failed says so only once. What
+                // was read of them is written anew.
+                for k in seg_of(a.seq)..=seg_of(self.head.seq) {
+                    let path = self.segment_path(k);
+                    put_file(&path, &std::fs::read(&path).map_err(io_err)?)?;
+                }
                 if let Err(e) = self.write_anchor(self.head) {
                     self.anchor_lag = Some(format!("anchor not written: {e}"));
                 }
