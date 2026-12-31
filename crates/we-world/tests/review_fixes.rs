@@ -5,8 +5,8 @@
 #![allow(clippy::unwrap_used)]
 mod common;
 use common::*;
-use we_contracts::control::{EntityRef, Intent, Speech, SpeechTo};
-use we_contracts::keys::SceneKey;
+use we_contracts::control::{EntityRef, Intent, Observation, Speech, SpeechTo};
+use we_contracts::keys::{ControllerId, SceneKey};
 use we_contracts::perception::SpeechText;
 use we_contracts::scales::{CastTier, EntityKind, MoveClass, SceneKind, SpeechAct, Volume};
 use we_contracts::scene::{CastRole, SceneSpec};
@@ -90,11 +90,10 @@ fn utterances_of(e: &Engine<MemStore>, scene: SceneId, who: PersonId) -> usize {
         .count()
 }
 
-#[test]
-fn a_two_person_talk_menu_has_at_least_can_min_rows() {
-    // People carry things they can draw, so the menu is longer than the default floor: the floor is raised to the cap.
+/// The first moment of a talk of two, seen by one of them under a menu of at least `can_min` and at most `can_max` rows.
+fn talk_menu(can_min: usize, can_max: usize) -> (Engine<MemStore>, ControllerId, Observation) {
     let mut cfg = EngineConfig::bare();
-    cfg.scene.can_min = we_contracts::scene::CAN_MAX;
+    (cfg.scene.can_min, cfg.scene.can_max) = (can_min, can_max);
     let mut e = Engine::genesis(WorldSeed(71), &spec(4), cfg, MemStore::new()).unwrap();
     e.run_until_decision(Span::hours(11)).unwrap();
     let p = people(&e);
@@ -105,9 +104,19 @@ fn a_two_person_talk_menu_has_at_least_can_min_rows() {
         StopReason::NeedDecision
     );
     let obs = e.observe(c).unwrap();
-    assert!(obs.menu.len() >= e.config().scene.can_min, "{:?}", obs.menu);
-    assert!(obs.menu.len() <= we_contracts::scene::CAN_MAX);
     assert_eq!(obs.menu.last().map(|m| m.verb.as_str()), Some("wait"));
+    (e, c, obs)
+}
+
+#[test]
+fn a_two_person_talk_menu_has_at_least_can_min_rows() {
+    // People carry things they can draw, so the menu is longer than the default floor: the floor is raised to the cap.
+    let most = we_contracts::scene::CAN_MAX;
+    let (e, _, obs) = talk_menu(most, most);
+    assert!(obs.menu.len() >= e.config().scene.can_min, "{:?}", obs.menu);
+    assert!(obs.menu.len() <= most, "{:?}", obs.menu);
+    // What they wear and could take off fills that menu, so nothing pads it. A floor above all their rows is padded.
+    let (mut e, c, obs) = talk_menu(8 * most, 8 * most);
     // A padding row is a safe verb and leaves the moment idle.
     let pad = obs
         .menu

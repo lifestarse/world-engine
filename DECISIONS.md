@@ -1570,3 +1570,8 @@ The owner, 2026-12-28, after live trials of entries 108 to 117: food, the dead a
     - `ItemRegistry::contents` finds what lies in each container in one pass; `Engine::exchange_at` is the part of the facts that hangs on the world alone, and `Look::around` keeps it for all acts of one look. His own body, eyes and hands are read anew for each act, and so is another place.
     - `act_drafts` does not judge what `finish_menu` would cut: a second row for the same verb and target, and more lesser rows of one verb than a menu holds. Rows of one verb weigh the same, so the first of them stay, as before.
     - Longest look in 8 days of world 21: 693 -> 38-45 ms, mean 38 -> 16; one of 184 ms in one run of three was not seen again and is not explained.
+209. **The lesser rows of a menu share the room the grave ones leave [NEW]**.
+    - What his life hangs on (arms into the hand, the care of wounds, the first he can speak to) was added on top of a menu already cut to its cap: a talk with three things to draw had 11 rows for `CAN_MAX` 8.
+    - Now the grave rows take their places first and the others get what is left, at least one: a way out. Grave rows are never cut, so with seven or more of them a menu is still longer than the cap.
+    - Expectation changed: `a_two_person_talk_menu_has_at_least_can_min_rows` asked for a padding row in a menu whose floor is its cap; what he wears and could take off fills that menu. Floor and cap are asked as before, the padding row of a menu whose floor lies above all his rows.
+    - The answers of `observe` change, no fingerprint does.

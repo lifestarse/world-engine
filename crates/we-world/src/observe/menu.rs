@@ -722,15 +722,16 @@ impl<S: EventStore> Engine<S> {
             }
         });
         drafts.sort_by_key(place);
-        // The cap is for the lesser rows: what his life hangs on stands in the menu whatever its length. Of those he could
-        // speak to only the first counts so (`build_observation` puts whom he fought first).
+        // What his life hangs on stands in the menu whatever its length, and the lesser rows share the room it leaves. Of those
+        // he could speak to only the first counts so (`build_observation` puts whom he fought first).
         let mut spoken = false;
         let (grave, mut drafts): (Vec<Draft>, Vec<Draft>) = drafts.into_iter().partition(|d| {
             let first_talk = matches!(d.verb.as_str(), "talk" | "meet") && !spoken;
             spoken |= first_talk;
             is_grave(d) || first_talk
         });
-        let cap = self.cfg.scene.can_max.max(self.cfg.scene.can_min).max(2) - 1;
+        // One of them, the way out, stands beside whatever is grave.
+        let cap = self.lesser_rows().saturating_sub(grave.len()).max(1);
         if drafts.len() > cap {
             // A way out is never cut: one retreat row and the first leave rows survive the cap.
             let mut retreats = 1;
@@ -753,7 +754,8 @@ impl<S: EventStore> Engine<S> {
                     *left -= usize::from(keep);
                     keep
                 });
-            rest.truncate(cap.saturating_sub(kept.len()));
+            kept.truncate(cap);
+            rest.truncate(cap - kept.len());
             kept.extend(rest);
             drafts = kept;
         }
