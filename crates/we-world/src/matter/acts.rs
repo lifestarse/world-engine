@@ -17,7 +17,7 @@ use we_core::record::EventStore;
 use we_core::time::{Instant, Span};
 
 /// The marks of what was heated through, and of what was not.
-pub(super) const COOKED: &str = "cooked";
+pub(crate) const COOKED: &str = "cooked";
 const UNDER: &str = "under";
 /// The mark that an act gives to what lay in the heat for too long.
 const BURNT: &str = "burnt";

@@ -733,6 +733,8 @@ pub fn run<S: EventStore>(
     input: &mut dyn BufRead,
     out: &mut dyn Write,
 ) -> Result<(), CliError> {
+    // Who drives the world waits for each answer: what the next hours need is worked out before he asks.
+    server.engine_mut().go_live();
     let ran = requests(server, input, out);
     if server.is_done() {
         return ran;
@@ -768,6 +770,7 @@ fn requests<S: EventStore>(
         if server.is_done() {
             break;
         }
+        server.engine_mut().look_ahead();
     }
     Ok(())
 }

@@ -6,9 +6,9 @@
 //! its key and of nothing else**, and its points stand at fixed hours. So it is no state, is not saved, and gives the same
 //! numbers whoever asks first.
 use super::air::{air_around, full_kpa, medium, Cell};
-use super::{add_all, fire, run_through, Laid, COOKED};
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use super::{above_traces, add_all, fire, glows, run_through, Laid, COOKED, HOT_K};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use we_contracts::env::PlacePhysics;
 use we_contracts::larder::Lot;
 use we_contracts::lump::{Grain, Lump, Shape, Stuff};
@@ -127,13 +127,10 @@ struct Point {
 struct Curve {
     /// The piece as it was laid down.
     fresh: Lump,
-    grown: Mutex<Grown>,
-}
-
-/// As far as a curve was asked for.
-struct Grown {
-    laid: Laid,
-    points: Vec<Arc<Point>>,
+    /// The piece at the last point: who has it works the next ones out, and nobody reads a known point through it.
+    laid: Mutex<Laid>,
+    /// As far as the curve was asked for.
+    points: Mutex<Vec<Arc<Point>>>,
 }
 
 fn hour_of(point: usize) -> f64 {
@@ -170,21 +167,27 @@ impl Curve {
         let around = air_around(kelvin, vapour, INDOOR_WIND_M_S, &key.air.place(), key.life);
         let laid = Laid::new(book, thing, &fresh, &around, false)?;
         Ok(Curve {
-            grown: Mutex::new(Grown {
-                laid,
-                points: Vec::new(),
-            }),
+            laid: Mutex::new(laid),
+            points: Mutex::default(),
             fresh,
         })
     }
 
+    fn points(&self) -> MutexGuard<'_, Vec<Arc<Point>>> {
+        self.points.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn point(&self, book: &Book, i: usize) -> Result<Arc<Point>, LawsError> {
         let i = i.min(MOST_POINTS);
-        let mut g = self.grown.lock().unwrap_or_else(PoisonError::into_inner);
-        while g.points.len() <= i {
-            let hours = hour_of(g.points.len()) as i64;
-            g.laid.world.run_to(Span::hours(hours).as_ms())?;
-            let (lump, gained) = g.laid.clone().take_out(book, &self.fresh)?;
+        if let Some(known) = self.points().get(i) {
+            return Ok(known.clone());
+        }
+        let mut laid = self.laid.lock().unwrap_or_else(PoisonError::into_inner);
+        // Only who has the piece adds points.
+        let known = self.points().len();
+        for n in known..=i {
+            laid.world.run_to(Span::hours(hour_of(n) as i64).as_ms())?;
+            let (lump, gained) = laid.clone().take_out(book, &self.fresh)?;
             let per = self.fresh.kg();
             let shares = |s: &Stuff| -> BTreeMap<String, f64> {
                 s.iter().map(|(k, x)| (k.clone(), x.kg() / per)).collect()
@@ -194,9 +197,9 @@ impl Curve {
                 gained: shares(&gained),
                 germs: germ_share(&lump),
             };
-            g.points.push(Arc::new(point));
+            self.points().push(Arc::new(point));
         }
-        g.points
+        self.points()
             .get(i)
             .cloned()
             .ok_or_else(|| LawsError::why("a curve has no such point"))
@@ -244,10 +247,7 @@ impl Between<'_> {
     /// hangs on who runs. A fault is told by who reads the point.
     fn grow(&self, i: usize) {
         let i = i.min(MOST_POINTS);
-        let lacks = |c: &&Arc<Curve>| {
-            let grown = c.grown.lock().unwrap_or_else(PoisonError::into_inner);
-            grown.points.len() <= i
-        };
+        let lacks = |c: &&Arc<Curve>| c.points().len() <= i;
         let short: Vec<&Arc<Curve>> = self.curves.iter().map(|(_, c)| c).filter(lacks).collect();
         if let Some((_, others)) = short.split_first().filter(|(_, o)| !o.is_empty()) {
             std::thread::scope(|scope| {
@@ -390,15 +390,31 @@ pub(super) fn run_lot(
     from: Instant,
     cells: &[Cell],
 ) -> Result<(Lump, Stuff), LawsError> {
+    let (share, part) = part_of(lot);
+    let (next, gained) = run_through(book, thing, &part, from, cells)?;
+    whole_of(lot, share, &part, next, gained)
+}
+
+/// The part of a lot that is run for the whole, and its share.
+fn part_of(lot: &Lot) -> (f64, Lump) {
     let kg = lot.lump.kg();
     let share = if kg > MOST_RUN_KG {
         MOST_RUN_KG / kg
     } else {
         1.0
     };
-    let part = pieces_of(lot, share);
+    (share, pieces_of(lot, share))
+}
+
+/// What becomes of a lot when this becomes of a part of it.
+fn whole_of(
+    lot: &Lot,
+    share: f64,
+    part: &Lump,
+    next: Lump,
+    mut gained: Stuff,
+) -> Result<(Lump, Stuff), LawsError> {
     let skin_m2 = part.shape.skin_m2;
-    let (next, mut gained) = run_through(book, thing, &part, from, cells)?;
     // What burnt has less skin, and each of its pieces too.
     let burnt = if skin_m2 > 0.0 {
         next.shape.skin_m2 / skin_m2
@@ -430,6 +446,71 @@ pub(super) fn run_lot(
     Ok((out, gained))
 }
 
+/// All pieces of a lot over a fire that does not set them alight, run on bit by bit: cutting a run changes no bit of it.
+struct Along {
+    laid: Option<Laid>,
+    ms: i64,
+}
+
+impl Along {
+    fn new(of: &KernelMatter, lot: &Lot, around: &Around) -> Along {
+        let (_, part) = part_of(lot);
+        let calm = !(glows(&part) || part.dry_kg() > 0.0 && around.kelvin > HOT_K)
+            && !above_traces(&part.stuff).0.is_empty();
+        let laid = calm.then(|| Laid::new(&of.book, &of.lump, &part, around, false).ok());
+        Along {
+            laid: laid.flatten(),
+            ms: 0,
+        }
+    }
+
+    /// On to so many seconds from the beginning. What goes wrong here goes wrong again for who runs it all at once.
+    fn run_to(&mut self, seconds: f64) {
+        let Ok(to) = Span::from_seconds_f64(seconds).map(Span::as_ms) else {
+            return;
+        };
+        if self
+            .laid
+            .as_mut()
+            .is_some_and(|l| l.world.run_to(to).is_err())
+        {
+            self.laid = None;
+        }
+        self.ms = to;
+    }
+}
+
+/// A lot that is over the fire already, for who cooks it next.
+struct Begun {
+    lot: Lot,
+    way: String,
+    air: RoomAir,
+    ms: i64,
+    laid: Laid,
+}
+
+impl Begun {
+    /// The lot after `ms` over the fire, as `run_lot` gives it.
+    fn finish(mut self, book: &Arc<Book>, ms: i64) -> Result<(Lump, Stuff), LawsError> {
+        let (share, part) = part_of(&self.lot);
+        self.laid.world.run_to(ms)?;
+        let (next, more) = self.laid.take_out(book, &part)?;
+        let mut gained = Stuff::new();
+        add_all(&mut gained, &more);
+        whole_of(&self.lot, share, &part, next, gained)
+    }
+}
+
+/// Runs both at once.
+fn beside<A, B: Send>(one: impl FnOnce() -> A, other: impl FnOnce() -> B + Send) -> (A, B) {
+    std::thread::scope(|scope| {
+        let other = scope.spawn(other);
+        let one = one();
+        let other = other.join();
+        (one, other.unwrap_or_else(|e| std::panic::resume_unwind(e)))
+    })
+}
+
 /// The key of a burning: what of a kg is left after so many minutes.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct BurntKey {
@@ -453,12 +534,26 @@ struct Left {
     skin: f64,
 }
 
+/// What became of a lot in these cells. Who asks while another works it out waits for him.
+struct Exact {
+    lot: Lot,
+    cells: Vec<(RoomAir, Span)>,
+    fate: OnceLock<Result<Fate, String>>,
+}
+
+/// So many exact answers are kept: those of the lots that one household deals with at a few instants.
+const MOST_EXACT: usize = 128;
+
 /// The kernel behind the trait that the simulation asks. It has the book and the thing `lump` of the described world.
 pub(crate) struct KernelMatter {
     book: Arc<Book>,
     lump: Thing,
     curves: Mutex<BTreeMap<CurveKey, Arc<Curve>>>,
     burnt: Mutex<BTreeMap<BurntKey, Arc<Left>>>,
+    /// The last exact answers, the newest behind. Each is a function of its question alone.
+    exact: Mutex<VecDeque<Arc<Exact>>>,
+    /// What `seconds_to` was asked last.
+    begun: Mutex<Option<Begun>>,
 }
 
 impl KernelMatter {
@@ -468,17 +563,19 @@ impl KernelMatter {
             lump,
             curves: Mutex::default(),
             burnt: Mutex::default(),
+            exact: Mutex::default(),
+            begun: Mutex::default(),
         }
     }
 
     fn curve(&self, key: CurveKey) -> Result<Arc<Curve>, LawsError> {
-        let mut all = self.curves.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(known) = all.get(&key) {
+        let all = || self.curves.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = all().get(&key) {
             return Ok(known.clone());
         }
+        // Laid down with the table open to others: whoever is first, the piece is the same.
         let new = Arc::new(Curve::new(&self.book, &self.lump, &key)?);
-        all.insert(key, new.clone());
-        Ok(new)
+        Ok(all().entry(key).or_insert(new).clone())
     }
 
     /// The curves around an air. None: no curve tells this lot.
@@ -597,6 +694,33 @@ impl KernelMatter {
         })
     }
 
+    /// Runs a lot through its cells by the kernel (`keep_exactly`).
+    fn run_cells(&self, lot: &Lot, cells: &[(RoomAir, Span)]) -> Result<Fate, String> {
+        let from = lot.lump.aged_to;
+        let mut until = from;
+        let mut rows = Vec::with_capacity(cells.len());
+        for (air, long) in cells {
+            if !(*long > Span::ZERO) {
+                continue;
+            }
+            until = until + *long;
+            rows.push(Cell {
+                until,
+                around: air_around(air.kelvin, air.vapour_kpa, air.wind, &air.place, air.life),
+            });
+        }
+        let run = run_lot(&self.book, &self.lump, lot, from, &rows);
+        let (lump, gained) = run.map_err(|e| e.to_string())?;
+        Ok(Fate {
+            lump: Lump {
+                aged_to: until,
+                ..lump
+            },
+            along_h: None,
+            gained,
+        })
+    }
+
     /// What lies around in a way of cooking.
     fn over(&self, way: &str, air: &RoomAir) -> Result<Around, String> {
         let row = makeup::data().media.get(way);
@@ -675,29 +799,25 @@ impl MatterOracle for KernelMatter {
     }
 
     fn keep_exactly(&self, lot: &Lot, cells: &[(RoomAir, Span)]) -> Result<Fate, String> {
-        let from = lot.lump.aged_to;
-        let mut until = from;
-        let mut rows = Vec::with_capacity(cells.len());
-        for (air, long) in cells {
-            if !(*long > Span::ZERO) {
-                continue;
+        let row = {
+            let mut all = self.exact.lock().unwrap_or_else(PoisonError::into_inner);
+            let known = all.iter().find(|e| e.cells == cells && e.lot == *lot);
+            if let Some(known) = known {
+                known.clone()
+            } else {
+                let new = Arc::new(Exact {
+                    lot: lot.clone(),
+                    cells: cells.to_vec(),
+                    fate: OnceLock::new(),
+                });
+                all.push_back(new.clone());
+                if all.len() > MOST_EXACT {
+                    all.pop_front();
+                }
+                new
             }
-            until = until + *long;
-            rows.push(Cell {
-                until,
-                around: air_around(air.kelvin, air.vapour_kpa, air.wind, &air.place, air.life),
-            });
-        }
-        let run = run_lot(&self.book, &self.lump, lot, from, &rows);
-        let (lump, gained) = run.map_err(|e| e.to_string())?;
-        Ok(Fate {
-            lump: Lump {
-                aged_to: until,
-                ..lump
-            },
-            along_h: None,
-            gained,
-        })
+        };
+        row.fate.get_or_init(|| self.run_cells(lot, cells)).clone()
     }
 
     /// The lot keeps its stamp: it is cooked at the instant to which it is worked out, and who cooks counts the time. What
@@ -713,7 +833,21 @@ impl MatterOracle for KernelMatter {
             until: from + long,
             around,
         }];
-        let run = run_lot(&self.book, &self.lump, lot, from, &cells);
+        let begun = {
+            let mut begun = self.begun.lock().unwrap_or_else(PoisonError::into_inner);
+            let is_it = |b: &mut Begun| {
+                long > Span::ZERO
+                    && b.ms <= long.as_ms()
+                    && b.way == way
+                    && b.air == *air
+                    && b.lot == *lot
+            };
+            begun.take_if(is_it)
+        };
+        let run = match begun {
+            Some(b) => b.finish(&self.book, long.as_ms()),
+            None => run_lot(&self.book, &self.lump, lot, from, &cells),
+        };
         let (lump, gained) = run.map_err(|e| e.to_string())?;
         Ok(Fate {
             lump,
@@ -747,9 +881,12 @@ impl MatterOracle for KernelMatter {
             let (seen, _) = to.clone().take_out(&self.book, &one).ok()?;
             Some((to, seen.kelvin.is_some_and(|k| k >= aim)))
         };
+        // Who asks how long it takes cooks it so long next (`heat`). All pieces go along behind the guesses, as far as is sure.
+        let mut along = Along::new(self, lot, &around);
         let (mut low, mut high) = (0.0, FIRST_S);
         loop {
-            let (to, hot) = hot_after(&near, high)?;
+            let (made, _) = beside(|| hot_after(&near, high), || along.run_to(low));
+            let (to, hot) = made?;
             if hot {
                 break;
             }
@@ -761,15 +898,47 @@ impl MatterOracle for KernelMatter {
             high = (2.0 * high).min(MOST_COOKED_S);
         }
         while high - low > FIND_S {
-            let middle = 0.5 * (low + high);
-            let (to, hot) = hot_after(&near, middle)?;
-            if hot {
-                high = middle;
-            } else {
-                near = to;
-                low = middle;
+            // All guesses that begin at `near`, each half way below the one before: side by side, and read as if one after the
+            // other were made, up to the first that is too short.
+            let mut guesses = Vec::new();
+            let mut last = high;
+            while last - low > FIND_S {
+                last = 0.5 * (low + last);
+                guesses.push(last);
+            }
+            let run = || {
+                std::thread::scope(|scope| {
+                    let guess = |s: f64| {
+                        scope.spawn({
+                            let (near, hot_after) = (&near, &hot_after);
+                            move || hot_after(near, s)
+                        })
+                    };
+                    let runs: Vec<_> = guesses.iter().map(|s| guess(*s)).collect();
+                    let all = runs.into_iter().map(|run| run.join().ok().flatten());
+                    all.collect::<Vec<_>>()
+                })
+            };
+            let (made, _) = beside(run, || along.run_to(low));
+            for (middle, made) in guesses.into_iter().zip(made) {
+                let (to, hot) = made?;
+                if hot {
+                    high = middle;
+                } else {
+                    near = to;
+                    low = middle;
+                    break;
+                }
             }
         }
+        let begun = along.laid.map(|laid| Begun {
+            lot: lot.clone(),
+            way: way.to_string(),
+            air: *air,
+            ms: along.ms,
+            laid,
+        });
+        *self.begun.lock().unwrap_or_else(PoisonError::into_inner) = begun;
         Some(high)
     }
 

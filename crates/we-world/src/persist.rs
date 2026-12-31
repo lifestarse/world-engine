@@ -135,6 +135,7 @@ impl<S: EventStore> Engine<S> {
             thrown_at: BTreeMap::new(),
             described: None,
             seen: Default::default(),
+            ahead: None,
         };
         e.or.cfg = e.cfg.sim.clone();
         e.load_snapshot(snap).map_err(LoadError::Snapshot)?;

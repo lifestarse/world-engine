@@ -1,0 +1,481 @@
+//! \[NEW\] What the next hours will ask of the world, worked out before anybody waits for the answer.
+//!
+//! Only questions whose answer is a function of the question alone are asked here: the curves by which food ages, the disasters
+//! of a day, the countries of a year. They fill the tables of those who answer them. Nothing of it is stored in the state, so a
+//! world that looks ahead and one that does not are the same to the last bit; the one answers sooner. Who drives a world live
+//! (`we serve`) switches it on, a long run has nobody who waits.
+use crate::engine::Engine;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use we_contracts::effect::{FoodAt, Party};
+use we_contracts::env::PlacePhysics;
+use we_contracts::larder::Lot;
+use we_contracts::lump::Lump;
+use we_contracts::makeup;
+use we_core::id::{PersonId, PlaceId, SiteId};
+use we_core::record::EventStore;
+use we_core::sched::Lod;
+use we_core::time::{Instant, Span};
+use we_hazards::cataclysm::{years_of, Detail, Shelter};
+use we_sim::oracles::{Fate, MatterOracle, RoomAir};
+use we_sim::state::ControlKind;
+
+/// How often it looks, and how far: twice as far, so that what it finds is there before it is asked for.
+const EVERY: Span = Span(3_600_000);
+const FAR: Span = Span(2 * 3_600_000);
+/// Days on foot around a settlement for which its neighbours are asked. The question matters, not the answer: it brings the
+/// countries to their year.
+const NEAR_D: f64 = 1.0;
+
+/// So many looks at the weather of a year find all its months.
+const YEAR_PARTS: i64 = 24;
+
+/// Threads for the food of the driven households.
+const MEAL_HANDS: usize = 3;
+
+pub(crate) type Errand = Box<dyn FnOnce() + Send>;
+
+/// How far a live world has looked.
+#[derive(Default)]
+pub(crate) struct Ahead {
+    /// When it looked last; None: not yet.
+    at: Option<Instant>,
+    /// The end of the last local day of each settlement whose disasters were asked for.
+    days: BTreeMap<SiteId, Instant>,
+    /// The errands of the last look still run.
+    busy: Arc<AtomicBool>,
+    /// The food that was worked out for the next acts of the driven households: whose, up to when, and how it stood.
+    meals: Vec<Meal>,
+}
+
+/// A larder, the instant of an act, and the stamp and the pieces of each lot.
+type Meal = (PersonId, Instant, Vec<(Instant, f64)>);
+
+/// Notes what is asked of the laws of matter and answers nothing.
+#[derive(Default)]
+struct Noted(Mutex<Vec<(Lot, Vec<(RoomAir, Span)>)>>);
+
+impl MatterOracle for Noted {
+    fn keep(&self, _: &Lot, _: &RoomAir, _: Span) -> Result<Fate, String> {
+        Err(String::new())
+    }
+    fn keep_exactly(&self, lot: &Lot, cells: &[(RoomAir, Span)]) -> Result<Fate, String> {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.push((lot.clone(), cells.to_vec()));
+        Err(String::new())
+    }
+    fn heat(&self, _: &Lot, _: &str, _: &RoomAir, _: f64) -> Result<Fate, String> {
+        Err(String::new())
+    }
+    fn seconds_to(&self, _: &Lot, _: &str, _: &RoomAir, _: f64) -> Option<f64> {
+        None
+    }
+    fn burnt(&self, _: &Lot, _: &PlacePhysics, _: Span) -> Result<Fate, String> {
+        Err(String::new())
+    }
+}
+
+impl Ahead {
+    fn is_due(&self, now: Instant) -> bool {
+        // After a rollback the last look lies ahead.
+        let fresh = |at: Instant| at <= now && now.since(at) < EVERY;
+        !self.at.is_some_and(fresh) && !self.busy.load(Ordering::Acquire)
+    }
+}
+
+/// Lets go of the mark also when an errand panics.
+struct Busy(Arc<AtomicBool>);
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Runs errands on so many threads.
+pub(crate) fn run_errands(errands: Vec<Errand>, hands: usize) {
+    let next = Mutex::new(errands.into_iter());
+    let turn = || loop {
+        let errand = next.lock().unwrap_or_else(PoisonError::into_inner).next();
+        match errand {
+            Some(errand) => errand(),
+            None => return,
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 1..hands {
+            s.spawn(turn);
+        }
+        turn();
+    });
+}
+
+/// Runs errands on threads of their own, then `done`. Without a thread the world works it out when it is asked.
+fn send(errands: Vec<Errand>, hands: usize, done: impl FnOnce() + Send + 'static) {
+    if errands.is_empty() {
+        return done();
+    }
+    let run = move || {
+        run_errands(errands, hands);
+        done();
+    };
+    drop(std::thread::Builder::new().name("ahead".into()).spawn(run));
+}
+
+/// A new helping of the same food, raw or cooked.
+fn helping(lot: &Lot, cooked: bool, kelvin: f64, at: Instant) -> Option<Lot> {
+    let kg = makeup::of(lot.spec.as_str())?.unit_kg?;
+    let mut lump = Lump::of_spec(lot.spec.as_str(), kg, Some(kelvin), at)?;
+    if cooked {
+        lump.marks.insert(crate::matter::COOKED.to_string());
+    }
+    Some(Lot {
+        spec: lot.spec.clone(),
+        pieces: 1.0,
+        lump,
+        along_h: None,
+    })
+}
+
+impl<S: EventStore> Engine<S> {
+    /// From now on the world looks ahead (`look_ahead`), and it has looked once when this returns.
+    pub fn go_live(&mut self) {
+        let mut ahead = Ahead::default();
+        let (now, cores) = (self.st.now, cores());
+        let mut errands = self.food_ahead(now);
+        errands.extend(self.days_ahead(now, &mut ahead.days));
+        run_errands(errands, cores);
+        self.ask_countries();
+        self.ask_year();
+        ahead.at = Some(now);
+        self.ahead = Some(ahead);
+    }
+
+    /// Asks beforehand what the next hours will need, on threads of its own. Costs nothing between two looks, or when nobody
+    /// drives the world live.
+    pub fn look_ahead(&mut self) {
+        if let Some(mut ahead) = self.ahead.take() {
+            let errands = self.meals_ahead(&mut ahead.meals);
+            self.ahead = Some(ahead);
+            send(errands, MEAL_HANDS, || ());
+        }
+        let now = self.st.now;
+        let Some(mut ahead) = self.ahead.take_if(|a| a.is_due(now)) else {
+            return;
+        };
+        let mut errands = self.food_ahead(now);
+        errands.extend(self.days_ahead(now, &mut ahead.days));
+        ahead.at = Some(now);
+        let busy = Busy(ahead.busy.clone());
+        busy.0.store(true, Ordering::Release);
+        self.ahead = Some(ahead);
+        // Half of the cores stay with who draws the world.
+        let hands = (cores() / 2).max(1);
+        send(errands, hands, move || drop(busy));
+    }
+
+    /// The food of a driven household is worked out lot by lot, not by curves. When its people act next is known, and what of
+    /// it they will find then is worked out before. `done`: what the last look asked for.
+    fn meals_ahead(&mut self, done: &mut Vec<Meal>) -> Vec<Errand> {
+        let Some(laws) = self.or.matter.clone() else {
+            return Vec::new();
+        };
+        let (now, st) = (self.st.now, &self.st);
+        let head = |id| we_sim::household::purse_head(st, id).unwrap_or(id);
+        let driven = st.people.iter();
+        let driven = driven.filter(|(_, p)| matches!(p.control, ControlKind::External(_)));
+        let heads: BTreeSet<PersonId> = driven.map(|(id, _)| head(id)).collect();
+        if heads.is_empty() {
+            return Vec::new();
+        }
+        let mut meals = Vec::new();
+        for of in heads {
+            let members = st.people.iter().filter(|(id, _)| head(*id) == of);
+            let members: Vec<_> = members.collect();
+            let acts = members
+                .iter()
+                .map(|(_, p)| Instant::at_minute(p.plan.busy_until));
+            let near = |t: &Instant| *t > now && *t <= now + FAR;
+            let next = acts.filter(near).min();
+            // At the end of the local day all food at home is gone through.
+            let site = members.first().and_then(|(_, p)| st.sites.get(p.core.site));
+            let end = site.and_then(|s| s.clock(st.epoch).days_between(now, now + FAR).next());
+            let ends = next.into_iter().chain(end.map(|(_, t)| t).filter(near));
+            for next in ends.collect::<BTreeSet<_>>() {
+                for (id, p) in &members {
+                    let old = p.econ.larder.0.iter().filter(|l| l.lump.aged_to < next);
+                    let old: Vec<_> = old.map(|l| (l.lump.aged_to, l.pieces)).collect();
+                    if !old.is_empty() {
+                        meals.push((*id, next, old));
+                    }
+                }
+            }
+        }
+        if meals == *done {
+            return Vec::new();
+        }
+        // The simulation itself says what it will ask: here it asks one who only notes it.
+        let noted = Arc::new(Noted::default());
+        self.or.matter = Some(noted.clone());
+        for (id, next, _) in &meals {
+            let at = FoodAt::Of(Party::Person(*id));
+            let lots = self.st.people.get(*id).map(|p| &p.econ.larder.0);
+            for lot in lots
+                .into_iter()
+                .flatten()
+                .filter(|l| l.lump.aged_to < *next)
+            {
+                let _ = we_sim::larder::lot_at(&self.st, &self.or, at, lot, *next);
+            }
+        }
+        self.or.matter = Some(laws.clone());
+        *done = meals;
+        let asked = std::mem::take(&mut *noted.0.lock().unwrap_or_else(PoisonError::into_inner));
+        let one = |(lot, cells): (Lot, Vec<(RoomAir, Span)>)| -> Errand {
+            let laws = laws.clone();
+            Box::new(move || drop(laws.keep_exactly(&lot, &cells)))
+        };
+        asked.into_iter().map(one).collect()
+    }
+
+    /// The settlements that are lived in day by day.
+    fn lived_in(&self) -> BTreeSet<SiteId> {
+        let sites = self.st.sites.iter();
+        let lived = sites.filter(|(_, s)| s.lod != Lod::Statistical);
+        lived.map(|(id, _)| id).collect()
+    }
+
+    /// All food in larders and on stalls ages up to now and up to `FAR` from now, and so does a new helping of it, raw and
+    /// cooked, in the same air.
+    fn food_ahead(&self, now: Instant) -> Vec<Errand> {
+        let Some(laws) = &self.or.matter else {
+            return Vec::new();
+        };
+        let lived = self.lived_in();
+        let stalls = self.st.sites.iter();
+        let stalls = stalls.map(|(id, s)| (id, None, &s.market.larder));
+        let homes = self.st.people.iter();
+        let homes = homes.map(|(_, p)| (p.core.site, p.ext.home, &p.econ.larder));
+        let mut airs: BTreeMap<(SiteId, Option<PlaceId>, Instant), _> = BTreeMap::new();
+        let mut out: Vec<Errand> = Vec::new();
+        for (site, home, larder) in stalls.chain(homes) {
+            if larder.is_empty() || !lived.contains(&site) {
+                continue;
+            }
+            for end in [now, now + FAR] {
+                let mut air = |from: Instant| {
+                    let middle = from + Span::ms(end.since(from).as_ms() / 2);
+                    *airs.entry((site, home, middle)).or_insert_with(|| {
+                        we_sim::sky::room_air(&self.st, &self.or, site, home, middle)
+                    })
+                };
+                let mut lots = Vec::new();
+                let mut kinds = BTreeSet::new();
+                for lot in &larder.0 {
+                    let from = lot.lump.aged_to;
+                    if let Some(air) = air(from).filter(|_| from < end) {
+                        lots.push((lot.clone(), air, end.since(from)));
+                    }
+                    if end > now && kinds.insert(&lot.spec) {
+                        let Some(air) = air(now) else { continue };
+                        let new = [false, true].map(|c| helping(lot, c, air.kelvin, now));
+                        lots.extend(new.into_iter().flatten().map(|l| (l, air, FAR)));
+                    }
+                }
+                let laws = laws.clone();
+                out.push(Box::new(move || {
+                    for (lot, air, long) in &lots {
+                        // Who really asks tells what is wrong.
+                        let _ = laws.keep(lot, air, *long);
+                    }
+                }));
+            }
+        }
+        out
+    }
+
+    /// The disasters of the local day that runs in each settlement: they are settled at its end. `asked`: the days asked for
+    /// already.
+    fn days_ahead(&self, now: Instant, asked: &mut BTreeMap<SiteId, Instant>) -> Vec<Errand> {
+        let Some(schedule) = &self.or.cataclysm else {
+            return Vec::new();
+        };
+        let epoch = self.st.epoch;
+        let mut out: Vec<Errand> = Vec::new();
+        for id in self.lived_in() {
+            let Some(s) = self.st.sites.get(id) else {
+                continue;
+            };
+            let len = s.local_day.len;
+            let Some((_, end)) = s.clock(epoch).days_between(now, now + len + EVERY).next() else {
+                continue;
+            };
+            let Some(ground) = s.hazard_site.as_ref().map(|h| h.query_site()) else {
+                continue;
+            };
+            if asked.insert(id, end) == Some(end) {
+                continue;
+            }
+            let (schedule, lat, lon) = (schedule.clone(), s.lat, s.lon);
+            let from = years_of(&epoch, end - len).max(0.0);
+            let to = years_of(&epoch, end);
+            out.push(Box::new(move || {
+                let open = Shelter::default();
+                let _ = schedule.day_at(lat, lon, from, to, Detail::Near, &open, ground);
+            }));
+        }
+        out
+    }
+
+    /// The weather of a year where fields are: the harvests of the people around are told by it on the first day of trade.
+    /// On this thread, for the weather is not made for several.
+    fn ask_year(&self) {
+        let Some(weather) = &self.or.weather else {
+            return;
+        };
+        let model = self.or.model.as_ref();
+        let year_s = model.map_or(self.or.bare.year_s, |m| m.sky.year_s());
+        let part = Span::ms((year_s * 1000.0 / YEAR_PARTS as f64) as i64);
+        for site in self.lived_in() {
+            let site = self.st.sites.get(site);
+            for s in site
+                .into_iter()
+                .filter(|s| s.ground.contains(&we_society::geo::Ground::Field))
+            {
+                // The year that runs began at most a year ago.
+                for i in -YEAR_PARTS..YEAR_PARTS {
+                    let _ = weather.at(s.lat, s.lon, self.st.now + part * i);
+                }
+            }
+        }
+    }
+
+    /// Brings the countries to the running year.
+    fn ask_countries(&self) {
+        let site = self.lived_in().first().copied();
+        if let Some((polity, site)) = self.or.polity.as_ref().zip(site) {
+            // Who really asks tells what is wrong.
+            let _ = polity.near(site, self.st.now.year(), NEAR_D);
+        }
+    }
+}
+
+pub(crate) fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::ControlMode;
+    use crate::dispatch::tests::tell_laws;
+    use we_contracts::keys::SpecKey;
+    use we_contracts::lump::Lump;
+    use we_contracts::makeup;
+    use we_core::record::MemStore;
+
+    /// Two people with food at home, one of them driven, under the shipped laws of matter.
+    fn home(live: bool) -> Engine<MemStore> {
+        let mut spec: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 2;
+        let bare = crate::config::EngineConfig::bare();
+        let seed = we_core::id::WorldSeed(7);
+        let mut e = Engine::genesis(seed, &spec, bare, MemStore::new()).unwrap();
+        tell_laws(&mut e);
+        let who: Vec<PersonId> = e.st.people.iter().map(|(id, _)| id).collect();
+        let now = e.st.now;
+        for id in &who {
+            we_sim::larder::start(&mut e.st, &e.or, *id, now);
+        }
+        assert!(e.st.people.iter().any(|(_, p)| !p.econ.larder.0.is_empty()));
+        if live {
+            e.go_live();
+        }
+        e.attach(who[0], ControlMode::External).unwrap();
+        e
+    }
+
+    #[test]
+    fn who_looks_ahead_lives_the_same_world() {
+        let lived = |live| {
+            let mut e = home(live);
+            for _ in 0..90 {
+                e.advance(Span::minutes(2)).unwrap();
+                e.look_ahead();
+            }
+            assert_eq!(e.ahead.is_some(), live);
+            e.fingerprint().unwrap()
+        };
+        assert_eq!(lived(true), lived(false));
+    }
+
+    #[test]
+    fn a_lot_over_the_fire_beside_the_search_for_its_time_comes_out_the_same() {
+        let e = home(false);
+        let site = e.st.sites.iter().next().unwrap().0;
+        let air = we_sim::sky::room_air(&e.st, &e.or, site, None, e.st.now).unwrap();
+        let mut cooked = 0;
+        for (spec, kg, pieces) in [
+            ("groceries", 1.5, 3.0),
+            ("groceries", 0.5, 1.0),
+            ("grain", 60.0, 150.0),
+        ] {
+            let unit = makeup::of(spec).and_then(|m| m.unit_kg).unwrap_or(1.0);
+            let one = Lump::of_spec(spec, unit, None, e.st.now).unwrap();
+            let mut lump = Lump::of_spec(spec, kg, Some(air.kelvin), e.st.now).unwrap();
+            lump.shape = one.shape;
+            let lot = Lot {
+                spec: SpecKey::new(spec).unwrap(),
+                pieces,
+                lump,
+                along_h: None,
+            };
+            for way in makeup::data().media.keys() {
+                let (port, other) = (e.matter_port().unwrap(), e.matter_port().unwrap());
+                let Some(s) = port.seconds_to(&lot, way, &air, 345.0).filter(|s| *s > 0.0) else {
+                    continue;
+                };
+                let beside = port.heat(&lot, way, &air, s).unwrap();
+                assert_eq!(
+                    beside,
+                    other.heat(&lot, way, &air, s).unwrap(),
+                    "{spec} {way}"
+                );
+                // Asked again, and for another time.
+                assert_eq!(
+                    beside,
+                    port.heat(&lot, way, &air, s).unwrap(),
+                    "{spec} {way}"
+                );
+                assert_eq!(port.seconds_to(&lot, way, &air, 345.0), Some(s));
+                let short = port.heat(&lot, way, &air, 0.5 * s).unwrap();
+                assert_eq!(
+                    short,
+                    other.heat(&lot, way, &air, 0.5 * s).unwrap(),
+                    "{spec} {way}"
+                );
+                cooked += 1;
+            }
+        }
+        assert!(cooked >= 3, "{cooked}");
+    }
+
+    #[test]
+    fn an_exact_answer_is_the_same_whoever_asked_first() {
+        let e = home(false);
+        let site = e.st.sites.iter().next().unwrap().0;
+        let air = we_sim::sky::room_air(&e.st, &e.or, site, None, e.st.now).unwrap();
+        let lots = e.st.people.iter().flat_map(|(_, p)| p.econ.larder.0.iter());
+        let (port, other) = (e.matter_port().unwrap(), e.matter_port().unwrap());
+        for lot in lots.take(4) {
+            let cells = [(air, Span::minutes(50))];
+            let asked = std::thread::scope(|s| {
+                let runs = [0, 1].map(|_| s.spawn(|| port.keep_exactly(lot, &cells)));
+                runs.map(|r| r.join().unwrap().unwrap())
+            });
+            let alone = other.keep_exactly(lot, &cells).unwrap();
+            assert_eq!(asked, [alone.clone(), alone]);
+        }
+    }
+}

@@ -19,6 +19,7 @@
 #![allow(clippy::nonminimal_bool)]
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+mod ahead;
 pub mod config;
 pub mod control;
 pub mod described;

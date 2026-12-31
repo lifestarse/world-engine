@@ -392,6 +392,8 @@ pub struct Engine<S: EventStore> {
     /// The lumps worked out for the present instant (`crate::matter`). A pure function of the state: never serialized, emptied at a
     /// load and whenever the clock moves on.
     pub(crate) seen: Mutex<crate::matter::SeenNow>,
+    /// How far a live world has looked (`crate::ahead`); None: nobody drives it live. Never serialized.
+    pub(crate) ahead: Option<crate::ahead::Ahead>,
 }
 
 /// The named files of `crates/` as embedded tables.
@@ -543,6 +545,7 @@ impl<S: EventStore> Engine<S> {
             thrown_at: BTreeMap::new(),
             described: None,
             seen: Default::default(),
+            ahead: None,
         };
         if let Some(model) = e.derived.model.clone() {
             let rec = model.materialized();

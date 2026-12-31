@@ -12,8 +12,7 @@ pub(crate) mod air;
 pub(crate) mod fire;
 pub(crate) mod port;
 
-pub(crate) use acts::Heated;
-use acts::COOKED;
+pub(crate) use acts::{Heated, COOKED};
 
 use crate::described::{LawFile, TOLERANCE};
 use crate::dispatch::MASS_EPS_KG;
@@ -798,7 +797,7 @@ impl<S: EventStore> Engine<S> {
                 sniff: sniff.flatten(),
             });
         }
-        if jobs.len() < 2 {
+        if jobs.is_empty() {
             return;
         }
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
