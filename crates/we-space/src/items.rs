@@ -303,6 +303,16 @@ impl ItemRegistry {
             .filter(|i| i.at.container() == Some(container))
             .collect()
     }
+    /// \[NEW\] What lies directly in each container, sorted by id: `inside` for all of them in one pass.
+    pub fn contents(&self) -> BTreeMap<ItemId, Vec<&Item>> {
+        let mut all: BTreeMap<ItemId, Vec<&Item>> = BTreeMap::new();
+        for i in self.items.values() {
+            if let Some(c) = i.at.container() {
+                all.entry(c).or_default().push(i);
+            }
+        }
+        all
+    }
     /// Does a thing at this location lie in `container`, at any depth?
     fn within(&self, at: &ItemAt, container: ItemId) -> bool {
         let mut at = at;
@@ -1501,6 +1511,11 @@ mod tests {
             (None, None, None)
         );
         assert!((r.contents_kg(a) - 1.0).abs() < 1e-12);
+        // one pass finds what `inside` finds for each
+        let all = r.contents();
+        for id in [a, b, knife] {
+            assert_eq!(all.get(&id).cloned().unwrap_or_default(), r.inside(id));
+        }
         // so does a container that is gone
         r.get_mut(knife).unwrap().at = ItemAt::In {
             container: ItemId(424_242),

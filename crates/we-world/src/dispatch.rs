@@ -611,7 +611,7 @@ mod long_act_tests;
 
 mod free_acts;
 use free_acts::*;
-use judge_free::{note, Gaps, ReadyAct};
+use judge_free::{note, Gaps, ReadyAct, See};
 pub(crate) use social_way::{is_fight_move, ActTerms, ActWay, PURSUE};
 
 mod care;

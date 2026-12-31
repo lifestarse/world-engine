@@ -58,6 +58,8 @@ pub(crate) struct StageAsk<'a> {
     /// For the social families: what was agreed on, and whether `act_way` wants the typed engine.
     pub terms: &'a super::ActTerms,
     pub stage: bool,
+    /// What an exchange finds around him, when he weighs many acts at once.
+    pub around: Option<&'a super::judge_free::Around>,
 }
 
 /// Why an act was not staged (the detail of the `world.acts.typed` gap).
@@ -388,8 +390,7 @@ impl<S: EventStore> Engine<S> {
         };
         let of = |m: &we_acts_social::family::SocialFamily| &we_acts::ActFamily::id(m) == fid;
         if let Some(idx) = reg.social.iter().position(of) {
-            let (step_s, terms, stage) = (ask.step_s, ask.terms, ask.stage);
-            return self.stage_social(reg, idx, person, af, facts, step_s, terms, stage, gaps);
+            return self.stage_social(reg, idx, ask, af, facts, gaps);
         }
         let Some((idx, typed)) = typed else {
             return Staged::No;

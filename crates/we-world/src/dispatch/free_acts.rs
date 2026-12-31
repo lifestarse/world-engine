@@ -692,9 +692,14 @@ impl<S: EventStore> Engine<S> {
         let sleeps = |p: &we_acts::Plan| p.steps.iter().any(|s| s.prim == we_acts::Prim::Sleep);
         let sleeps = plan.as_ref().is_ok_and(sleeps);
         let mut gaps = Gaps::new();
+        let see = See {
+            fams: &fams,
+            scene: None,
+            around: None,
+        };
         // What his hands still hold from an act before goes out of them first; he is judged as if it had.
         let idle = match (scene, &plan) {
-            (None, Ok(plan)) if hands => self.idle_hands(person, &fams, plan, &af, &terms, &facts),
+            (None, Ok(plan)) if hands => self.idle_hands(person, &see, plan, &af, &terms, &facts),
             _ => Vec::new(),
         };
         self.with_hands_free(person, &idle, &mut facts, &mut gaps);
@@ -785,6 +790,7 @@ impl<S: EventStore> Engine<S> {
             step_s: scene.map(|r| r.spec.step_seconds()),
             terms: &terms,
             stage,
+            around: None,
         };
         let staged = self.stage_act(ask, &mut af, &mut facts);
         if staged == residue::Staged::No && (frame.amount.is_some() || stage) {

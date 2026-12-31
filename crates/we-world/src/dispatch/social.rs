@@ -36,10 +36,10 @@
 //!
 //! Food is matter and no count: it changes hands here as an item. A lot of a larder or a stall becomes an item before the
 //! act, and a purchase at a stall is the verb `buy` (`super::free_acts`, `super::social_way`).
-use super::judge_free::{note, Gaps};
+use super::judge_free::{note, Around, Gaps};
 use super::residue::{HeldSocial, SocialEnd, Staged};
 use super::social_way::ActTerms;
-use super::typed::{abilities, class_key, names_resolved, usable_hands, NotStaged};
+use super::typed::{abilities, class_key, names_resolved, usable_hands, NotStaged, StageAsk};
 use crate::engine::Engine;
 use crate::rites::{self, Over};
 use serde::{Deserialize, Serialize};
@@ -298,19 +298,16 @@ impl<S: EventStore> Engine<S> {
     /// Builds and stages the typed facts of a social act on `reg.social[idx]`. `stage`: the way of the act is the
     /// typed engine (`ActWay::Stage`); play/art/faith always goes it. Any other is left to the class table. An act
     /// the world cannot give typed facts for is not staged and the reason recorded.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn stage_social(
         &self,
         reg: &super::FamilyRegistry,
         idx: usize,
-        person: PersonId,
+        ask: &StageAsk<'_>,
         af: &ActFrame,
         facts: &mut Facts,
-        step_s: Option<f64>,
-        terms: &ActTerms,
-        stage: bool,
         gaps: &mut Gaps,
     ) -> Staged {
+        let (person, terms, stage) = (ask.person, ask.terms, ask.stage);
         let fam = &reg.social[idx];
         let fid = fam.id();
         let family = fid.as_str();
@@ -337,7 +334,7 @@ impl<S: EventStore> Engine<S> {
             }
             return Staged::No;
         }
-        let staged = match self.social_typed(family, cls, person, af, facts, step_s, terms) {
+        let staged = match self.social_typed(family, cls, ask, af, facts) {
             Ok(s) => s,
             Err(why) => {
                 note(gaps, "world.acts.typed", why);
@@ -393,17 +390,15 @@ impl<S: EventStore> Engine<S> {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn social_typed(
         &self,
         family: &str,
         cls: &str,
-        person: PersonId,
+        ask: &StageAsk<'_>,
         af: &ActFrame,
         facts: &Facts,
-        step_s: Option<f64>,
-        terms: &ActTerms,
     ) -> Result<SocStaged, NotStaged> {
+        let (person, step_s, terms) = (ask.person, ask.step_s, ask.terms);
         names_resolved(af)?;
         let n = we_acts_material::route::next_act_n(&self.st.acts);
         let roll = |fam: &str, other: Option<Ent>| {
@@ -424,7 +419,7 @@ impl<S: EventStore> Engine<S> {
                 Ok(SocStaged::Paf { f, x, roll })
             }
             THINGS => {
-                let (f, x) = self.things_typed(person, cls, af, facts, terms)?;
+                let (f, x) = self.things_typed(cls, ask, af, facts)?;
                 let roll = roll(THINGS, role_of(af, Role::Patient));
                 Ok(SocStaged::Things { f, x, roll })
             }
@@ -487,12 +482,12 @@ impl<S: EventStore> Engine<S> {
     /// good it is a count of it; with neither it is money.
     fn things_typed(
         &self,
-        person: PersonId,
         cls: &str,
+        ask: &StageAsk<'_>,
         af: &ActFrame,
         facts: &Facts,
-        terms: &ActTerms,
     ) -> Result<(XFrame, XFacts), NotStaged> {
+        let (person, terms) = (ask.person, ask.terms);
         let Some(key) = XCls::from_key(cls) else {
             return Err(format!("{THINGS}.{cls}: not a class of the things table"));
         };
@@ -548,7 +543,7 @@ impl<S: EventStore> Engine<S> {
                 None => {}
             }
         }
-        let mut x = self.things_facts(person, facts)?;
+        let mut x = self.things_facts(person, facts, ask.around)?;
         self.price_food(person, &f, &mut x);
         Ok((f, x))
     }
@@ -572,12 +567,20 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// What a person knows and has for an exchange here: the things on him and on everybody present, those
-    /// lying at the place, purses, stocks, debts, prices, and who of the others looks on.
-    fn things_facts(&self, person: PersonId, facts: &Facts) -> Result<XFacts, NotStaged> {
-        let (me, now) = (ActorId::Person(person), self.st.now);
+    /// What a person knows and has for an exchange here: what is around him (`exchange_at`), and his own body and eyes as
+    /// `facts` have them. `around`: what was found for him already, when he weighs many acts at once.
+    fn things_facts(
+        &self,
+        person: PersonId,
+        facts: &Facts,
+        around: Option<&Around>,
+    ) -> Result<XFacts, NotStaged> {
         let here = facts.place.id;
-        let mut x = XFacts::new(me);
+        let found = around.map(|a| a.get_or_init(|| (here, self.exchange_at(person, here))));
+        let mut x = match found {
+            Some((at, x)) if *at == here => x.clone()?,
+            _ => self.exchange_at(person, here)?,
+        };
         let sp = &facts.species;
         x.species = XSpecies {
             hands: sp.hands,
@@ -587,12 +590,23 @@ impl<S: EventStore> Engine<S> {
             trade: sp.speech,
         };
         x.awake = facts.body.conscious && !facts.body.asleep;
-        x.place = here;
         x.lux = facts.place.lux.or_else(|| self.act_lux(person));
         x.inside = facts.place.indoors;
         x.wet = facts.place.rain;
-        x.minute = now.minute().0;
         x.manual = facts.manual_factor();
+        x.visible
+            .extend(self.seen_items(facts).iter().map(|s| s.item.id));
+        x.known = x.visible.clone();
+        Ok(x)
+    }
+
+    /// The part of the facts of an exchange that hangs on the world alone, for a person at a place: the things on him and on
+    /// everybody present, those lying there, purses, stocks, debts, prices, and who of the others looks on.
+    fn exchange_at(&self, person: PersonId, here: Option<PlaceId>) -> Result<XFacts, NotStaged> {
+        let (me, now) = (ActorId::Person(person), self.st.now);
+        let mut x = XFacts::new(me);
+        x.place = here;
+        x.minute = now.minute().0;
         x.present = here
             .map(|p| we_sim::agents::people_at(&self.st, p, now))
             .unwrap_or_default()
@@ -613,11 +627,12 @@ impl<S: EventStore> Engine<S> {
             roots.extend(self.st.items.on(*a));
         }
         roots.extend(here.map(|p| self.st.items.at_place(p)).unwrap_or_default());
+        let contents = self.st.items.contents();
         while let Some(it) = roots.pop() {
             if x.items.contains_key(&it.id) {
                 continue;
             }
-            roots.extend(self.st.items.inside(it.id));
+            roots.extend(contents.get(&it.id).into_iter().flatten());
             let (slot, holder) = match &it.at {
                 ItemAt::Person { slot, holder } => (
                     match slot {
@@ -678,9 +693,6 @@ impl<S: EventStore> Engine<S> {
             }
             x.items.insert(it.id, row);
         }
-        x.visible
-            .extend(self.seen_items(facts).iter().map(|s| s.item.id));
-        x.known = x.visible.clone();
 
         let g = self.or.gravity_ms2();
         for a in std::iter::once(me).chain(x.present.iter().copied()) {
@@ -2012,7 +2024,7 @@ impl<S: EventStore> Engine<S> {
         let doer = f.actor.person().ok_or(RefuseReason::ThingNone)?;
         let acts = std::sync::Arc::clone(&self.acts);
         let facts = self.own_facts(doer, &acts.catalog, None);
-        let mut x = self.things_facts(doer, &facts).map_err(|why| {
+        let mut x = self.things_facts(doer, &facts, None).map_err(|why| {
             self.gap("world.acts.typed", why);
             RefuseReason::World
         })?;

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::control::{GO_ROAD_ABOUT, GO_ROAD_GAP};
+use we_acts_social::things::XFacts;
 use we_contracts::items::ItemAt;
 use we_contracts::scales::Role;
 use we_sim::oracles::RoadTime;
@@ -30,7 +31,21 @@ pub(crate) struct Look<'a> {
     /// The scene he is in.
     scene: Option<&'a crate::scene::SceneRun>,
     pub facts: we_acts::Facts,
+    /// What an exchange would find around him, once an act asked for it: it is the same for all acts of one look.
+    around: Around,
 }
+
+/// What an act is judged with beside its own words and the facts of who does it.
+#[derive(Copy, Clone)]
+pub(super) struct See<'a> {
+    pub fams: &'a Families<'a>,
+    /// The scene he is in.
+    pub scene: Option<&'a crate::scene::SceneRun>,
+    pub around: Option<&'a Around>,
+}
+
+/// What the world holds for an exchange of one person at a place (`exchange_at`), worked out for the first act that asks.
+pub(crate) type Around = std::cell::OnceCell<(Option<PlaceId>, Result<XFacts, typed::NotStaged>)>;
 
 impl<S: EventStore> Engine<S> {
     /// Whether an act may begin, and which way it goes. `af` has the class as `alias` gives it and its roles in ids of the
@@ -144,7 +159,7 @@ impl<S: EventStore> Engine<S> {
     pub(super) fn idle_hands(
         &self,
         person: PersonId,
-        fams: &Families<'_>,
+        see: &See<'_>,
         plan: &we_acts::Plan,
         af: &ActFrame,
         terms: &ActTerms,
@@ -155,7 +170,11 @@ impl<S: EventStore> Engine<S> {
             return idle;
         }
         let mut bound = af.clone();
-        match self.judge_as(person, fams, None, &mut bound, terms, facts.clone()) {
+        let see = See {
+            scene: None,
+            ..*see
+        };
+        match self.judge_as(person, &see, &mut bound, terms, facts.clone()) {
             Ok(_) => Vec::new(),
             Err(_) => self.not_named(person, plan, &bound, facts),
         }
@@ -250,7 +269,12 @@ impl<S: EventStore> Engine<S> {
             }
         }
         let fams = self.acts.registry.families().ok()?;
-        Some(Look { fams, scene, facts })
+        Some(Look {
+            fams,
+            scene,
+            facts,
+            around: Around::new(),
+        })
     }
 
     /// The seconds an act would take him, or why it would be refused: for a row of the menu, by the judges the act itself
@@ -266,16 +290,21 @@ impl<S: EventStore> Engine<S> {
         let mut facts = look.facts.clone();
         let mut af = af.clone();
         let terms = ActTerms::default();
+        let see = See {
+            fams: &look.fams,
+            scene: look.scene,
+            around: Some(&look.around),
+        };
         // In a scene no act leads elsewhere, and his hands are as they are.
         let plan = we_acts::decompose(cat, &af).ok();
         if let Some(plan) = plan.filter(|_| look.scene.is_none()) {
             self.reach_along(cat, me, &plan, &mut facts);
             if takes_hands(cat, &plan) {
-                let idle = self.idle_hands(person, &look.fams, &plan, &af, &terms, &facts);
+                let idle = self.idle_hands(person, &see, &plan, &af, &terms, &facts);
                 self.with_hands_free(person, &idle, &mut facts, &mut gaps);
             }
         }
-        self.judge_as(person, &look.fams, look.scene, &mut af, &terms, facts)
+        self.judge_as(person, &see, &mut af, &terms, facts)
     }
 
     /// The seconds of an act with the facts as they are, or why it would be refused. What the engine of its family takes
@@ -283,14 +312,13 @@ impl<S: EventStore> Engine<S> {
     fn judge_as(
         &self,
         person: PersonId,
-        fams: &Families<'_>,
-        scene: Option<&crate::scene::SceneRun>,
+        see: &See<'_>,
         af: &mut ActFrame,
         terms: &ActTerms,
         mut facts: ActFacts,
     ) -> Result<f64, RefuseReason> {
         let acts = &*self.acts;
-        let (cat, me) = (&acts.catalog, ActorId::Person(person));
+        let (cat, me, scene) = (&acts.catalog, ActorId::Person(person), see.scene);
         let ready = self.judge_ready(person, af, terms, &facts, scene, &mut Gaps::new())?;
         let stage = match &ready.way {
             ActWay::Verb { verb, target, ware } => {
@@ -316,6 +344,7 @@ impl<S: EventStore> Engine<S> {
                 step_s: scene.map(|r| r.spec.step_seconds()),
                 terms,
                 stage,
+                around: see.around,
             },
             af,
             &mut facts,
@@ -323,7 +352,7 @@ impl<S: EventStore> Engine<S> {
         let out = if stage && staged == residue::Staged::No {
             Err(RefuseReason::NoOutcome)
         } else {
-            we_acts::ActsStore::foresee(cat, fams, &facts, af)
+            we_acts::ActsStore::foresee(cat, see.fams, &facts, af)
         };
         for m in &acts.registry.material {
             m.unstage(&af.cls, me);

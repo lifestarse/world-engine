@@ -1565,3 +1565,8 @@ The owner, 2026-12-28, after live trials of entries 108 to 117: food, the dead a
     - The two thresholds of a memory are drawn once and kept beside the record (`Record::holds`): not saved, no part of its equality, used only for the mind that drew them.
     - Longest `observe` for a client that waits 100 ms before it looks: world 306 71 -> 39 ms, world 21 42 -> 34. Without the wait up to 64 ms. The end of the day of world 21 is shorter only for the first day after loading (59 -> 51 ms).
     - **Left:** from the third day on `observe` of world 21, among many things, takes 520-560 ms: `things_facts` goes through all things of the world anew for every act that is offered.
+208. **What is around an exchange is found once for a look [NEW]** (closes what 207 left; no bit of a world or of an answer changes).
+    - In world 21 the driven stands among 24 people; for each thing on him and each of them the menu asked whether he could give it, and for each such act went through all things of the world once per thing: 460-690 ms.
+    - `ItemRegistry::contents` finds what lies in each container in one pass; `Engine::exchange_at` is the part of the facts that hangs on the world alone, and `Look::around` keeps it for all acts of one look. His own body, eyes and hands are read anew for each act, and so is another place.
+    - `act_drafts` does not judge what `finish_menu` would cut: a second row for the same verb and target, and more lesser rows of one verb than a menu holds. Rows of one verb weigh the same, so the first of them stay, as before.
+    - Longest look in 8 days of world 21: 693 -> 38-45 ms, mean 38 -> 16; one of 184 ms in one run of three was not seen again and is not explained.

@@ -384,6 +384,19 @@ fn a_play_art_faith_act_relieves_stress() {
     assert!(gaps(&e).is_empty(), "{:?}", e.st.gaps);
 }
 
+/// What is asked of the stage for an act that names no amount, outside a scene.
+fn ask(person: PersonId, terms: &ActTerms) -> StageAsk<'_> {
+    StageAsk {
+        person,
+        family: None,
+        amount: None,
+        step_s: None,
+        terms,
+        stage: true,
+        around: None,
+    }
+}
+
 /// A world billions of years old counts more milliseconds than an i64 holds; its acts of play, art and
 /// faith are staged all the same.
 #[test]
@@ -397,11 +410,9 @@ fn an_old_world_stages_its_play_art_and_faith() {
         let staged = e.social_typed(
             PAF,
             class,
-            who,
+            &ask(who, &ActTerms::default()),
             &frame_of(&cls(&format!("{PAF}.{class}")), &[]),
             &facts,
-            None,
-            &ActTerms::default(),
         );
         assert!(
             matches!(staged, Ok(SocStaged::Paf { .. })),
@@ -482,12 +493,9 @@ fn a_staged_actor_carries_his_open_state() {
     let staged = e.stage_social(
         &acts.registry,
         idx,
-        who,
+        &ask(who, &ActTerms::default()),
         &frame_of(&c, &[]),
         &mut facts,
-        None,
-        &ActTerms::default(),
-        true,
         &mut gaps,
     );
     assert!(matches!(staged, Staged::Social { .. }), "{:?}", e.st.gaps);
@@ -636,7 +644,7 @@ fn paf_staged(
         facts.entities.insert(ent(*p), seen);
     }
     (
-        e.social_typed(PAF, class, who, &af, &facts, None, &ActTerms::default())
+        e.social_typed(PAF, class, &ask(who, &ActTerms::default()), &af, &facts)
             .unwrap(),
         af,
     )
@@ -708,6 +716,28 @@ fn partners_audience_and_the_other_party() {
     assert_eq!(other_party(&muse, &frame_of(&c, &[])), None);
 }
 
+/// What an exchange found around somebody serves for all acts of one look: his own body and eyes are read anew for each, and
+/// another place is looked at anew.
+#[test]
+fn the_facts_of_an_exchange_are_the_same_when_what_is_around_is_known() {
+    let mut e = bare(96);
+    let [who, _, _] = three_together(&mut e);
+    let acts = Arc::clone(&e.acts);
+    let facts = e.act_facts(who, &acts.catalog);
+    let around = Around::new();
+    let mut asleep = facts.clone();
+    (asleep.body.asleep, asleep.place.lux) = (true, Some(0.5));
+    let mut away = facts.clone();
+    away.place.id = None;
+    let found = [&facts, &asleep, &away, &facts].map(|f| {
+        let known = e.things_facts(who, f, Some(&around)).unwrap();
+        assert_eq!(known, e.things_facts(who, f, None).unwrap());
+        known
+    });
+    assert_eq!(found[0].present.len(), 2);
+    assert!(!found[1].awake && found[0] != found[1] && found[0] != found[2]);
+}
+
 /// s11 3.3: who names an opponent who is not there does not compete with somebody else, nor alone.
 /// The act is not staged, the reason is reported, and the act is refused because the opponent is not
 /// seen, whether anybody else attends or not.
@@ -719,7 +749,7 @@ fn a_vanished_opponent_is_not_replaced_by_who_is_around() {
     let mut af = frame_of(&cls("play_art_faith.contest"), &[]);
     let mut facts = e.act_facts(who, &acts.catalog);
     let s = e
-        .social_typed(PAF, "contest", who, &af, &facts, None, &ActTerms::default())
+        .social_typed(PAF, "contest", &ask(who, &ActTerms::default()), &af, &facts)
         .unwrap();
     assert!(
         partners_and_audience(&s)
@@ -739,12 +769,9 @@ fn a_vanished_opponent_is_not_replaced_by_who_is_around() {
     let staged = e.stage_social(
         &acts.registry,
         idx,
-        who,
+        &ask(who, &ActTerms::default()),
         &af,
         &mut facts,
-        None,
-        &ActTerms::default(),
-        true,
         &mut gaps,
     );
     assert!(matches!(staged, Staged::No));
@@ -830,11 +857,9 @@ fn an_instrument_held_in_both_hands_is_played() {
         e.social_typed(
             PAF,
             "play_instrument",
-            who,
+            &ask(who, &ActTerms::default()),
             af,
             &facts,
-            None,
-            &ActTerms::default(),
         )
         .unwrap()
         .refusal()

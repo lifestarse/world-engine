@@ -347,7 +347,7 @@ impl<S: EventStore> Engine<S> {
                 source: FrameSource::Menu,
             });
         }
-        let mut out = Vec::new();
+        let mut out: Vec<Draft> = Vec::new();
         for af in asked {
             let mut roles = BTreeMap::new();
             let mut target = None;
@@ -362,6 +362,15 @@ impl<S: EventStore> Engine<S> {
                 }
             }
             if roles.len() != af.roles.len() {
+                continue;
+            }
+            // Of rows for the same verb and target the first is kept, and of one verb no more than a menu has room for
+            // (`finish_menu`): what would be cut is not judged. Who stands in a crowd could give his bread to everybody.
+            let same = out.iter().filter(|d| d.verb == af.cls.as_str());
+            let known = target.map(|t| t.0);
+            if same.clone().any(|d| d.target == known)
+                || same.filter(|d| !is_grave(d)).count() >= self.lesser_rows()
+            {
                 continue;
             }
             let Ok(seconds) = self.judge_free(pid, &look, &af) else {
@@ -644,6 +653,11 @@ impl<S: EventStore> Engine<S> {
         best.and_then(|(_, thing)| row(class, thing, None))
             .into_iter()
             .collect()
+    }
+
+    /// How many rows that are not grave a menu holds at most, beside its last one, "wait".
+    fn lesser_rows(&self) -> usize {
+        self.cfg.scene.can_max.max(self.cfg.scene.can_min).max(2) - 1
     }
 
     /// Ranks the drafts (w3 3.10): class order of the scene kind, inside a class by `weight`; the cap

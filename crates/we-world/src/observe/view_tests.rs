@@ -6,6 +6,7 @@ use crate::scene::fixture::bare;
 use we_body::types::Wound;
 use we_contracts::body::OwnSign;
 use we_contracts::control::Intent;
+use we_contracts::items::ItemAt;
 use we_contracts::scales::WoundKind;
 use we_core::id::WoundId;
 use we_core::record::MemStore;
@@ -171,6 +172,53 @@ fn the_street_menu_leads_home_to_work_and_back() {
     assert!(go.len() >= WAYS_KEPT, "{:?}", obs.menu);
     assert!(obs.menu.len() <= e.cfg.scene.can_max, "{:?}", obs.menu);
     assert_eq!(obs.menu.last().map(|m| m.verb.as_str()), Some("wait"));
+}
+
+/// Among many people with something in each hand he could give either to everybody: only as many rows are judged as a menu has
+/// room for, one for each of them.
+#[test]
+fn in_a_crowd_no_more_gifts_are_judged_than_a_menu_holds() {
+    let mut e = bare(43, 14, |_| {});
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    let (me, now) = (ActorId::Person(who), e.st.now);
+    let here = e.st.whereabouts.bound_for(me).unwrap();
+    let others: Vec<PersonId> = e.st.people.keys().filter(|p| *p != who).collect();
+    for p in &others {
+        e.st.whereabouts
+            .relocate(ActorId::Person(*p), here, None, now);
+    }
+    for id in e.st.items.on(me).iter().map(|i| i.id).collect::<Vec<_>>() {
+        let slot = PersonSlot::Bag;
+        e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot, holder: me };
+    }
+    for _ in 0..2 {
+        let slot = PersonSlot::Hand;
+        e.st.items.create(
+            &mut e.st.ids,
+            we_contracts::scales::ItemKind::Misc,
+            SpecKey::new("spoon").unwrap(),
+            0.05,
+            we_contracts::scales::ItemSize::Small,
+            ItemAt::Person { slot, holder: me },
+            Some(me),
+        );
+    }
+    let held = e.observe(c).unwrap().me.held;
+    assert!(held.len() >= 2);
+    let mut s = e.sessions[&c].clone();
+    let near: Vec<(PersonId, EntityRef)> = (others.iter())
+        .map(|p| {
+            let h = s.handle(HKey::Actor(ActorId::Person(*p)));
+            (*p, EntityRef::Stranger(Handle(h)))
+        })
+        .collect();
+    let rows = e.act_drafts(&s, who, &near, &held, &[]);
+    let gifts: Vec<_> = rows.iter().filter(|d| d.verb.ends_with(".give")).collect();
+    assert_eq!(gifts.len(), e.cfg.scene.can_max - 1);
+    let to: std::collections::BTreeSet<_> =
+        gifts.iter().map(|d| format!("{:?}", d.target)).collect();
+    assert_eq!(to.len(), gifts.len());
 }
 
 /// Whoever is sleepy finds sleep in the menu of his home, whatever else could be done there, and work by day.
