@@ -276,6 +276,8 @@ fn who_waits_in_short_steps_sleeps_his_whole_night() {
         )
         .expect("me");
         for day in 0..4 {
+            // The night of his age as the day began: the next midnight makes him a day older.
+            let want = night(&st, me);
             for half in [(0, 720), (720, 1440)] {
                 waits(
                     &mut st,
@@ -286,8 +288,8 @@ fn who_waits_in_short_steps_sleeps_his_whole_night() {
                 );
                 let slept = slept_min(&st, me);
                 assert!(
-                    (slept - night(&st, me)).abs() < 1e-3,
-                    "day {day}, waiting {step}: {slept}"
+                    (slept - want).abs() < 1e-3,
+                    "day {day}, waiting {step}: {slept} of {want}"
                 );
                 assert_eq!(sleep_level(&st, &or, me), 0, "day {day}, waiting {step}");
             }
@@ -447,7 +449,12 @@ fn a_bystander_taken_in_his_night_is_awake_when_he_is_asked() {
         assert_eq!(st.people.get(me).expect("me").cursor, at(180));
         (st, me, at)
     };
-    for (busy, chosen, driven) in [(420, 0, true), (0, 420, true), (0, 0, false)] {
+    // The minute his night ends in: it is as long as his age asks.
+    let up = {
+        let (st, me, _) = after_three_days(51, &or);
+        night(&st, me).ceil() as i64
+    };
+    for (busy, chosen, driven) in [(up, 0, true), (0, up, true), (0, 0, false)] {
         let (st, me, _) = taken(busy, chosen, driven);
         assert!(
             body(&st, me).asleep(),
@@ -542,7 +549,10 @@ fn who_falls_asleep_from_exhaustion_sleeps_on_when_he_is_asked() {
     let doze = body(&st, me).needs.sleep.clone();
     // The dice fall at the full hours of the body, however he is brought up to the minute he is asked.
     let since = at(m).minute().0 as f64 - doze.since;
-    assert!((0.0..60.0).contains(&since), "asleep since the last hour: {doze:?}");
+    assert!(
+        (0.0..60.0).contains(&since),
+        "asleep since the last hour: {doze:?}"
+    );
     for later in [0, 60, 240] {
         bring_to_decision(&mut st, &or, me, at(m + later));
         assert!(body(&st, me).asleep(), "{later} minutes on");

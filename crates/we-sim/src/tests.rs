@@ -593,6 +593,79 @@ fn who_left_his_hiding_place_is_seen_in_a_turn_ahead_of_the_clock() {
     assert_eq!(st.now, t(0));
 }
 
+/// The state after so many minutes in one piece, and in pieces of 97 and of 7 minutes.
+fn whole_and_cut(start: &WorldState, or: &WorldOracles, total: i64) -> [WorldState; 3] {
+    [total, 97, 7].map(|piece| {
+        let mut st = start.clone();
+        let mut left = total;
+        while left > 0 {
+            advance_minutes(&mut st, or, &mut NoExecutor, piece.min(left)).expect("advance");
+            left -= piece;
+        }
+        st
+    })
+}
+
+/// Who has turns of his own is settled at the start of a slice; so a slice ends at the minute at which a child grows out
+/// of the care of others.
+#[test]
+fn a_child_grows_out_of_care_at_its_own_minute() {
+    let or = oracles(true);
+    let (mut st, ids) = world(35, &or);
+    let of_care = st.now.saturating_add(Span::minutes(700));
+    st.people.get_mut(ids[4]).expect("the child").core.born =
+        of_care.saturating_add(-Span::saturating_years(6));
+    let small = |st: &WorldState| {
+        crate::life::tended(&or, &st.person(ids[4]).expect("the child").core, st.now)
+    };
+    assert!(small(&st));
+    let [one, cut, fine] = whole_and_cut(&st, &or, 1000);
+    assert!(!small(&one));
+    assert_eq!(state_diff(&one, &cut), Vec::<String>::new());
+    assert_eq!(state_diff(&one, &fine), Vec::<String>::new());
+}
+
+/// A body steps when he who lies senseless is looked at, and those beside him see him then; neither happens because the
+/// clock was stopped meanwhile.
+#[test]
+fn the_senseless_are_looked_at_at_their_own_minutes() {
+    use we_body::types::{LocCause, Wound};
+    let or = oracles(true);
+    // Who lies there: a man, a small child, one who is driven from outside and only bleeds.
+    for (who, bleeds) in [(2, false), (2, true), (4, false), (4, true), (3, true)] {
+        let (mut st, ids) = world(36, &or);
+        let at = st.now;
+        let small = at.saturating_add(-Span::saturating_years(3));
+        for id in &ids[..5] {
+            st.whereabouts
+                .relocate(ActorId::Person(*id), PlaceId(900), None, at);
+        }
+        let p = st.people.get_mut(ids[who]).expect("he");
+        if who == 4 {
+            p.core.born = small;
+        }
+        if who == 3 {
+            p.control = ControlKind::External(ControllerId(1));
+        }
+        let b = p.body.as_mut().expect("a body");
+        if who != 3 {
+            b.vit.loc_cause = Some(LocCause::Alcohol);
+            b.alcohol(if who == 4 { 25.0 } else { 200.0 }, true);
+        }
+        if bleeds {
+            let part = we_core::scale::BodyPart::LeftArm;
+            let kind = we_contracts::scales::WoundKind::Cut;
+            let id = we_core::id::WoundId(5);
+            b.add_wound(Wound::new(id, part, kind, 1, 1.0, at), &mut Vec::new());
+        }
+        let [one, cut, fine] = whole_and_cut(&st, &or, 400);
+        for (how, other) in [("97", &cut), ("7", &fine)] {
+            let off = state_diff(&one, other);
+            assert_eq!(off, Vec::<String>::new(), "{who} {bleeds} by {how}");
+        }
+    }
+}
+
 #[test]
 fn days_pass_and_people_live_without_scenes() {
     let or = oracles(true);

@@ -258,6 +258,36 @@ pub fn tended(or: &WorldOracles, core: &PersonCore, at: Instant) -> bool {
     human_age(or, core, at) < TENDED_Y
 }
 
+/// The first minute in `(after, until]` at which one of the small children the queue would run is small no longer
+/// (`tended`). A slice ends there, for who has turns of his own is settled at the start of each (`agents::run_npcs`).
+pub(crate) fn next_grown(
+    st: &WorldState,
+    or: &WorldOracles,
+    after: Instant,
+    until: Instant,
+) -> Option<Instant> {
+    let small = |core: &PersonCore, at: i64| tended(or, core, Instant::at_minute(at));
+    let grows = |(_, p): (PersonId, &crate::state::Person)| {
+        let active = |s: &SiteState| s.lod == we_core::sched::Lod::Active;
+        let (mut from, mut to) = (after.minute().0, until.minute().0);
+        let npc = p.core.alive && p.control == crate::state::ControlKind::Npc;
+        let runs = npc && small(&p.core, from) && st.sites.get(p.core.site).is_some_and(active);
+        if !runs || small(&p.core, to) {
+            return None;
+        }
+        while to - from > 1 {
+            let mid = from + (to - from) / 2;
+            if small(&p.core, mid) {
+                from = mid;
+            } else {
+                to = mid;
+            }
+        }
+        Some(Instant::at_minute(to))
+    };
+    st.people.living().filter_map(grows).min()
+}
+
 /// \[NEW\] The food stock of the country of a site in the year of `at`, months. None = not known.
 pub fn food_stock(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Option<f64> {
     let polity = st.sites.get(site)?.polity?;
@@ -934,7 +964,8 @@ mod tests {
         }
         // What took them is drawn from the table of their ages.
         let causes = [here, there].map(|p| (p, cause_of_span(&st, &or, p)));
-        assert!((causes.iter()).all(|(_, c)| [CHILDHOOD_ILLNESS, ILLNESS, OLD_AGE].contains(&c.as_str())));
+        assert!((causes.iter())
+            .all(|(_, c)| [CHILDHOOD_ILLNESS, ILLNESS, OLD_AGE].contains(&c.as_str())));
         let row = |who: PersonId| SimEvent::PersonDied {
             who,
             at: died,

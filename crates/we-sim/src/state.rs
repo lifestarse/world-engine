@@ -260,6 +260,13 @@ impl OffHours {
             .find(|(a, b)| *a <= m && m < *b)
             .map(|(_, b)| *b)
     }
+    /// Nothing went by after `to`: he had died.
+    pub fn cut(&mut self, to: i64) {
+        self.spans.retain(|(a, _)| *a < to);
+        if let Some(l) = self.spans.last_mut() {
+            l.1 = l.1.min(to);
+        }
+    }
     /// The local day that ends at `to` is settled.
     pub fn settle(&mut self, to: i64) {
         self.spans.retain(|(_, b)| *b > to);
@@ -816,6 +823,10 @@ pub struct WorldState {
     /// advance is cut (`moment`).
     #[serde(skip)]
     pub(crate) worked: Option<Instant>,
+    /// Who fell senseless or began to bleed while his body was lived up to an instant, until the queue breaks into what he
+    /// does (`agents::run_npcs`): at that instant, and not at the start of the next slice.
+    #[serde(skip)]
+    pub(crate) fallen: Vec<(PersonId, Instant)>,
     pub epoch: Epoch,
     pub planet: Option<PlanetRef>,
     pub ids: IdAlloc,
@@ -1018,6 +1029,7 @@ impl WorldState {
             seed,
             now,
             worked: None,
+            fallen: Vec::new(),
             epoch: Epoch::new(now),
             planet: None,
             ids: IdAlloc::default(),

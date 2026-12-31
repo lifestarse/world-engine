@@ -415,7 +415,8 @@ pub(super) fn live_until(
         // On the body's own clock: a fold moves the cursor and leaves the body behind it.
         let midnight = b.now_min() - cursor.since(d.midnight).as_seconds_f64() / 60.0;
         let had = slept_past(b, midnight);
-        // Less than a minute is the rounding of the anchor, not a rest of the night.
+        // Less than the rounding of the anchor is no rest of the night. A part of a minute is: who is asked every half
+        // hour loses a minute of it each time, and what is left at last is as long as the times he was asked make it.
         let rest = we_body::sleep::sleep_need_min(b.profile.age, d.ctx.day_min) - had;
         let driven = matches!(p.control, ControlKind::External(_));
         // In a scene he sleeps and wakes by the scene.
@@ -430,7 +431,11 @@ pub(super) fn live_until(
         } else {
             rest
         };
-        if goes && rest >= 1.0 && minutes > 0.0 && sleep_on(b, had, minutes, &d.ctx, &mut sink) {
+        if goes
+            && rest >= SLEEP_ROUNDING_MIN
+            && minutes > 0.0
+            && sleep_on(b, had, minutes, &d.ctx, &mut sink)
+        {
             p.ext.night_until = Some(b.needs.sleep.until);
         }
     }
@@ -654,6 +659,14 @@ pub fn catch_up_person(
 ) -> Vec<SimEvent> {
     let (mut out, died) = live_to(st, or, pid, at);
     if let Some((cause, t)) = died {
+        // A small child does not live its hours by its own acts: they are passed for it up to the end of a slice.
+        if st
+            .people
+            .get(pid)
+            .is_some_and(|p| crate::life::tended(or, &p.core, t))
+        {
+            end_clock(st, pid, t);
+        }
         out.extend(
             apply_deaths_at(st, or, &[(pid, cause, t)])
                 .into_iter()
@@ -738,8 +751,16 @@ pub(crate) fn live_on(
     };
     let bed = p.cursor <= d.midnight;
     let hands = p.body.as_ref().map(|b| b.hands_work());
+    let ill_off = |p: &Person| (p.body.as_ref()).map(|b| (!b.vit.conscious(), b.bleeds()));
+    let before = ill_off(p);
     let lived = live_parts(p, BodyRules::of(or), &d, &has, pid, at, bed);
     out.extend(lived.events);
+    let after = ill_off(p);
+    if let (Some((down, bled)), Some((falls, bleeds))) = (before, after) {
+        if (falls && !down) || (bleeds && !bled) {
+            st.fallen.push((pid, at));
+        }
+    }
     if let (Some(before), None) = (hands, &lived.death) {
         out.extend(crate::gear::let_go_of_lost(st, or, pid, before, at));
     }

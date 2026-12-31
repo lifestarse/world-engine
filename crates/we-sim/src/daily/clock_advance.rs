@@ -338,6 +338,7 @@ pub(crate) fn end_clock(st: &mut WorldState, pid: PersonId, at: Instant) {
         p.plan.busy_until = to;
     }
     p.ext.acts_from = Instant::at_minute(to);
+    p.ext.off.cut(to);
     let x = &mut p.ext;
     for anchor in [
         &mut x.last_meal,
@@ -547,7 +548,8 @@ pub fn advance_timed(
     let mut living = Living::of(st);
     while st.now < until {
         // Fixed boundaries: local-day starts, the minutes hazards strike, natural-death instants (so nobody acts
-        // after dying, however the interval is split), the ends of fires and candles, arrivals, burials, labours and births.
+        // after dying, however the interval is split), the ends of fires and candles, arrivals, burials, labours and births,
+        // and the minute at which a small child begins to have turns of its own.
         let now = st.now;
         let death = st
             .people
@@ -560,6 +562,7 @@ pub fn advance_timed(
         let arrival = road::next_arrival(st, now);
         let burial = crate::burial::next_due(st, now);
         let birth = crate::vital::next_birth_step(st, or, now);
+        let grown = crate::life::next_grown(st, or, now, until);
         let t = [
             next_boundary(st, now, until),
             death,
@@ -567,6 +570,7 @@ pub fn advance_timed(
             arrival,
             burial,
             birth,
+            grown,
         ]
         .into_iter()
         .flatten()
