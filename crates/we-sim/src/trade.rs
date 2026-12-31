@@ -412,7 +412,9 @@ impl Place {
             .map_or(HAND_TO_MOUTH_D, |(_, u)| u * day.season.year_d);
         let days = until.max(1.0);
         let need = self.people * day.kcal;
-        ((need * (1.0 - daily) + self.named) * days, days)
+        // What comes in over the need of a day does not lie in the barn yet.
+        let lacks = (need * (1.0 - daily) + self.named).max(0.0);
+        (lacks * days, days)
     }
 
     /// The crop grows, is reaped, and they eat, so much that it lasts until the next one.
