@@ -495,6 +495,10 @@ mod tests {
         assert!(
             own.contains(&OwnSign::Bleeding) && own.contains(&OwnSign::Wound(BodyPart::LeftLeg))
         );
+        // So severe a wound of a leg throws him down (`add_wound`); on his feet again he limps.
+        let vis = visible_signs(&b);
+        assert!(b.posture != Posture::Stand && !vis.contains(&VisibleSign::Limp));
+        b.posture = Posture::Stand;
         let vis = visible_signs(&b);
         assert!(vis.contains(&VisibleSign::Limp));
         let far = visible_at(&vis, ViewRange::Far);

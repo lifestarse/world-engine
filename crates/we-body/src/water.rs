@@ -919,9 +919,9 @@ mod tests {
             epoch: Instant::ZERO,
             out: &mut out,
         };
-        a.step(&mut vit, 60.0, 0.0, false, &p, &mut sink);
+        a.step(&mut vit, 60.0, 0.0, false, 0.0, &p, &mut sink);
         assert_eq!(vit.loc_cause, Some(LocCause::Asphyxia));
-        a.step(&mut vit, 200.0, 60.0, false, &p, &mut sink);
+        a.step(&mut vit, 200.0, 60.0, false, 0.0, &p, &mut sink);
         assert!(vit.conscious());
         assert!(out.iter().any(|e| e.kind == BodyEventKind::Woke));
     }
@@ -944,6 +944,7 @@ mod tests {
                 1.0,
                 7.0,
                 false,
+                0.0,
                 &p,
                 &mut Sink {
                     epoch: Instant::ZERO,
@@ -996,6 +997,7 @@ mod tests {
                 20.0,
                 0.0,
                 blood_down,
+                0.0,
                 &p,
                 &mut Sink {
                     epoch: Instant::ZERO,

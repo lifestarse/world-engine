@@ -686,10 +686,10 @@ impl SocietyEngine {
         })
     }
 
-    /// \[NEW\] What the land feeds of the lead species. Only a chronicle asks for it.
+    /// \[NEW\] What the land feeds of the people whose history it is. Only a chronicle asks for it.
     fn land_of(&self, s: &Surface, mode: &CivMode, cw: &CivWorld) -> Land {
-        let lead = cw.lead_order().first().map(|i| &cw.species[*i]);
-        let (Some(sp), CivMode::Chronicle { .. }) = (lead, mode) else {
+        let people = cw.makers().map(|i| &cw.species[i]);
+        let (Some(sp), CivMode::Chronicle { .. }) = (people, mode) else {
             return Land::default();
         };
         let colder_k = self.around.ages.colder_k();

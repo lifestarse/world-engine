@@ -476,6 +476,11 @@ mod tests {
         );
         assert_eq!(
             verbs(Role::Care, WoundNeed::Bleeding, true, None),
+            [BANDAGE, SEEK_CARE],
+            "without cloth he goes to the healer, his hand on it"
+        );
+        assert_eq!(
+            verbs(Role::Care, WoundNeed::Bleeding, false, None),
             [BANDAGE]
         );
         assert_eq!(verbs(Role::Care, WoundNeed::Open, false, None), [BANDAGE]);
@@ -485,7 +490,7 @@ mod tests {
         );
         assert_eq!(
             verbs(Role::Help, WoundNeed::None, true, Some(HelpNeed::Bleeding)),
-            [BANDAGE]
+            [BANDAGE, PRESS]
         );
         assert!(verbs(Role::Help, WoundNeed::None, true, None).is_empty());
     }

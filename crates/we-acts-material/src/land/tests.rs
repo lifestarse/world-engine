@@ -71,6 +71,31 @@ fn milch() -> HerdRec {
 fn facts() -> LaFacts {
     LaFacts::new(LaActor::human(me()), LaPlace::field(place()))
 }
+/// The animals that died by an act: species, kg of one, how many.
+fn fallen(r: &StepResult) -> Vec<(String, f64, u32)> {
+    r.effects
+        .iter()
+        .filter_map(|e| match e {
+            MatEffect::Fallen {
+                species, kg, count, ..
+            } => Some((species.clone(), *kg, *count)),
+            _ => None,
+        })
+        .collect()
+}
+/// What a cut leaves of this thing, and the parts that came off.
+fn parted(r: &StepResult, id: &EntityId) -> Option<(String, Vec<String>)> {
+    r.effects.iter().find_map(|e| match e {
+        MatEffect::Matter {
+            thing,
+            op: MatterOp::Cut { pieces, left },
+        } if thing == id => Some((
+            left.clone()?,
+            pieces.iter().map(|p| p.spec.clone()).collect(),
+        )),
+        _ => None,
+    })
+}
 fn step(fr: &LaFrame, f: &LaFacts, store: &mut LandStore, secs: f64, deg: Degree) -> StepResult {
     let mut roll = |_: &CheckSpec, _: &str| deg;
     run_step(
@@ -88,7 +113,7 @@ fn step(fr: &LaFrame, f: &LaFacts, store: &mut LandStore, secs: f64, deg: Degree
 #[test]
 fn tables_validate() {
     let d = data();
-    assert_eq!(d.classes.len(), 31);
+    assert_eq!(d.classes.len(), 32);
     assert!(d.validate().is_empty(), "{:?}", d.validate());
     let snare = &d.beasts.trap.kinds["snare"];
     assert!(snare.holds(&card("bird")) && !snare.holds(&card("ungulate")));
@@ -147,6 +172,8 @@ fn plow_sow_grow_reap_thresh() {
                     t_c: 18.0,
                     rain_mm: 2.0,
                     snow: SnowPack::default(),
+                    sun_mj_m2: 15.0,
+                    sky_mj_m2: -4.0,
                     density: BTreeMap::new(),
                 })
             },
@@ -242,24 +269,17 @@ fn milking_tame_cow_and_owner_offence() {
     );
     let r = judge(&fr, &f, &store).unwrap();
     assert!(r.offence.as_ref().is_some_and(|q| q.key == "stole"));
-    let res = step(&fr, &f, &mut store, 3600.0, Degree::Success);
-    assert!(res.done);
-    let milk = res
-        .effects
-        .iter()
-        .find_map(|e| {
-            if let MatEffect::Made(m) = e {
-                Some(m.kg)
-            } else {
-                None
-            }
-        })
-        .unwrap();
-    // All that was in the udder, and then there is none.
-    assert!(
-        (milk - card("ungulate").milk_kg_day(400.0)).abs() < 1e-9,
-        "{milk}"
-    );
+    let mut milk = || {
+        let res = step(&fr, &f, &mut store, 3600.0, Degree::Success);
+        assert!(res.done);
+        made(&res).iter().map(|m| m.kg).sum::<f64>()
+    };
+    // The pail is full before the udder is empty; the next one takes the rest, and then there is none.
+    let udder = card("ungulate").milk_kg_day(400.0);
+    let pail = item(1, "milk_pail", 1.0).cap_l().unwrap();
+    let (first, second) = (milk(), milk());
+    assert!(udder > pail && first == pail, "{first} of {udder}");
+    assert!((first + second - udder).abs() < 1e-9, "{first} + {second}");
     assert_eq!(judge(&fr, &f, &store).unwrap_err().code, "not_lactating");
 }
 
@@ -290,18 +310,18 @@ fn hunt_two_rolls_then_butcher() {
     assert_eq!(tags, vec!["a".to_string(), "kill".to_string()]);
     assert!(r.done);
     assert!(store.herd[&deer.id].dead);
-    let (k, _) = store
-        .carcass
-        .iter()
-        .next()
-        .map(|(k, v)| (*k, v.clone()))
-        .unwrap();
+    let kg = 400.0;
+    assert_eq!(fallen(&r), [("ungulate".to_string(), kg, 1)]);
+    // The world has laid it down as a thing.
+    let body = item(9, "carcass", kg);
     let mut f2 = facts();
     f2.held.push(item(2, "knife", 0.2));
+    f2.near.push(body.clone());
     let mut total = 0.0;
+    let mut cut = None;
     for _ in 0..30 {
         let r = step(
-            &LaFrame::new("butcher").on(LaRef::Carcass(k)),
+            &LaFrame::new("butcher").on(LaRef::Carcass(body.id.clone())),
             &f2,
             &mut store,
             3600.0,
@@ -309,10 +329,18 @@ fn hunt_two_rolls_then_butcher() {
         );
         total += r.units;
         if r.done {
+            cut = parted(&r, &body.id);
             break;
         }
+        assert_eq!(
+            parted(&r, &body.id),
+            None,
+            "nothing is parted before its time"
+        );
     }
-    assert!(store.carcass[&k].butchered, "{total}");
+    assert!(cut.is_some(), "{total}");
+    assert!((total - kg).abs() < 1.0, "{total}");
+    assert!(store.cut_kg.is_empty());
 }
 
 #[test]
@@ -342,6 +370,8 @@ fn trap_daily_is_deterministic_and_carcass_fresh() {
                         t_c: 10.0,
                         rain_mm: 0.0,
                         snow: SnowPack::default(),
+                        sun_mj_m2: 15.0,
+                        sky_mj_m2: -4.0,
                         density: dens.clone(),
                     })
                 },
@@ -365,7 +395,8 @@ fn trap_daily_is_deterministic_and_carcass_fresh() {
         Degree::Success,
     );
     assert!(r.done);
-    assert!(store.carcass.values().any(|c| c.from.is_none()));
+    let caught = fallen(&r);
+    assert_eq!((caught.len(), caught[0].0.as_str()), (1, "rodent"));
 }
 
 #[test]
@@ -388,10 +419,7 @@ fn fish_fraction_is_rolled() {
         },
     );
     assert!(dice.asked.borrow().iter().any(|t| t == "fish:frac"));
-    assert!(r
-        .effects
-        .iter()
-        .any(|e| matches!(e, MatEffect::Made(m) if m.spec == "fish")));
+    assert!(fallen(&r).iter().any(|(sp, ..)| sp == "fish"), "{r:?}");
 }
 
 #[test]
@@ -561,6 +589,17 @@ fn species_without_hands_cannot_reap_and_beasts_cannot_plow() {
     f.held.push(item(1, "sickle", 0.4));
     f.actor.hands = 0;
     f.actor.grip = 0.0;
+    // A man without hands lacks them; a beast is of a kind that does not reap.
+    assert_eq!(
+        judge(&LaFrame::new("reap"), &f, &store).unwrap_err().code,
+        "no_hands"
+    );
+    f.actor = LaActor::beast(
+        ActorId::Creature(CreatureId(3)),
+        "ungulate",
+        &card("ungulate"),
+        50.0,
+    );
     assert_eq!(
         judge(&LaFrame::new("reap"), &f, &store).unwrap_err().code,
         "species_cannot"
@@ -825,29 +864,18 @@ fn slaughter_then_butcher_gives_meat_and_hide() {
     );
     assert!(r.done, "{r:?}");
     assert!(store.herd[&c.id].dead);
-    let k = *store.carcass.keys().next().unwrap();
+    let body = item(9, "carcass", fallen(&r)[0].1);
+    f.near.push(body.clone());
     let r = step(
-        &LaFrame::new("butcher").on(LaRef::Carcass(k)),
+        &LaFrame::new("butcher").on(LaRef::Carcass(body.id.clone())),
         &f,
         &mut store,
         3600.0 * 20.0,
         Degree::Success,
     );
-    let names: BTreeSet<String> = r
-        .effects
-        .iter()
-        .filter_map(|e| {
-            if let MatEffect::Made(m) = e {
-                Some(m.spec.clone())
-            } else {
-                None
-            }
-        })
-        .collect();
-    assert!(
-        names.contains("meat") && names.contains("hide"),
-        "{names:?}"
-    );
+    let (left, parts) = parted(&r, &body.id).unwrap();
+    assert_eq!(left, "meat");
+    assert!(parts.iter().any(|p| p == "hide"), "{parts:?}");
 }
 
 #[test]
@@ -880,14 +908,11 @@ fn felling_drops_logs() {
 
 #[test]
 fn crop_ripens_by_heat_and_not_when_cold() {
+    let row = crop("turnip");
+    // Seedlings: with no plants on it a field is no field of turnips when they would be ripe.
     let base = Plot {
         area_m2: 100.0,
-        tilled: 1.0,
-        crop: Some("turnip".into()),
-        row: Some(crop("turnip")),
-        sown: 1.0,
-        density: 1.0,
-        ..Plot::default()
+        ..Plot::standing("turnip", &row, 0.11)
     };
     let warm = DayWeather {
         t_c: 18.0,
@@ -906,10 +931,18 @@ fn crop_ripens_by_heat_and_not_when_cold() {
         density: BTreeMap::new(),
     };
     let mut p = base.clone();
-    for _ in 0..200 {
+    let days = ((row.gdd - p.gdd) / (warm.t_c - row.base_c)).ceil() as i32;
+    for _ in 1..days {
         tick::grow_plot(&mut p, &warm);
     }
+    assert!(!p.ripe, "a day too early");
+    tick::grow_plot(&mut p, &warm);
     assert!(p.ripe);
+    // Nobody reaps it: a hundredth of it falls every day, and within two years the field is open again.
+    for _ in 0..730 {
+        tick::grow_plot(&mut p, &warm);
+    }
+    assert!(p.crop.is_none() && !p.ripe);
     let mut q = base;
     for _ in 0..200 {
         tick::grow_plot(&mut q, &cold);
@@ -1089,7 +1122,10 @@ fn reaper() -> LaFacts {
 
 #[test]
 fn a_flooded_field_gives_the_grain_that_is_left() {
-    for (days, want) in [(0, 9.0), (1, 6.3), (2, 4.41)] {
+    // A hundred square metres of what the card of the plant gives, and each day under water takes its part of the rest.
+    let whole = 100.0 * crop("wheat").yield_kg_m2;
+    let kept = 1.0 - data().crops.flood.loss_per_day;
+    for (days, want) in [(0, whole), (1, whole * kept), (2, whole * kept * kept)] {
         let mut store = ripe_wheat();
         for _ in 0..days {
             store.strike(LaStrike {
@@ -1208,8 +1244,9 @@ fn threshed_wheat_is_grain_to_eat_and_flax_is_not() {
         );
         let things = made(&r);
         assert_eq!(things[0].spec, row.good);
-        assert_eq!(things[0].food.as_ref().map(|s| s.food.as_str()), food);
-        assert!(things[1].food.is_none(), "straw is no food");
+        let eaten = we_contracts::makeup::is_food;
+        assert_eq!(eaten(&things[0].spec), food.is_some());
+        assert!(!eaten(&things[1].spec), "straw is no food");
     }
 }
 
@@ -1226,7 +1263,7 @@ fn gathered_mushrooms_are_poisonous_in_themselves() {
         stands(&plants, ALL_LANDS, 9.0, 0.6, 1000.0, false)
     };
     f.place.forage = data::forage_at(&of(&["oak", "birch"]), f.place.t_c, true, true, true);
-    let none = |flora, wet| {
+    let none = |flora: &BTreeMap<_, _>, wet| {
         let there = data::forage_at(flora, f.place.t_c, true, true, wet);
         !there.contains_key("mushrooms")
     };
@@ -1251,9 +1288,11 @@ fn gathered_mushrooms_are_poisonous_in_themselves() {
             (1, "mushrooms"),
             "{r:?}"
         );
-        assert!(things[0].tags.is_empty());
-        let s = things[0].food.as_ref().unwrap();
-        assert_eq!((s.food.as_str(), s.poisonous), ("mushrooms", poisonous));
+        // The poison is a mark on its matter.
+        assert_eq!(
+            things[0].tags.iter().any(|t| t == "mark:poisonous"),
+            poisonous
+        );
     }
 }
 
@@ -1308,11 +1347,7 @@ fn a_hunted_animal_is_one_less_until_others_come() {
         "no creature of the world died: {r:?}"
     );
     assert!(store.rec(&deer.id).dead, "nobody meets it again");
-    let c = store.carcass.values().next().unwrap();
-    assert_eq!(
-        (store.carcass.len(), c.sp.as_str(), c.kg),
-        (1, "ungulate", 40.0)
-    );
+    assert_eq!(fallen(&r), [("ungulate".to_string(), 40.0, 1)]);
     let key = (place(), "ungulate".to_string());
     assert_eq!(store.taken[&key], 1.0);
     assert!(
@@ -1374,15 +1409,7 @@ fn the_last_fish_is_caught_once() {
             roll: &mut roll,
         },
     );
-    let things = made(&r);
-    assert_eq!(
-        (things.len(), things[0].kg, things[0].notes["count"]),
-        (1, 0.3, 1.0)
-    );
-    assert_eq!(
-        things[0].food.as_ref().map(|s| s.food.as_str()),
-        Some("fish")
-    );
+    assert_eq!(fallen(&r), [("fish".to_string(), card("fish").kg, 1)]);
     assert_eq!(store.taken[&(place(), "fish".to_string())], 1.0);
     let e = judge(&LaFrame::new("fish"), &f, &store).unwrap_err();
     assert_eq!((e.code.as_str(), e.attempted), ("no_fish", true));
@@ -1439,6 +1466,8 @@ fn two_traps_do_not_catch_the_same_last_animal() {
         t_c: 10.0,
         rain_mm: 0.0,
         snow: SnowPack::default(),
+        sun_mj_m2: 15.0,
+        sky_mj_m2: -4.0,
         density: BTreeMap::from([(
             "predator".to_string(),
             stock("predator", 1.1 / GAME_AREA_KM2, 0.001, 9.0),
@@ -1486,7 +1515,7 @@ fn planting() -> (LaFacts, LandStore) {
     let mut store = LandStore::default();
     store.plot(&place()).tilled = 1.0;
     let mut f = facts();
-    f.held.push(item(9, "potato", 5.0));
+    seed(&mut f, 9, "potato", 5.0);
     (f, store)
 }
 
@@ -1777,7 +1806,8 @@ fn a_kind_is_herded_when_it_pays_for_its_keepers() {
     assert!(pays > 0.5 * gives && pays < gives, "{pays} of {gives}");
     assert!(herd_pays(&cow, 2.0, 1.1 * gives).is_none());
     // Too heavy for few hands; and who lives on flesh is fed by nobody.
-    assert!(herd_pays(&cow, 0.1, 0.5 * gives).is_none());
+    let any = f64::NEG_INFINITY;
+    assert!(herd_pays(&cow, 0.05, any).is_none() && herd_pays(&cow, 0.1, any).is_some());
     assert!(herd_pays(&of("predator"), 2.0, 0.0).is_none());
 }
 

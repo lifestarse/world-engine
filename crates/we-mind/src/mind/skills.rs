@@ -227,9 +227,10 @@ mod tests {
     fn years_at_the_work_make_a_master_and_idle_years_unmake_him() {
         let n = mean(40);
         let craft = SkillId::CRAFT.0 as usize;
+        // A year of full days are the 2500 hours of half a master (`skills.json`), less what he forgot in it.
         let after = |y: f64| level(craft, after_years(&n, 2500.0, y), &n, 0);
         assert!(
-            after(1.0) < 45 && after(3.0) < after(10.0),
+            (40..50).contains(&after(1.0)) && after(1.0) < after(3.0) && after(3.0) < after(10.0),
             "{}",
             after(1.0)
         );

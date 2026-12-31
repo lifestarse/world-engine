@@ -418,7 +418,7 @@ mod tests {
         };
         let ev = apply_mind_effects(&fx, &mut st, 100, &NoBases, 1440, &cfg).unwrap();
         assert_eq!(econs[&b].wallet.cash, Money(20));
-        assert!(minds[&b].marks.contains(&SkillId::CRAFT));
+        assert!(minds[&b].today[&SkillId::CRAFT] > 0.0, "practice of today");
         assert_eq!(minds[&a].events.len(), 1);
         assert_eq!(
             ties.value(a, b, TieAxis::Grudge, 100, &NoBases, 1440, &cfg.ties),

@@ -340,7 +340,11 @@ mod tests {
     fn a_body_can_work_about_a_third_of_the_day() {
         let h = work_share(1.0 / 3.0) * 24.0;
         assert!((8.0..9.0).contains(&h), "{h}");
-        assert!(work_share(0.65) < work_share(0.3));
+        // Who sleeps more spends less and could work longer, until the day itself has no more waking hours.
+        assert!(work_share(0.4) > work_share(0.3));
+        for sleep in [0.7, 0.8, 0.95] {
+            assert!((work_share(sleep) - (1.0 - sleep)).abs() < 1e-12);
+        }
     }
 
     #[test]

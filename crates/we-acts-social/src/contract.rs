@@ -715,16 +715,18 @@ mod tests {
             item(4, &victim),
             money(&thief, &victim, 5),
             money(&victim, &thief, 0),
-            goods(&thief, &victim, "bread", 1),
+            goods(&thief, &victim, "soap", 1),
             goods(&victim, &thief, "Not A Good", 1),
             money(&victim, &thief, 7),
+            goods(&victim, &thief, "soap", 2),
+            // Food is no counted good: it is taken as a thing.
             goods(&victim, &thief, "bread", 2),
         ];
         let took = vec![
             Taken::Item(ItemId(3)),
             Taken::Money(Money(7)),
             Taken::Good {
-                good: GoodId::new("bread").unwrap(),
+                good: GoodId::new("soap").unwrap(),
                 count: 2,
             },
         ];

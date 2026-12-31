@@ -357,7 +357,7 @@ pub(super) fn long_acts_run_as_processes() {
     assert!(reps[0]
         .effects
         .iter()
-        .any(|e| matches!(e, ActEffect::StateChange { to, .. } if to.as_str() == "cooked")));
+        .any(|e| matches!(e, ActEffect::StateChange { to, .. } if to.as_str() == "hot")));
     assert!(reps[0]
         .events
         .iter()

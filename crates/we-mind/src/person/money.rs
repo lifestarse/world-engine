@@ -451,8 +451,8 @@ mod tests {
     #[test]
     fn food_that_lacks_is_dear_and_soap_is_not() {
         let at = |food: f64| SitePrices {
-            ref_income: Money(90_000),
             food,
+            ..SitePrices::normal(Money(90_000))
         };
         let price = |food: f64| food_price(&spec("groceries"), 10_000, at(food)).unwrap().0;
         for food in [0.7, 1.9, 3.0, 40.0] {

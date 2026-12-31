@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 868366da0db06b471f074cac2b2ecd5c3beea6dbb3a7635829d5942ebf032388 # shrinks to f = ActFacts { species: SpeciesCaps { hands: 2, grip: 1.0, fine: true, speech: true, swim: true, dig: true, mouth: true, fire: true, voice: true }, body: BodyCaps { conscious: true, asleep: false, posture: Standing, tired: 0, free_hands: 0, lift_kg: None, tempo: 1.0, cold_hands: false, pain: 0.0, hurt_hands: false, manual: 1.0, mouth_free: true, slots: None, speed_m_s: None }, entities: {}, place: PlaceFacts { id: None, props: [], lux_ok: false, lux: None, indoors: false, rain: false, wind: false, private: false }, skills: {}, needs: NeedLevels { hunger: 0.0, thirst: 0.0, sleep: 0.0, cold: 0.0 }, consent: {} }, ci = 76, pat = 0, deg = -1

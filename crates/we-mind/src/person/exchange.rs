@@ -602,7 +602,7 @@ mod tests {
         let mut d = offer(
             PersonId(1),
             Party::Person(PersonId(2)),
-            good("fish"),
+            good("soap"),
             2,
             Money(5),
             DealSide::Buyer,

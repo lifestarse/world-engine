@@ -150,7 +150,7 @@ fn weighing_what_has_no_item_mass_is_refused_without_an_estimate() {
             assert!(!r.effects.iter().any(|s| matches!(s, SocEffect::Estimate { .. })), "{r:?}");
         }
     }
-    for e in [XEnt::Item(ItemId(1)), good("grain"), XEnt::Cash] {
+    for e in [XEnt::Item(ItemId(1)), good("soap"), XEnt::Cash] {
         let r = run(&XFrame::new(XCls::Weigh, p(1)).p(e), &x, &phys, &rc(XCls::Weigh));
         assert!(r.ok && r.effects.iter().any(|s| matches!(s, SocEffect::Estimate { .. })), "{r:?}");
     }
@@ -161,7 +161,7 @@ fn every_weighed_patient_gets_the_estimate_of_its_own_mass() {
     let x = mug_watched_by(&[]).with(ItemId(2), XItem::new("sack", ItemKind::Misc, Slot::Hand, Ent::Actor(p(1)), 10.0));
     let phys = FixedPhysics::degree(Degree::Success);
     // Items, a counted good (3 x 1 kg) and coins (3 x 5 g), in both orders.
-    let mut mix = [(XEnt::Item(ItemId(2)), 10.0), (good("grain"), 3.0 * GOOD_KG), (XEnt::Cash, 3.0 * COIN_KG), (XEnt::Item(ItemId(1)), 0.3)];
+    let mut mix = [(XEnt::Item(ItemId(2)), 10.0), (good("soap"), 3.0 * GOOD_KG), (XEnt::Cash, 3.0 * COIN_KG), (XEnt::Item(ItemId(1)), 0.3)];
     for _ in 0..2 {
         let f = mix.iter().fold(XFrame::new(XCls::Weigh, p(1)).amount(3), |f, (e, _)| f.p(e.clone()));
         let r = run(&f, &x, &phys, &rc(XCls::Weigh));
@@ -216,7 +216,7 @@ fn every_class_accepts_only_its_kinds_of_patient() {
         ("item", XEnt::Item(ItemId(1))),
         ("door", XEnt::Door(DoorId(1))),
         ("person", XEnt::Person(p(2))),
-        ("counted", good("grain")),
+        ("counted", good("soap")),
         ("cash", XEnt::Cash),
         ("own_bag", XEnt::OwnBag),
         ("place", XEnt::Place(PlaceId(5))),
@@ -318,7 +318,7 @@ fn a_thing_is_put_only_into_a_container_or_the_own_bag() {
             (2, Some(XEnt::Person(p(2))), wrong),
             (2, Some(XEnt::Door(DoorId(1))), wrong),
             (2, Some(XEnt::Cash), wrong),
-            (2, Some(good("grain")), wrong),
+            (2, Some(good("soap")), wrong),
             (2, None, "frame.no_destination"),
             (2, Some(XEnt::Item(ItemId(99))), "world.no_such"),
             (2, Some(XEnt::Item(ItemId(5))), "sense.unseen"),

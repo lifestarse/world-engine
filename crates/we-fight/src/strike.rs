@@ -762,13 +762,17 @@ mod tests {
         );
         // ... but the arrow is no such blow, from there or from right behind
         assert!(!aware(&cx, &far));
-        let mut near = state(-0.5);
+        let mut near = state(-2.0);
         arm(&mut near, 1, "longbow_arrow");
         assert!(!aware(&cx, &near));
         assert!(
             aware(&cx, &state(-0.5)),
-            "the fist from the same place is heard"
+            "the fist from right behind is heard"
         );
+        // Within the arm's reach nobody draws a bow: he strikes, and that is a blow (`wielded_at`).
+        let mut touching = state(-0.5);
+        arm(&mut touching, 1, "longbow_arrow");
+        assert!(aware(&cx, &touching));
     }
 
     #[test]

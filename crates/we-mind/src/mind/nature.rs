@@ -184,13 +184,14 @@ mod tests {
         assert_eq!(man(1, [None; 2]).of_kind(Factor::O), 0.0);
     }
 
-    /// A hard childhood makes a wary man; the same years do less to a grown one.
+    /// A hard childhood makes a wary man; the same month does less to a grown one.
     #[test]
     fn a_life_leaves_its_mark() {
         let year = STD_YEAR_MIN;
         let after = |from: i64| {
             let mut x = man(1, [None; 2]);
-            for d in 0..365 {
+            // A month: over years both would come near to the most a life can change.
+            for d in 0..30 {
                 x.live(from * year + d * 1440, -200, 200, false);
             }
             x.lived[Factor::N as usize]

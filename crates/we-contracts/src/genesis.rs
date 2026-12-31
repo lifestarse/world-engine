@@ -321,7 +321,7 @@ mod tests {
         assert!(
             g.sex.is_none() && g.age_years.is_none() && g.name.is_none() && g.species.is_none()
         );
-        assert_eq!(g.tech, TechTier::Medieval);
+        assert!(g.tech.is_none(), "the level grows from the world");
         assert_eq!(g.planet_preset, PlanetPreset::Random { host_age_gyr: 4.6 });
         let back: GenesisSpec = parse(&to_json(&g).unwrap()).unwrap();
         assert_eq!(back, g);

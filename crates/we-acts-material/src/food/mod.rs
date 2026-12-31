@@ -147,10 +147,7 @@ pub fn nutrition(fs: &Foodstuff, kg: f64) -> (f64, f64) {
     if !(whole > 0.0) {
         return (0.0, 0.0);
     }
-    (
-        (fs.kcal_kg() * kg).round(),
-        (fs.lump.water_kg() / whole * kg * 1000.0).round(),
-    )
+    (fs.kcal_kg() * kg, fs.lump.water_kg() / whole * kg * 1000.0)
 }
 
 /// Ethanol grams in 'kg' of it.
@@ -243,4 +240,4 @@ pub fn skill_pace(level: f64) -> f64 {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

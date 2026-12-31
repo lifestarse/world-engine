@@ -1376,7 +1376,7 @@ mod tests {
     fn the_rain_wets_the_clothes_and_the_snow_melts_on_them() {
         let dry = Clothing {
             clo: 1.0,
-            hold_kg: 2.0,
+            hold_kg: 8.0,
             dry_kg: 4.0,
             worn: true,
             ..Clothing::default()
@@ -1387,20 +1387,20 @@ mod tests {
             weather_soak(&mut c, 1.8, precip, snow, s);
             c.water_kg
         };
-        // 2 mm/h of rain on 2.3 m2 of cloth for an hour
+        // 3 mm/h of rain on 2.4 m2 of cloth for an hour
         let area = clothing_area(&dry, 1.8);
-        assert!((wet(2.0, 0.0, hour) - 2.0 / 3600.0 * hour * area).abs() < 1e-12);
+        assert!((wet(3.0, 0.0, hour) - 3.0 / 3600.0 * hour * area).abs() < 1e-12);
         // the same fall as snow: only what the heat through the clothes melts
         let melted = SKIN_C / (CLO_R * 1.0) * area * hour / L_FUSION_J_KG;
-        assert!((wet(2.0, 2.0, hour) - melted).abs() < 1e-12);
-        assert!(melted < 2.0 / 3600.0 * hour * area, "snow wets less than rain");
+        assert!((wet(3.0, 3.0, hour) - melted).abs() < 1e-12);
+        assert!(melted < 3.0 / 3600.0 * hour * area, "snow wets less than rain");
         // thicker clothes let less heat out, so less of the snow melts
         let thick = {
             let mut c = Clothing {
                 clo: 3.0,
                 ..dry.clone()
             };
-            weather_soak(&mut c, 1.8, 2.0, 2.0, hour);
+            weather_soak(&mut c, 1.8, 3.0, 3.0, hour);
             c.water_kg
         };
         assert!(thick < melted, "{thick} against {melted}");

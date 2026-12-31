@@ -40,8 +40,12 @@ proptest! {
         let ctx = OutcomeCtx { cat: &c, actor: person(1), facts: &f, ruling: Some(&r1), place: Some(PlaceId(1)), n: 1 };
         let o = outcome(&ctx, &plan, Some(d), s);
         prop_assert_eq!(o.done, deg >= 1);
-        if deg == -1 { prop_assert!(o.effects.is_empty()); }
-        if deg < 0 { prop_assert!(o.effects.len() <= 2); }
+        // What is thrown leaves the hand however the throw goes; nothing else comes of a plain failure.
+        let thrown = plan.steps.iter().filter(|s| s.prim == Prim::Throw).count();
+        let left = |e: &&ActEffect| matches!(e, ActEffect::Drop { .. });
+        if deg < 0 { prop_assert_eq!(o.effects.iter().filter(left).count(), thrown); }
+        if deg == -1 { prop_assert_eq!(o.effects.len(), thrown); }
+        if deg < 0 { prop_assert!(o.effects.len() <= 2 + thrown); }
         for e in lower(&o.effects, &f) { prop_assert!(we_contracts::Record::check(&e).is_ok()); }
         // a refused frame never commits anything but a log row and, at most, time.
         let fams = Families::new();

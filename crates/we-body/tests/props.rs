@@ -59,7 +59,7 @@ proptest! {
     }
 
     #[test]
-    fn calm_step_splitting(seed in 0u64..1000, hours in 1.0f64..8.0, n in 2usize..10, air in 10.0f64..28.0) {
+    fn calm_step_splitting(seed in 0u64..1000, hours in 1.0f64..8.0, n in 2usize..10, air in 10.0f64..34.0) {
         let p = BodyParams::default();
         let e = env(air, false);
         let mut a = body(seed, 35.0);
@@ -69,8 +69,13 @@ proptest! {
             b.step(hours * 3600.0 / n as f64, &e, &BodyAction::default(), &StepCtx::default(), &p, &mut Vec::new());
         }
         prop_assert!((a.t_s - b.t_s).abs() < 1e-6);
-        prop_assert!((a.thermal.core_c - b.thermal.core_c).abs() < 0.05, "{} {}", a.thermal.core_c, b.thermal.core_c);
-        prop_assert!((a.needs.reserves.store_kcal - b.needs.reserves.store_kcal).abs() < 2.0);
+        // In the cold the body burns food to keep warm, and hunger leaves it less against the cold: that turns once a step, so
+        // there a long step and short ones agree to a hundredth of what was burnt.
+        let (ra, rb) = (&a.needs.reserves, &b.needs.reserves);
+        let cold = ra.cold_kcal_day > 0.0 || rb.cold_kcal_day > 0.0;
+        let (off_c, off_kcal) = if cold { (0.25, 0.01 * ra.book.heat_kcal) } else { (0.05, 2.0) };
+        prop_assert!((a.thermal.core_c - b.thermal.core_c).abs() < off_c, "{} {}", a.thermal.core_c, b.thermal.core_c);
+        prop_assert!((ra.store_kcal - rb.store_kcal).abs() < off_kcal, "{} {}", ra.store_kcal, rb.store_kcal);
         prop_assert!((a.needs.reserves.water_def_ml - b.needs.reserves.water_def_ml).abs() < 15.0);
         prop_assert!(a.needs.reserves.water_def_ml >= 0.0 && b.needs.reserves.water_def_ml >= 0.0);
     }

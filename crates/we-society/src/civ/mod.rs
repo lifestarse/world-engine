@@ -128,6 +128,17 @@ impl CivWorld {
         v
     }
 
+    /// \[NEW\] Whose history the planet has: the first of the lead order that lives on land and keeps a fire, without one the
+    /// first of all. Their land, their craft and their home are one people's.
+    pub fn makers(&self) -> Option<usize> {
+        let order = self.lead_order();
+        let fit = |i: &usize| {
+            let s = &self.species[*i];
+            s.habitat != Habitat::Water && s.fire_possible(self.o2_bar, self.pressure_bar)
+        };
+        order.iter().copied().find(fit).or(order.first().copied())
+    }
+
     fn bio_tag(&self) -> bool {
         self.species.iter().any(|s| {
             s.habitat == Habitat::Water
@@ -178,7 +189,7 @@ impl CivWorld {
             0
         };
         let n = self.species.len().max(1) as f64;
-        let first = self.lead_order().first().copied();
+        let first = self.makers();
         let lead = first.map(|i| &self.species[i]);
         let mind = first.and_then(|i| self.bodies.get(i)).map(|b| b.mind);
         CivProfile {
@@ -258,7 +269,7 @@ impl CivMode {
 pub struct Civ {
     pub mode: CivMode,
     pub world: CivWorld,
-    /// What the land feeds of its lead species, and what the planet does to it; a chronicle asks for them.
+    /// What the land feeds of its people (`CivWorld::makers`), and what the planet does to it; a chronicle asks for them.
     land: Land,
     ages: Arc<Ages>,
     cache: Mutex<BTreeMap<u32, (Arc<Chronicle>, Option<Heritage>)>>,

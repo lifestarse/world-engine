@@ -3,7 +3,7 @@
 use super::*;
 use crate::paf::{PafFacts, PafFrame, TraceBase, TraceSense};
 use crate::staging::Staged;
-use we_contracts::acts::{ActFrame, EntityFacts};
+use we_contracts::acts::{ActFrame, EntityFacts, RoleFill};
 use we_contracts::effect::Effect;
 use we_contracts::items::ItemAt;
 use we_contracts::scales::{EntityKind, FrameSource, PersonSlot};
@@ -195,7 +195,16 @@ fn plain_going_is_not_rolled() {
     families.register(&motion).unwrap();
     let cat = families.catalog().unwrap();
     let away = Ent::Place(PlaceId(6));
-    let facts = facts_of_me().with_entity(away.clone(), we_acts::entity(EntityKind::Place, &[]));
+    let load = Ent::Item(ItemId(9));
+    let facts = facts_of_me()
+        .with_entity(away.clone(), we_acts::entity(EntityKind::Place, &[]))
+        .with_entity(
+            load.clone(),
+            EntityFacts {
+                mass_kg: Some(2.0),
+                ..we_acts::entity(EntityKind::Thing, &["grabbable"])
+            },
+        );
     let roller = FixedRoller(Rolled::Degree(Degree::Fumble));
     let ctx = AttemptCtx {
         cat: &cat,
@@ -206,12 +215,16 @@ fn plain_going_is_not_rolled() {
         observers: &[],
     };
     let go = |cls: &str, facts: &Facts| {
+        let mut roles: BTreeMap<_, _> =
+            [(Role::Destination, RoleFill::Entity(away.clone()))].into();
+        // Who carries carries something.
+        if cls == "carry" {
+            roles.insert(Role::Patient, RoleFill::Entity(load.clone()));
+        }
         let frame = ActFrame {
             cls: ClassId::new(format!("motion.{cls}")).unwrap(),
             lemma: None,
-            roles: [(Role::Destination, RoleFill::Entity(away.clone()))]
-                .into_iter()
-                .collect(),
+            roles,
             unbound: vec![],
             source: FrameSource::Free,
         };
@@ -896,34 +909,19 @@ fn a_staged_act_runs_for_the_actor_of_the_hook() {
     assert!(fam.take_outcome(p(1), &c).unwrap().outcome.is_some());
 }
 
-/// ACTS-2: the bought thing comes to the actor of the hook, also when the facts have no Myself entity.
+/// A purchase is paid for in the typed outcome alone: a bare hook, which moves no coin, hands nothing over.
 #[test]
-fn a_bought_thing_comes_to_the_actor_of_the_hook() {
+fn what_nobody_paid_for_stays_with_its_owner() {
     let things = SocialFamily::things().unwrap();
-    let (plan, mut facts) = act_on_item(
+    let (plan, facts) = act_on_item(
         &things,
         "buy",
         Some(p(2)),
         &[(Role::Recipient, Ent::Actor(p(2)))],
     );
-    facts.entities.remove(&Ent::Actor(p(1)));
-    assert_eq!(facts.myself(), None);
     let mut out = Vec::new();
     things.outcome_extra(&plan, Degree::Success, &facts, p(1), 1, &mut out);
-    let thing = Ent::Item(ItemId(5));
-    assert_eq!(
-        out,
-        vec![
-            ActEffect::MoveEntity {
-                entity: thing.clone(),
-                to: MoveTo::WithActor(p(1))
-            },
-            ActEffect::OwnerChange {
-                entity: thing,
-                to: Ent::Actor(p(1))
-            }
-        ]
-    );
+    assert_eq!(out, vec![]);
 }
 
 #[test]

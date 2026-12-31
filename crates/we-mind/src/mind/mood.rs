@@ -356,7 +356,7 @@ mod tests {
     #[test]
     fn temper_ranges() {
         let of = |i| {
-            let who = Nature::born(WorldSeed(1), PersonId(i), None, 0, [None; 2]);
+            let who = Nature::born(we_core::id::WorldSeed(1), PersonId(i), None, 0, [None; 2]);
             i32::from(temper(&who).p)
         };
         let mean = (0..400).map(of).sum::<i32>() / 400;

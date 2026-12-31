@@ -1056,6 +1056,8 @@ mod aid_duration_tests {
                 pos: None,
                 wet_mass_kg: None,
                 consumed: true,
+                sharp: false,
+                edge: 1.0,
             },
         );
         if let Some(g) = st.gear.get_mut(&p(1)) {

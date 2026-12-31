@@ -33,6 +33,8 @@ pub(crate) fn sample_obs() -> Observation {
                 thing: h(3),
                 what: SpecKey::new("knife").unwrap(),
                 slot: PersonSlot::Hand,
+                signs: vec![VisibleSign::Blood],
+                smell: None,
             }],
             coins: 12,
             max_volume: Some(Volume::Loud),
@@ -98,6 +100,15 @@ pub(crate) fn sample_obs() -> Observation {
         at_war: false,
         news: vec![],
         lived: None,
+        stores: vec![StoreView {
+            thing: h(4),
+            whose: StoreOf::Home,
+            spec: SpecKey::new("bread").unwrap(),
+            grams: 800,
+            price: None,
+            signs: vec![],
+            smell: Some(Band4::Mild),
+        }],
         menu: vec![
             MenuItem {
                 id: MoveId(0),

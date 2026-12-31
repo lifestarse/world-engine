@@ -467,44 +467,46 @@ pub(super) fn dead_shock_save_kills_a_fainted_body() {
     assert_eq!(has(&r2, Code::Died, None), 0);
 }
 
+/// The gasp of cold water takes the reaction, and with it the blow that who stands on his guard has kept for a leaver.
+/// Who does nothing strikes with the arm of the moment, which the gasp leaves him.
 #[test]
 pub(super) fn cold_shock_costs_the_reaction_for_free_strikes() {
     let st = state(&[(1, 0.0, 0.0, 1), (2, 0.5, 0.0, 2)]);
-    let mut ports = StubPorts::default();
     let c = ctx();
-    let retreat = mv(p(1), MoveKind::Retreat, at(p(2)), TargetKind::Enemy);
-    let r = run(&st, vec![retreat.clone()], &ports, &c);
-    assert_eq!(has(&r, Code::FreeStrike, Some(p(2))), 1, "control: the free strike happens");
+    let retreat = || mv(p(1), MoveKind::Retreat, at(p(2)), TargetKind::Enemy);
+    let guard = || mv(p(2), MoveKind::Hold, None, TargetKind::None);
+    let mut ports = StubPorts::default();
+    let struck = |r: &MomentResult| has(r, Code::FreeStrike, Some(p(2)));
+    assert_eq!(struck(&run(&st, vec![retreat(), guard()], &ports, &c)), 1, "control: the free strike happens");
     ports.env_events.insert(p(2), vec![BodyEnvEventKind::ColdShock]);
-    let r = run(&st, vec![retreat], &ports, &c);
+    let r = run(&st, vec![retreat(), guard()], &ports, &c);
     assert_eq!(has(&r, Code::ColdShock, Some(p(2))), 1);
-    assert_eq!(has(&r, Code::FreeStrike, Some(p(2))), 0, "gasping: no reaction left");
+    assert_eq!(struck(&r), 0, "gasping: no reaction left");
     assert!(r.ops.iter().any(|o| matches!(o, Op::Turn(a, t) if *a == p(2) && t.reaction == 0)));
+    assert_eq!(struck(&run(&st, vec![retreat()], &ports, &c)), 1, "the arm is free");
 }
 
-/// A free strike is its own exchange: the attacker's strike and his free strike at the same leaver in one
-/// moment are two records of the attack ledger with their own dice (they once shared the strike key).
+/// The arm has time for one blow in a moment, chosen or free: who has struck does not strike the leaver again, and who
+/// has not does. Every blow is a record of the attack ledger of its own.
 #[test]
-pub(super) fn free_strike_is_its_own_exchange() {
+pub(super) fn a_moment_has_one_blow_of_an_arm() {
     let st = state(&[(1, 0.0, 0.0, 1), (2, 0.5, 0.0, 2)]);
-    let moves: BTreeMap<ActorId, Move> = [mv(p(2), MoveKind::Strike, at(p(1)), TargetKind::Enemy), mv(p(1), MoveKind::Retreat, at(p(2)), TargetKind::Enemy)].into_iter().collect();
-    let mut left = 0;
-    for seed in 0..20u64 {
-        let ports = KernelPorts::new();
-        let c = FightCtx::new(Stream::root(WorldSeed(seed)), 3.0);
-        let r = resolve_moment(&st, &moves, &c, &ports).expect("resolves");
-        let codes: Vec<&str> = r.events.iter().map(|e| e.code.as_str()).collect();
-        // a free strike that lands has its own code, one that does not is a miss
-        let blows = r.events.iter().filter(|e| e.actor == Some(p(2)) && matches!(e.code.as_str(), "hit" | "free_strike" | "miss" | "dodged" | "parried")).count();
-        // who got away was struck at twice; only a blow that put him out keeps him from leaving
-        if has(&r, Code::Retreat, Some(p(1))) == 1 {
-            left += 1;
-            assert_eq!(blows, 2, "seed {seed}: {codes:?}");
+    let leave = || mv(p(1), MoveKind::Retreat, at(p(2)), TargetKind::Enemy);
+    let strike = || mv(p(2), MoveKind::Strike, at(p(1)), TargetKind::Enemy);
+    for (moves, told) in [(vec![strike(), leave()], "strike"), (vec![leave()], "free_strike")] {
+        let moves: BTreeMap<ActorId, Move> = moves.into_iter().collect();
+        let mut left = 0;
+        for seed in 0..20u64 {
+            let ports = KernelPorts::new();
+            let c = FightCtx::new(Stream::root(WorldSeed(seed)), 3.0);
+            let r = resolve_moment(&st, &moves, &c, &ports).expect("resolves");
+            let codes: Vec<&str> = r.events.iter().map(|e| e.code.as_str()).collect();
+            // a free strike that lands has its own code, one that does not is a miss
+            let blows = r.events.iter().filter(|e| e.actor == Some(p(2)) && matches!(e.code.as_str(), "hit" | "free_strike" | "miss" | "dodged" | "parried")).count();
+            assert_eq!(blows, 1, "{told}, seed {seed}: {codes:?}");
+            assert_eq!(ports.take_attacks().len(), 1, "{told}, seed {seed}: every blow is an exchange");
+            left += has(&r, Code::Retreat, Some(p(1)));
         }
-        let ledger = ports.take_attacks();
-        assert_eq!(ledger.len(), blows, "seed {seed}: every blow is an exchange: {codes:?}");
-        let keys: BTreeSet<_> = ledger.iter().map(|x| x.key()).collect();
-        assert_eq!(keys.len(), blows, "seed {seed}");
+        assert!(left > 0, "{told}: nobody left: the test shows nothing");
     }
-    assert!(left > 0, "nobody left: the test shows nothing");
 }

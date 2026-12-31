@@ -362,8 +362,8 @@ fn a_grab_of_another_body_tells_the_world_the_old_hold_ended() {
     };
     let of = |target: u64, on: bool| Effect::Grab { who: p(1), target: p(target), on };
     assert_eq!(grabs(3), vec![of(2, false), of(3, true)]);
-    // a new grab of the same body ends nothing
-    assert_eq!(grabs(2), vec![of(2, true)]);
+    // whom he holds already he keeps: there is nothing to tell
+    assert_eq!(grabs(2), vec![]);
 }
 
 #[test]

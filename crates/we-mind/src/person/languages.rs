@@ -54,6 +54,7 @@ mod tests {
         assert_eq!(level_after(12.0, 30.0, 0.0), LangLevel::Fluent);
         assert_eq!(level_after(4.0, 2.0, 0.0), LangLevel::Native);
         // A speech of the same family comes sooner.
-        assert_eq!(level_after(3.0, 30.0, 0.7), LangLevel::Fluent);
+        assert_eq!(level_after(3.1, 30.0, 0.7), LangLevel::Fluent);
+        assert_eq!(level_after(3.1, 30.0, 0.6), LangLevel::Daily);
     }
 }

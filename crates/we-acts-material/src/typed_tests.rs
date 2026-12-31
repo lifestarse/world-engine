@@ -1,6 +1,7 @@
 use super::*;
 use crate::family::{MaterialFamily, Residue};
-use crate::food::{new_state, FoodActor, FoodFacts, FoodFrame, FoodThing, Where};
+use crate::food::tests::{fresh, grown};
+use crate::food::{FoodActor, FoodFacts, FoodFrame, FoodThing, Where};
 use std::collections::BTreeMap;
 use we_acts::{ActEffect, ActFamily, ActRuling, Facts, Plan};
 use we_contracts::actions::TargetRef;
@@ -55,7 +56,7 @@ fn meat_and_knife(knife: bool) -> Typed {
     let mut f = FoodFacts::new(FoodActor::human(me()));
     f.things.push(FoodThing::food(
         item(1),
-        new_state("meat", &[], 0.0),
+        fresh("meat", 1.0),
         Where::Near,
         1.0,
     ));
@@ -137,7 +138,7 @@ fn staged_food_act_runs_the_full_engine_through_the_hooks() {
     assert!(res[0]
         .effects
         .iter()
-        .any(|e| matches!(e, MatEffect::FoodSet { .. })));
+        .any(|e| matches!(e, MatEffect::Matter { .. })));
     assert!(fam.drain_residue().is_empty());
     // staging is consumed by the outcome
     assert!(fam.staged(&cls("food.cut"), me()).is_none());
@@ -359,6 +360,8 @@ fn daily_to_goes_back_by_the_length_of_the_day() {
                 t_c: 15.0,
                 rain_mm: 1.0,
                 snow,
+                sun_mj_m2: 15.0,
+                sky_mj_m2: -4.0,
                 density: BTreeMap::new(),
             })
         };
@@ -732,7 +735,7 @@ fn staged_act_through_the_shared_pipeline() {
         res.iter().any(|r| r
             .effects
             .iter()
-            .any(|e| matches!(e, MatEffect::FoodSet { .. }))),
+            .any(|e| matches!(e, MatEffect::Matter { .. }))),
         "{res:?}"
     );
     // a refused staging refuses the attempt with the family's reason
@@ -751,7 +754,8 @@ fn staged_outcomes_are_deterministic() {
         let mut f = FoodFacts::new(FoodActor::human(me()));
         f.things.push(FoodThing::food(
             item(1),
-            new_state("meat", &[], 0.6),
+            // So many germs that the dice decide.
+            grown("meat", 0.3, 1e-4),
             Where::Hand,
             0.3,
         ));

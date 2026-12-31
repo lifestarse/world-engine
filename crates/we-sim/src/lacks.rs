@@ -418,16 +418,21 @@ fn asked(
     });
     for (trade, part) in share(&out, &feeds) {
         // Who lives on the wild is out the longer the less is left there, up to `LONG_HUNT` times as long.
-        let wild = trades::works(&trade)
-            .iter()
-            .any(|w| makeup::is_food(w.makes.as_str()) && trades::ware(w.makes.as_str()).is_none());
+        let wild = on_wild(&trade);
         let more = (wild
             .then(|| crate::wild::kcal_h(st, s.id, &trade))
             .flatten())
         .map_or(1.0, |now| (base_h / now.max(1e-9)).min(LONG_HUNT));
         if let Some(a) = out.get_mut(&trade) {
-            a.s += food_s * more * part;
-            a.serves_s += food_s * more * part;
+            // What the barns have need not be sought in the wild, but whoever finds nothing better may.
+            let there = wild
+                .then(|| crate::trade::fed(st, s.id))
+                .flatten()
+                .unwrap_or(0.0);
+            let seeks = food_s * more * part;
+            a.s += seeks * (1.0 - there);
+            a.serves_s += seeks * (1.0 - there);
+            a.room_s += seeks * there;
             a.price = food_price / more;
             // Nobody buys game while the barns are full.
             if food_price >= 1.0 {
@@ -449,7 +454,8 @@ fn asked(
         }
     }
     let stint = stint_s(st, s, ids);
-    for (trade, a) in out.iter_mut() {
+    // Whoever makes what is bought keeps at it; who lives on the wild first looks where his hands bring most (`needed`).
+    for (trade, a) in out.iter_mut().filter(|(t, _)| !on_wild(t)) {
         a.sell(stint * f64::from(a.hands) - a.s, serves(trade));
     }
     if let (Some(a), Some(fed)) = (out.get_mut(RITES), crate::trade::keeps_rites(st, s.id)) {
@@ -471,6 +477,13 @@ fn asked(
         }
     }
     out
+}
+
+/// Whether a trade takes its food from the wild, which nobody keeps.
+fn on_wild(trade: &str) -> bool {
+    let food =
+        |w: &Work| makeup::is_food(w.makes.as_str()) && trades::ware(w.makes.as_str()).is_none();
+    trades::works(trade).iter().any(food)
 }
 
 /// Seconds a grown body works in a local day of a site.
@@ -741,8 +754,8 @@ fn spare(
 }
 
 /// \[NEW\] In the morning everybody belongs to his own trade; whom it does not need goes where his hands bring most
-/// (`needed`), and who finds nothing has nothing to do today: he is told of beside what is asked. What he did most in a year is his
-/// trade (`Job::worked_a_day`).
+/// (`needed`), be it more of his own, and who finds nothing has nothing to do today: he is told of beside what is asked.
+/// What he did most in a year is his trade (`Job::worked_a_day`).
 fn go_where_needed(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -769,8 +782,7 @@ fn go_where_needed(
     let stint = stint_s(st, s, ids);
     let mut go: Vec<(PersonId, String)> = Vec::new();
     for (pid, own) in spare(st, or, s, ids, &mut all, stint, at) {
-        let to = needed(st, s, pid, &open, &all, stint, at).filter(|t| *t != own);
-        let Some(trade) = to else {
+        let Some(trade) = needed(st, s, pid, &open, &all, stint, at) else {
             idle.insert(pid);
             continue;
         };
@@ -778,7 +790,9 @@ fn go_where_needed(
             a.hands += 1;
             a.sell(f64::from(a.hands) * stint - a.s, serves(&trade));
         }
-        go.push((pid, trade));
+        if trade != own {
+            go.push((pid, trade));
+        }
     }
     let place = |trade: &str| {
         let mate = mate_of(st, ids, trade).and_then(|m| st.people.get(m));

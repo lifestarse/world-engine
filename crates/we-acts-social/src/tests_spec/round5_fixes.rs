@@ -37,10 +37,15 @@ fn drag_speed_and_met_come_from_body_drag_plan() {
 
 #[test]
 fn drag_feels_planet_gravity_through_drag_plan() {
-    // 50 kg on soil (body drag_mu 0.55): 270 N at 9.81 m/s2 is within a 400 N pull, 550 N at 20 m/s2 is not.
+    // On soil (body drag_mu 0.55), with two hands of 400 N each. 50 kg rub with 270 N at 9.81 m/s2 and 550 N at 20:
+    // both are within the pull. 100 kg he must take by one end, for his feet hold only half his weight: at 20 m/s2 the
+    // 81 kg that still drag rub with 890 N, more than the 700 N left to hands that bear the other 19 kg.
     let earth = cost(&drag_frame(), &drag_facts(50.0, Some(9.81)));
     assert!(earth.refuse.is_none(), "{earth:?}");
-    let heavy = cost(&drag_frame(), &drag_facts(50.0, Some(20.0)));
+    let slower = cost(&drag_frame(), &drag_facts(50.0, Some(20.0)));
+    assert!(slower.refuse.is_none() && slower.speed_ms < earth.speed_ms, "{slower:?} {earth:?}");
+    assert!(cost(&drag_frame(), &drag_facts(100.0, Some(9.81))).refuse.is_none());
+    let heavy = cost(&drag_frame(), &drag_facts(100.0, Some(20.0)));
     assert_eq!(heavy.refuse, Some(MReason::CantMove), "{heavy:?}");
     assert_eq!(heavy.speed_ms, 0.0);
     let light = cost(&drag_frame(), &drag_facts(50.0, Some(1.62)));

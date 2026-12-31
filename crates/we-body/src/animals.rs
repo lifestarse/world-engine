@@ -641,7 +641,13 @@ mod tests {
             .build
             .contains(&NaturalWeapon::Horns));
         assert!(of("ungulate").dimorphism > 1.2 && of("fish").dimorphism < 1.0);
-        assert_eq!(of("fish").build, vec![NaturalWeapon::Tail]);
+        // A fish lives on other fish for the most part; one that eats weed has nothing but its tail.
+        assert_eq!(of("fish").build, vec![NaturalWeapon::Teeth]);
+        let grazer = AnimalCard {
+            food: [1.0, 0.0, 0.0, 0.0, 0.0],
+            ..given()["fish"]
+        };
+        assert_eq!(species_of("fish", &grazer).build, vec![NaturalWeapon::Tail]);
         assert_eq!(of("ungulate"), of("ungulate"));
         assert!(of("ungulate").hide && !of("worm").hide && !of("fish").hide);
     }

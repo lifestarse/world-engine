@@ -5,7 +5,7 @@ use crate::agency::choose::AgentView;
 use crate::agency::queue::{
     default_verbs, step_people, AgencyEvent, DailyDecision, DailyWorld, Plan, PlanInputs,
 };
-use crate::agency::schedule::{wake, Role};
+use crate::agency::schedule::{Role, Waking};
 use crate::config::MindConfig;
 use crate::mind::mood::temper;
 use crate::mind::MindState;
@@ -130,7 +130,7 @@ impl DailyWorld for Toy {
             .econ
             .home
             .as_ref()
-            .filter(|h| rent_owed(h, day).0 > 0)
+            .filter(|h| rent_owed(h, Toy::day(pm)).0 > 0)
             .map(|h| (pm - h.paid_to.0 * 1440).max(1) as u32);
         // Who is awake can be talked to.
         v.partners = self
@@ -153,7 +153,11 @@ impl DailyWorld for Toy {
     fn plan_inputs(&self, pid: PersonId, pm: i64) -> PlanInputs {
         let m = pm.rem_euclid(1440) as u32;
         let sh = self.people[&pid].econ.job.as_ref().and_then(|j| j.shift);
-        let w = wake(sh.map(|s| s.to_std(1440))) as u32;
+        let waking = Waking::default();
+        let w = u32::from(waking.wake);
+        // He lays the work down at the end of his hours and for the meals in between (`Waking::work_hours`).
+        let to = |t: u32| (t + 1440 - m) % 1440;
+        let meals = waking.meals_at().map(|t| to(t as u32)).filter(|t| *t > 0);
         PlanInputs {
             prices: SitePrices::normal(Money(9000)),
             light: crate::agency::schedule::EVEN_LIGHT,
@@ -162,7 +166,7 @@ impl DailyWorld for Toy {
             minute: m,
             day_minutes: 1440,
             to_wake: Some((w + 1440 - m) % 1440),
-            to_shift_end: sh.map(|s| (s.end + 1440 - m) % 1440),
+            to_shift_end: sh.map(|s| meals.fold(to(s.end), u32::min)),
             sleep_min: 480,
             stall: None,
             meal_kcal: plate_kcal(),
@@ -319,12 +323,17 @@ fn planner_feeds_and_houses_people() {
         .as_ref()
         .is_some_and(|h| h.rent.0 > 0 && h.paid_to.0 <= 11)));
     let paid = count(&ev, "pay_rent");
-    assert!(paid >= 4, "pay_rent chosen {paid} times");
-    // Nobody is still overdue at the end of the run.
+    // At the end of the run only he still owes it who has less than the rent before his pay day (`start_econ`).
+    let mut owing = 0;
     for p in toy.people.values() {
         let h = p.econ.home.as_ref().expect("home");
-        assert!(rent_owed(h, LocalDay(11)).0 == 0, "rent still owed: {h:?}");
+        if rent_owed(h, LocalDay(11)).0 > 0 {
+            let cash = p.econ.wallet.cash;
+            assert!(cash < h.rent, "rent still owed: {h:?}, he has {cash:?}");
+            owing += 1;
+        }
     }
+    assert!(paid >= 3 && paid + owing == 4, "paid {paid}, owing {owing}");
 }
 
 #[test]

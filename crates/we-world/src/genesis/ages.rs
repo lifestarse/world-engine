@@ -49,7 +49,7 @@ pub(super) fn ages_of(
     food: &dyn FoodTest,
 ) -> Result<Ages, String> {
     let civ = CivWorld::new(&model.conditions, bio, Default::default());
-    let lead = civ.lead_order().first().map(|i| civ.species[*i].id);
+    let lead = civ.makers().map(|i| civ.species[i].id);
     let (Some(from), Some(lead)) = (civ.minds_from, lead) else {
         return Ok(Ages::default());
     };

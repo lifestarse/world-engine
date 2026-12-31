@@ -423,6 +423,8 @@ mod tests {
             hidden: false,
             burnt_s: 0.0,
             lit_since: None,
+            lump: None,
+            made: None,
         };
         assert!(it.check().is_ok());
         let j = to_json(&it).unwrap();

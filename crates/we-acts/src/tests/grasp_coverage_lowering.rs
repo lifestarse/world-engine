@@ -357,9 +357,11 @@ pub(super) fn closed_states_never_reach_the_open_state_store() {
         check(&door, Some(st.key()), "struck", open(&door, None, "struck"));
     }
     // The rule keys that mean a closed item state are closed for items too.
-    for k in ["apart", "spoiled", "burning", "dry", "out"] {
+    for k in ["apart", "burning", "dry", "out"] {
         check(&item(1), Some(k), "struck", open(&item(1), None, "struck"));
     }
+    // "spoiled" is a word of a mishap, no state of an item: how rotten a thing is, its matter says (`Rot`).
+    check(&item(1), Some("spoiled"), "struck", open(&item(1), Some("spoiled"), "struck"));
     // A door has its own scale: an item key is open for it, and an open 'from' is kept.
     check(&door, Some("struck"), "wet", open(&door, Some("struck"), "wet"));
 }

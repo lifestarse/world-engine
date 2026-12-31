@@ -836,11 +836,20 @@ mod tests {
             Effect::Thing {
                 from: b,
                 to: a,
-                good: GoodId::new("bread").unwrap(),
+                good: GoodId::new("soap").unwrap(),
                 count: 2,
             },
         ];
         assert!(effects_errors(&fx).is_empty());
+        // Food is matter and goes by weight (`Effect::Food`), never by the piece.
+        assert!(Effect::Thing {
+            from: b,
+            to: a,
+            good: GoodId::new("bread").unwrap(),
+            count: 2,
+        }
+        .check()
+        .is_err());
         let f = net_flows(&fx);
         assert_eq!(f[&a], Money(-30));
         assert_eq!(f[&b], Money(25));

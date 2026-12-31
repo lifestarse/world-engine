@@ -25,8 +25,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use we_acts::outcome::MoveTo;
 use we_acts::{
-    ActEffect, ActFamily, ActRuling, ActWound, ClassDef, Facts, FamilyId, Plan, Prim, Severity,
-    SnowPack, StepBind, StepTemplate, WoundSite,
+    ActEffect, ActFamily, ActRuling, ActWound, ClassDef, Facts, FamilyId, Plan, Prim, PropRow,
+    Severity, SnowPack, StepBind, StepTemplate, WoundSite,
 };
 use we_contracts::actions::EntityId;
 use we_contracts::effect::{OffenceKind, TraceKind};
@@ -154,6 +154,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct MaterialFamily {
     id: FamilyId,
     classes: Vec<ClassDef>,
+    /// What things offer by the classes of this family.
+    props: Vec<PropRow>,
     meta: BTreeMap<ClassId, ClassMeta>,
     root: Stream,
     stage: Mutex<BTreeMap<(ClassId, ActorId), Staged>>,
@@ -175,6 +177,7 @@ impl Clone for MaterialFamily {
         MaterialFamily {
             id: self.id.clone(),
             classes: self.classes.clone(),
+            props: self.props.clone(),
             meta: self.meta.clone(),
             root: self.root,
             stage: Mutex::new(lock(&self.stage).clone()),
@@ -447,6 +450,7 @@ impl MaterialFamily {
         Ok(MaterialFamily {
             id: fid,
             classes,
+            props: Vec::new(),
             meta: metas,
             root: Stream::root(we_core::id::WorldSeed(0)),
             stage: Mutex::new(BTreeMap::new()),
@@ -759,7 +763,11 @@ impl MaterialFamily {
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        MaterialFamily::build(FOOD, rows)
+        let offers = include_str!("../data/food_offers.tsv");
+        Ok(MaterialFamily {
+            props: we_acts::catalog::parse_props(offers).map_err(|e| e.to_string())?,
+            ..MaterialFamily::build(FOOD, rows)?
+        })
     }
 
     /// BODY_CARE.
@@ -1040,6 +1048,9 @@ impl ActFamily for MaterialFamily {
     }
     fn classes(&self) -> &[ClassDef] {
         &self.classes
+    }
+    fn props(&self) -> &[PropRow] {
+        &self.props
     }
     fn judge_extra(&self, plan: &Plan, facts: &Facts, core: &ActRuling) -> Option<ActRuling> {
         let m = self.meta.get(&plan.frame.cls)?;

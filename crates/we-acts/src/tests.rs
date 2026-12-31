@@ -29,8 +29,16 @@ use we_core::id::{CreatureId, IdAlloc, WorldSeed};
 use we_core::scale::{BodyPart, Degree, Difficulty, SkillId};
 use we_core::time::{Instant, Span};
 
+/// The core with one durative class of a family that heats, as the food family has (`food.cook`).
 fn cat() -> ActsCatalog {
-    ActsCatalog::standard()
+    let id = FamilyId::new("food").unwrap();
+    let row = "cook\theat(patient,instrument)\t5\tcooking-45.3\tdurative atus:020201\n";
+    let food = FamilyData {
+        classes: parse_classes(row, &id).unwrap(),
+        id: Some(id),
+        ..FamilyData::default()
+    };
+    ActsCatalog::load(&CoreData::embedded(), &[food]).unwrap()
 }
 fn item(n: u64) -> EntityId {
     EntityId::Item(ItemId(n))
@@ -241,12 +249,12 @@ fn duplicate_class_and_family_are_load_errors() {
     let fam = FamilyId::new("food").unwrap();
     let dup = FamilyData {
         id: Some(fam.clone()),
-        classes: vec![ClassDef::new("cook", &fam, "heat(patient)", 2.0).unwrap()],
+        classes: vec![ClassDef::new("wash", &fam, "wet(patient)", 2.0).unwrap()],
         ..FamilyData::default()
     };
     assert_eq!(
         ActsCatalog::load(&CoreData::embedded(), &[dup]).unwrap_err(),
-        CatalogError::DuplicateClass("cook".into())
+        CatalogError::DuplicateClass("wash".into())
     );
     let ok = FamilyData {
         id: Some(fam.clone()),
@@ -287,7 +295,8 @@ fn props_and_rules() {
             .to
             .unwrap()
             .as_str(),
-        "cooked"
+        "hot",
+        "how done it is, the food family says"
     );
     assert_eq!(
         c.rule_for(Prim::Heat, &knife, None, &[])

@@ -338,12 +338,6 @@ fn first_home_with(
     // The last biosphere refused for its lead species.
     let mut unfit: Option<Biosphere> = None;
     for (attempt, (year, tech)) in years.into_iter().enumerate() {
-        // The level is the one asked for, or that of the history in this year.
-        let whole = spec;
-        let spec = &GenesisSpec {
-            tech: Some(tech),
-            ..spec.clone()
-        };
         let own = Arc::get_mut(&mut model).ok_or_else(|| {
             GenesisError::Cosmos("the planet model is still read by another year".into())
         })?;
@@ -368,6 +362,23 @@ fn first_home_with(
             absent += 1;
             continue;
         }
+        surround(&mut society, &model, bio, spec, cfg)?;
+        // The level is the one asked for, or that of the history in this year.
+        let tech = match tech {
+            Some(tech) => tech,
+            None => {
+                let at = GenesisSpec {
+                    tech_year: Some(year.floor() as i64),
+                    ..spec.clone()
+                };
+                let homes = histories(&society, &model, bio, &at, cfg)?;
+                homes.first().map_or(TechTier::Neolithic, |(_, t)| *t)
+            }
+        };
+        let spec = &GenesisSpec {
+            tech: Some(tech),
+            ..spec.clone()
+        };
         // [NEW] People settle only where the body model lets them live: a housed, fed adult and child of the species
         // live through the worst spells of every cell of the map, and at the home through this very year too.
         let start = Minute::from_years_ceil(year)
@@ -398,7 +409,6 @@ fn first_home_with(
         };
         let sea = model.conditions.sea_level();
         let kind_of = |p: &SpeciesProfile| PersonKind::of(p).in_air(sea.o2_bar, sea.pressure_bar);
-        surround(&mut society, &model, bio, whole, cfg)?;
         let lived = |p: &SpeciesProfile, lat: f64, lon: f64| {
             let live = || {
                 let kind = kind_of(p);
@@ -594,19 +604,23 @@ fn home_years(
     spec: &GenesisSpec,
     cfg: &EngineConfig,
     populate_year: &impl Fn(&mut PlanetModel, f64) -> Result<(), CosmosError>,
-) -> Result<Vec<(f64, TechTier)>, GenesisError> {
-    let asked = |model: &PlanetModel| {
+) -> Result<Vec<(f64, Option<TechTier>)>, GenesisError> {
+    let years = |model: &PlanetModel, tech| {
         let years = candidate_years(model, spec, cfg)?;
-        Ok(years.into_iter().map(|y| (y, spec.tier())).collect())
+        Ok(years.into_iter().map(|y| (y, tech)).collect())
     };
     if !cfg.tech.is_of_history() {
-        return asked(model);
+        return years(model, Some(spec.tier()));
     }
     let homes = we_core::kept::try_kept("lived years", &(model.refs.seed, spec, cfg), || {
         lived_homes(model, society, spec, cfg, populate_year)
     })?;
     let homes = homes.filter(|h| !h.is_empty());
-    homes.map_or_else(|| asked(model), Ok)
+    match homes {
+        Some(homes) => Ok(homes.into_iter().map(|(y, t)| (y, Some(t))).collect()),
+        // Nobody asked for the default level: without a history each year has its own.
+        None => years(model, spec.tech),
+    }
 }
 
 /// None = nobody lives there when the planet is known.
@@ -633,6 +647,17 @@ fn lived_homes(
     };
     // Their history is that of the land that feeds them and of the planet that strikes them.
     surround(society, model, biosphere, spec, cfg)?;
+    histories(society, model, biosphere, spec, cfg).map(Some)
+}
+
+/// \[NEW\] The years of homes the society finds in the history of its people, or the level of the year the spec names.
+fn histories(
+    society: &SocietyEngine,
+    model: &PlanetModel,
+    biosphere: &Biosphere,
+    spec: &GenesisSpec,
+    cfg: &EngineConfig,
+) -> Result<Vec<(f64, TechTier)>, GenesisError> {
     let world = SocietyWorld {
         planet: &*model.surface,
         conditions: &model.conditions,
@@ -645,9 +670,7 @@ fn lived_homes(
             SocietyFault::Gift(_) => GenesisError::Config(e.to_string()),
             _ => GenesisError::Cosmos(e.to_string()),
         })?;
-    Ok(Some(
-        homes.into_iter().map(|(y, t)| (y as f64, t)).collect(),
-    ))
+    Ok(homes.into_iter().map(|(y, t)| (y as f64, t)).collect())
 }
 
 /// \[NEW\] The years a home is looked for in, in order: the one the spec names, or one per block. A named year in which the

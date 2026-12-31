@@ -25,7 +25,8 @@
 /// 15: rivers carry the water of their own land and towns stand above it, crafts are kept by circles, flames go out (DECISIONS.md 168 to 171).
 /// 16: herds are kept for what they pay and live every day, and what follows them (DECISIONS.md 174 to 177).
 /// 17: a state is born of what its land feeds, customs live while they are seen, fur keeps the frost off (DECISIONS.md 178 to 181).
-pub const MODEL_VERSION: u32 = 17;
+/// 18: the history lives on the land and the climate of its planet, a settlement has one land, game is sought for what the barns lack (DECISIONS.md 190 to 192).
+pub const MODEL_VERSION: u32 = 18;
 /// Gravitational constant, m3 kg-1 s-2 (model value, s03 2.1).
 pub const G: f64 = 6.674e-11;
 /// Stefan-Boltzmann constant, W m-2 K-4.

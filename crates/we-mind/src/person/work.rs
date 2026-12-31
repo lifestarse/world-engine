@@ -654,7 +654,7 @@ mod tests {
     #[test]
     fn a_trade_is_what_is_done_most() {
         let sent = |days: u32| {
-            let mut j = job(1, 0, SHOP);
+            let mut j = job(1, 0, Party::World);
             j.always_did(365.0);
             j.go_to("herder", None);
             let turned = (0..days).any(|_| j.worked_a_day(365.0));

@@ -1182,7 +1182,7 @@ fn planet_and_cosmos_contracts() {
 
 #[test]
 fn life_contracts() {
-    let (_, r, c, b) = world();
+    let (_, _, c, b) = world();
     assert!(b.check().is_ok());
     assert!(b.has_human());
     let p = &b.species[0];

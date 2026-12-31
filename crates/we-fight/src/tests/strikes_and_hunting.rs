@@ -80,13 +80,15 @@ pub(super) fn approach_cases() {
     let Op::Pos(_, to) = out[0].ops[0] else {
         panic!()
     };
-    assert!(
-        (to.x - 1.0).abs() < 1e-9,
-        "ends 0.5 m from the enemy: {to:?}"
-    );
+    // He stops where his fist reaches the enemy, which is farther than two bodies side by side.
+    let fist = crate::predicates::melee_reach(&cxx, &st, p(1)).value().unwrap();
+    assert!(fist > 0.5, "{fist}");
+    assert!((to.x - (1.5 - fist)).abs() < 1e-9, "{to:?}");
     let st = with_r(state(&[(1, 0.0, 0.0, 1), (2, 0.4, 0.0, 2)]));
     let out = crate::movement::approach(&cxx, &st, p(1), p(2), &mut BTreeMap::new());
-    assert_eq!(out[0].code(), Some(Code::NoOption));
+    // The other stands there already: he turns to him and moves no step.
+    assert_eq!(out[0].code(), Some(Code::Approach));
+    assert!(!out[0].ops.iter().any(|o| matches!(o, Op::Pos(..))));
     // from 100 m moves exactly L = speed * step
     let fast = StubPorts {
         move_speed: Some(5.0),
@@ -99,13 +101,13 @@ pub(super) fn approach_cases() {
         panic!()
     };
     assert!((to.x - 15.0).abs() < 1e-9);
-    // 10 m case: no locomotion port -> turn budget 21.9, closes by min(L, 10 - 2r)
+    // 10 m case: no locomotion port -> turn budget 21.9, closes by min(L, 10 - reach)
     let st = with_r(state(&[(1, 0.0, 0.0, 1), (2, 10.0, 0.0, 2)]));
     let out = crate::movement::approach(&cxx, &st, p(1), p(2), &mut BTreeMap::new());
     let Op::Pos(_, to) = out[0].ops[0] else {
         panic!()
     };
-    assert!((to.x - 9.5).abs() < 1e-9);
+    assert!((to.x - (10.0 - fist)).abs() < 1e-9);
     // approach is offered only beyond reach, never to the prone
     let mut st = with_r(state(&[(1, 0.0, 0.0, 1), (2, 5.0, 0.0, 2)]));
     let opts = crate::options::options(&cxx, &st, p(1));

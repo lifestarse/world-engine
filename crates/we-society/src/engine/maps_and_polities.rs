@@ -524,7 +524,7 @@ impl SocietyEngine {
 
     /// \[NEW\] Where a home can stand in the history of its people (`ChronicleConfig::lived`): years with the level it has in
     /// them, `tries` of them. Each is the year of one of all who lived before the machines, or the one the spec names. The
-    /// people are the species asked for, else the first on land that keeps a fire.
+    /// people are the species asked for, else those whose history it is (`CivWorld::makers`).
     pub fn lived_homes(
         &self,
         w: &SocietyWorld<'_>,
@@ -534,13 +534,8 @@ impl SocietyEngine {
         let mode = Self::genesis_mode(w.tech, spec)?;
         let world = self.world(w.tech, w.planet, w.conditions, w.biosphere, mode)?;
         let civ = &world.civ;
-        let fit = |i: &usize| {
-            let s = &world.species[*i];
-            s.habitat != Habitat::Water && civ.fire_ok(s.id)
-        };
-        let order = civ.world.lead_order();
-        let first = order.iter().copied().find(fit).or(order.first().copied());
-        let people = spec.wanted_species().or(first.map(|i| world.species[i].id));
+        let makers = civ.world.makers().map(|i| world.species[i].id);
+        let people = spec.wanted_species().or(makers);
         let Some(id) = people else {
             return Err(SocietyError::NoSpecies.into());
         };

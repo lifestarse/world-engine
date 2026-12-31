@@ -1327,7 +1327,10 @@ mod tests {
         };
         r.step(60.0, &l, 1440.0, &p);
         let got = r.water_def_ml - before;
-        let low = 10.0 + 500.0 / 1440.0 * 60.0;
+        // Burning makes water, which counts against what is lost.
+        let made =
+            |r: &Reserves| crate::book::MADE_WATER_KG_KCAL * r.spend_kcal(60.0, 1.0, 0.0) * 1000.0;
+        let low = 10.0 + 500.0 / 1440.0 * 60.0 - made(&res());
         assert!((got - low).abs() < 1e-9, "{got} vs {low}");
         let mut r0 = res();
         r0.step(

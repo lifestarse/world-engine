@@ -1,0 +1,6 @@
+# What a thing of food offers besides the core rows (we-acts/data/props.tsv), since cooking is a class of this family.
+# key<TAB>props<TAB>offers
+kind:food		food.cook
+word:meat		food.cook
+word:fish		food.cook
+word:provisions		food.cook

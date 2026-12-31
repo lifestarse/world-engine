@@ -882,3 +882,122 @@ impl MatterBook {
         self.0.is_empty()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn new(spec: &str, kg: f64) -> Lump {
+        Lump::of_spec(spec, kg, Some(280.0), Instant::at_minute(0)).unwrap()
+    }
+
+    /// The two lumps hold together what the third holds, kind by kind and to the grain.
+    #[track_caller]
+    fn together(a: &Lump, b: &Lump, whole: &Lump) {
+        let mut sum = a.stuff.clone();
+        for (kind, grains) in &b.stuff {
+            add(&mut sum, kind, *grains);
+        }
+        assert_eq!(sum, whole.stuff);
+    }
+
+    #[test]
+    fn a_new_thing_weighs_what_was_asked() {
+        for spec in makeup::data().specs.keys() {
+            for kg in [0.001, 0.3, 77.7] {
+                let lump = new(spec, kg);
+                assert_eq!(lump.kg(), kg, "{spec}");
+                assert!(lump.errors("lump").is_empty(), "{spec}");
+                let kcal = kg * makeup::kcal_per_kg(spec);
+                assert!((lump.kcal() - kcal).abs() <= 1e-3 * kg, "{spec}");
+            }
+        }
+        for kg in [0.0, -1.0, f64::NAN, 1e9] {
+            assert!(Lump::of_spec("meat", kg, None, Instant::at_minute(0)).is_none());
+        }
+        assert!(Lump::of_spec("moonlight", 1.0, None, Instant::at_minute(0)).is_none());
+    }
+
+    #[test]
+    fn what_is_taken_is_missing_in_the_rest() {
+        let whole = new("meat", 3.0);
+        let mut rest = whole.clone();
+        let fat = BTreeMap::from([(FAT.to_string(), 0.9)]);
+        let taken = rest.take(1.0 / 3.0, &fat);
+        together(&taken, &rest, &whole);
+        assert!((taken.of(FAT) - 0.9 * whole.of(FAT)).abs() < 1e-12);
+        assert!((taken.of(WATER) - whole.of(WATER) / 3.0).abs() < 1e-12);
+        // Nothing taken: both keep their form and their matter.
+        let none = rest.take(0.0, &BTreeMap::new());
+        assert!(none.stuff.is_empty());
+
+        // More of a kind than there is: refused, and nothing is cut.
+        let before = rest.clone();
+        let fats = |share| (0.1, BTreeMap::from([(FAT.to_string(), share)]));
+        assert!(rest.cut(&[fats(0.6), fats(0.5)]).is_err());
+        assert!(rest.cut(&[(1.5, BTreeMap::new())]).is_err());
+        assert_eq!(rest, before);
+    }
+
+    #[test]
+    fn what_is_poured_together_weighs_both_and_shares_its_heat() {
+        let (soup, mut pot) = (new("porridge", 1.0), new("water", 2.0));
+        pot.kelvin = Some(360.0);
+        pot.marks.insert(COOKED.into());
+        let water = pot.clone();
+        pot.pour(soup.clone());
+        together(&water, &soup, &pot);
+        let k = pot.kelvin.unwrap();
+        assert!(k > 330.0 && k < 360.0, "{k}");
+        // What is half raw is not cooked.
+        assert!(!pot.has(COOKED));
+        assert!((pot.kcal() - soup.kcal()).abs() < 1e-9);
+    }
+
+    /// Fresh, stale, spoiled, rotten are read from all germs that ever grew in it; the living ones alone are swallowed.
+    #[test]
+    fn the_fire_mends_no_rot() {
+        let mut meat = new("meat", 1.0);
+        assert_eq!(meat.rot(), Rot::Fresh);
+        let mut last = Rot::Fresh;
+        for germs in [1e-6, 1e-5, 1e-4, 1e-3] {
+            meat.stuff
+                .insert(GERMS.into(), Grain::from_kg(germs).unwrap());
+            assert!(meat.rot() >= last);
+            last = meat.rot();
+        }
+        assert_eq!(last, Rot::Rotten);
+        let dead = meat.stuff.remove(GERMS).unwrap();
+        meat.stuff.insert(GERM_REMAINS.into(), dead);
+        assert_eq!(meat.rot(), Rot::Rotten);
+        assert_eq!(meat.germs_per_kg(), 0.0);
+    }
+
+    #[test]
+    fn a_dead_body_weighs_what_the_living_one_did() {
+        let at = Instant::at_minute(0);
+        let was = || Was {
+            species: None,
+            person: None,
+        };
+        let body = Lump::of_body(70.0, 14.0, 0.0, Some(310.0), at, was()).unwrap();
+        assert_eq!(body.kg(), 70.0);
+        assert!((body.of(FAT) - 14.0).abs() < 1e-9);
+        // Who died of thirst lacks that water and nothing else.
+        let thirsty = Lump::of_body(70.0, 14.0, 5.0, Some(310.0), at, was()).unwrap();
+        assert!((thirsty.kg() - 65.0).abs() < 1e-9);
+        assert!((body.of(WATER) - thirsty.of(WATER) - 5.0).abs() < 1e-9);
+        assert_eq!(body.of(PROTEIN), thirsty.of(PROTEIN));
+    }
+
+    #[test]
+    fn grains_are_written_as_they_are_read() {
+        let g = Grain::from_kg(1.0 / 3.0).unwrap();
+        assert_eq!(g.to_string().parse::<Grain>().unwrap(), g);
+        for bad in ["+1", "01", " 1", "1.5", ""] {
+            assert!(bad.parse::<Grain>().is_err(), "{bad:?}");
+        }
+        assert_eq!(g.part(0.4) + (g - g.part(0.4)), g);
+        assert_eq!((g.part(2.0), g.part(f64::NAN)), (g, Grain::ZERO));
+    }
+}

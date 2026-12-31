@@ -162,7 +162,7 @@ fn limb_lost_event_records_lasting_loss_and_closes_wound_once() {
         .tourniquet_s = Some(crate::bleeding::TQ_LOSS_S - 0.5);
     b.wounds.iter_mut().find(|w| w.id == wid).unwrap().limb_told = 1;
     let mut ev = Vec::new();
-    let (mut sw, mut ins) = (0.0, None);
+    let (mut sw, mut ins, mut cold) = (0.0, None, 0.0);
     b.fast_step(
         1.0,
         b.t_s,
@@ -174,6 +174,7 @@ fn limb_lost_event_records_lasting_loss_and_closes_wound_once() {
         &mut ev,
         &mut sw,
         &mut ins,
+        &mut cold,
     );
     assert_eq!(
         ev.iter()

@@ -984,7 +984,7 @@ fn person(seed: u64, age: f64, sex: Sex, day_min: f64) -> Body {
 }
 
 /// One local day as the daily tick lives it: the day's ration (what the body spends and the
-/// water norm turns over, per Earth minute, plus what it owes), then one step over the day.
+/// water norm turns over, per Earth minute, what the air has cost it of late, plus what it owes), then one step over the day.
 fn live_day(b: &mut Body, day_min: f64, act: &BodyAction, sleep: bool, p: &BodyParams) {
     let ctx = StepCtx {
         day_min,
@@ -995,7 +995,7 @@ fn live_day(b: &mut Body, day_min: f64, act: &BodyAction, sleep: bool, p: &BodyP
         b.fall_asleep(None, None, &ctx, &mut out);
     }
     let r = &b.needs.reserves;
-    let grows = b.besides_kcal_day(day_min) * day_min / EARTH_DAY_MIN;
+    let grows = (b.besides_kcal_day(day_min) + r.cold_kcal_day) * day_min / EARTH_DAY_MIN;
     let kcal = b.spend_kcal(day_min, act) + grows + r.owed_kcal();
     let ml = r.water_norm_ml_day * day_min / EARTH_DAY_MIN + (r.water_def_ml - r.gut_ml).max(0.0);
     b.eat(kcal, 0.0);
@@ -1660,11 +1660,13 @@ fn a_poisoning_dries_the_body_that_is_stepped() {
         );
         b.needs.reserves.water_def_ml
     };
-    // the kidneys of the drier body hold a little back
+    // a sickness takes the same share of the water of every body, and the kidneys of the drier one hold a little back
+    let whole = crate::needs::tbw_l(70.0, 175.0, 30.0, Some(Sex::Male));
+    let due = 800.0 * body(14).needs.reserves.tbw0_l / whole;
     let lost = run(true) - run(false);
     assert!(
-        (780.0..=800.0).contains(&lost),
-        "{} {}",
+        due < 800.0 && (due - 20.0..=due).contains(&lost),
+        "{due} {} {}",
         run(true),
         run(false)
     );

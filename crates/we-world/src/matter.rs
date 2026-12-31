@@ -1265,4 +1265,45 @@ mod tests {
         let wood_kg = after.of("dry_wood") / wood.of("dry_wood");
         assert!((wood_kg - 1.0).abs() < 1e-3, "{wood_kg}");
     }
+
+    /// Food spoils by its germs: the cold holds them back, the fire kills them. The water that dries out of it takes no energy along.
+    #[test]
+    fn cold_keeps_meat_and_the_fire_kills_its_germs() {
+        use we_contracts::lump::Rot;
+        let (book, thing) = shipped();
+        let start = Instant::at_minute(0);
+        let after = |lump: &Lump, hours: i64, around: Around| {
+            let time = [Cell {
+                until: start + Span(hours * 3_600_000),
+                around,
+            }];
+            run_through(&book, &thing, lump, start, &time).unwrap().0
+        };
+        let meat = Lump::of_spec("meat", 1.0, Some(293.15), start).unwrap();
+        // In a warm room it is spoiled on the third day; at 4 C it is not on the fourth.
+        let warm = after(&meat, 72, air(293.15, 0.8));
+        let cold = after(&meat, 96, air(277.15, 0.8));
+        assert_eq!(
+            (meat.rot(), cold.rot(), warm.rot()),
+            (Rot::Fresh, Rot::Stale, Rot::Spoiled)
+        );
+
+        let hung = after(&meat, 48, air(283.15, 0.3));
+        assert!(
+            hung.water_kg() < 0.9 * meat.water_kg(),
+            "{}",
+            hung.water_kg()
+        );
+        assert!(
+            (hung.kcal() / meat.kcal() - 1.0).abs() < 0.01,
+            "{}",
+            hung.kcal()
+        );
+
+        let roast = after(&warm, 2, air(473.15, 0.0));
+        assert!(roast.kelvin.unwrap() > 344.0);
+        assert!(roast.of("germs") < 1e-3 * warm.of("germs"));
+        // What the germs were stays in it: nothing gets fresh over the fire.
+        assert!(roast.rot() >= warm.rot());
+    }
 }
