@@ -13,7 +13,7 @@ use we_body::locomotion::{speed_ms, Gait, MoveEnv, MoverView};
 use we_body::params::BodyParams;
 use we_body::timing::{ActionKind, TimingView};
 use we_checks::body_ref::REF_REACTION_MS;
-use we_checks::resolve::{act_key, Role};
+use we_checks::resolve::{act_key, CheckResult, Role};
 use we_checks::senses::Signal;
 use we_checks::{Actor, CheckCtx, CheckError, DiceScope, DiceSource, Tool};
 use we_contracts::actions::{
@@ -296,6 +296,8 @@ pub struct CatalogEntry {
     pub duration_key: Option<&'static str>,
     /// Allowed while in custody.
     pub restore: bool,
+    /// \[NEW\] So many times more he can look before he decides (dice of advantage).
+    pub looks: u32,
     /// \[NEW\] Needs a fine grip (manipulator >= `we_contracts::world::FINE_GRIP`).
     pub fine: bool,
 }
@@ -312,6 +314,7 @@ const fn e(verb: &'static str, handler: Handler) -> CatalogEntry {
         hands: 0,
         duration_key: None,
         restore: false,
+        looks: 0,
         fine: false,
     }
 }
@@ -452,8 +455,11 @@ pub static CATALOG: &[CatalogEntry] = &[
     house("sleep", true),
     house("wash", true),
     CatalogEntry {
-        skill: SkillSpec::Fixed(SkillId::CRAFT),
-        difficulty: Difficulty::Easy,
+        // The daily dish (`cook`): what he makes of it hangs on his eyes, not on his fingers.
+        skill: SkillSpec::Fixed(SkillId::ATTENTION),
+        difficulty: Difficulty::Routine,
+        // What looks done he tries before he takes it off \[A\].
+        looks: 1,
         // Whoever has no hand to hold a pot is not offered it, and it is refused to him by the same rule (`facts_of`).
         hands: 1,
         ..house("cook", false)

@@ -128,19 +128,18 @@ pub(super) fn contest_after(
     })
 }
 
-/// The degree of a plain check (w1 3.7.1 step 5), keyed by the action number.
+/// A plain check (w1 3.7.1 step 5), keyed by the action number.
 pub(super) fn plain_check(
     st: &WorldState,
     or: &WorldOracles,
     n: u64,
     sheet: &Actor,
     spec: &CheckSpec,
-) -> SimResult<Degree> {
+) -> SimResult<CheckResult> {
     let dice = DiceSource::new(st.seed, DiceScope::Act);
     let key = act_key(n, Role::Actor).map_err(check_failed)?;
     or.judge
         .check(sheet, spec.skill, &dice, &key, &check_ctx(spec)?)
-        .map(|r| r.degree())
         .map_err(check_failed)
 }
 
@@ -284,10 +283,15 @@ pub(super) fn carry_out(
     };
     // Set when a plain check could not be rolled: the handler does not run without its roll.
     let mut unrolled = None;
+    let mut look = None;
     let degree = match (&contest, verdict.check.as_ref(), j.sheet.as_ref()) {
         (Some(c), _, _) => c.degree,
         (None, Some(spec), Some(sheet)) => match plain_check(st, or, n, sheet, spec) {
-            Ok(d) => Some(d),
+            Ok(r) => {
+                let degree = r.degree();
+                look = Some(r);
+                Some(degree)
+            }
             Err(e) => {
                 unrolled = Some(Done::error("check.error", &e));
                 None
@@ -462,7 +466,7 @@ pub(super) fn carry_out(
             ),
             _ => Done::fail("no_such"),
         },
-        Handler::Household => household(st, or, pid, req, &j, degree, target_person, start),
+        Handler::Household => household(st, or, pid, req, &j, look.as_ref(), target_person, start),
         Handler::ContestAfter => match contest {
             Some(c) => c.done,
             None => Done::fail("contest.none"),
@@ -704,29 +708,17 @@ pub(super) fn carry_out(
     )
 }
 
-/// \[NEW\] How long a cook leaves the food over the fire, as a share of the time that gets it hot through: his hand decides
-/// that, and the laws of matter what comes of it. \[unverified\]
-fn over_the_fire(degree: Option<Degree>) -> f64 {
-    match degree {
-        // Too early off the fire: raw inside.
-        Some(Degree::Failure) => 0.6,
-        // Forgotten: dry, and then charred.
-        Some(Degree::BadFailure) => 1.6,
-        Some(Degree::Fumble | Degree::Impossible) => 2.5,
-        _ => 1.0,
-    }
-}
-
 pub(super) fn household(
     st: &mut WorldState,
     or: &WorldOracles,
     pid: PersonId,
     req: &ActionRequest,
     j: &Judged,
-    degree: Option<Degree>,
+    look: Option<&CheckResult>,
     target: Option<PersonId>,
     start: Instant,
 ) -> Done {
+    let degree = look.map(CheckResult::degree);
     let Some(plan) = j.plan.as_ref() else {
         return Done::fail("args.value");
     };
@@ -776,14 +768,32 @@ pub(super) fn household(
             food.kcal *= share;
         }
     }
+    // Cooking: the way that gets it hot through here, and how long he leaves it there. A quick hand shortens the
+    // handwork, not the fire.
+    let mut fire = None;
+    if let Some(food) = plan
+        .food
+        .as_ref()
+        .filter(|_| req.verb.as_str() == verbs::verb::COOK)
+    {
+        let Some((way, s)) = crate::larder::cook_time(st, or, pid, &food.spec, start) else {
+            return Done::fail("cook.no_heat");
+        };
+        let left = (s * look.map_or(1.0, crate::cook::over_the_fire)).ceil();
+        fire = Some((way, left as u32));
+        plan.minutes = verbs::COOK_MIN;
+    }
     // The household purse (integration v2, life:WB-02): a member uses its own goods and cash first,
     // then the head's.
     let pooled = crate::household::pooled_econ(st, pid).unwrap_or_else(|| p.econ.clone());
-    let out = match verbs::finish_verb(&plan, degree.map(|d| d.value()), &pooled.stock) {
+    let mut out = match verbs::finish_verb(&plan, degree.map(|d| d.value()), &pooled.stock) {
         Ok(o) => o,
         // Only a degree without a time factor (0) is refused, and no `Degree` has that value.
         Err(e) => return Done::error("handler.error", &e),
     };
+    if let Some((_, s)) = &fire {
+        out.minutes = out.minutes.saturating_add(s.div_ceil(60));
+    }
     let rent = req.verb.as_str() == verbs::verb::PAY_RENT;
     let lease = p.econ.home.as_ref().filter(|_| rent);
     let payee = lease.map_or_else(|| crate::prices::till(st, p.core.site), |h| h.landlord);
@@ -804,18 +814,9 @@ pub(super) fn household(
         bought(&mut fx, &mut post, pid, with_him);
     }
     for e in &mut fx {
-        // Cooking: the way that gets it hot through here, and its time.
-        if let Effect::Cook {
-            spec, way, seconds, ..
-        } = e
-        {
-            match crate::larder::cook_time(st, or, pid, spec, start) {
-                Some((best, s)) => {
-                    *way = best;
-                    *seconds = (s * over_the_fire(degree)).ceil() as u32;
-                }
-                None => return Done::fail("cook.no_heat"),
-            }
+        if let (Effect::Cook { way, seconds, .. }, Some((best, s))) = (e, &fire) {
+            way.clone_from(best);
+            *seconds = *s;
         }
     }
     if let Some(food) = out

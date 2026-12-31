@@ -17,6 +17,13 @@ const WAKING_H_Y: f64 = 365.25 * 16.0;
 /// \[A\] What an hour beside a teacher who knows all is worth, in hours of trying alone.
 const TEACHER_WORTH: f64 = 4.0;
 
+/// \[A\] The daily dish by the rule of the table: hours that make half a master of it (the least of the table, a dish is
+/// learned sooner than a trade), and the part of the waking day in which plain living asks everybody for it (48 min of
+/// 16 h; in the worlds a grown person cooks 1.2 times a day, some 40 min each).
+// Its place is `data/skills.json`. That file is under the hash of the saves: it goes there when MODEL_VERSION rises.
+const COOKING_H: f64 = 1000.0;
+const COOKING_DAILY: f64 = 0.05;
+
 /// What of the way of life asks for a skill.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -118,7 +125,21 @@ fn lived_hours(row: &SkillRow, n: &Nature, now: i64) -> f64 {
 
 /// Level of a skill for hours of practice beyond those of plain living.
 pub(crate) fn level(i: usize, practised: f64, n: &Nature, now: i64) -> u8 {
-    let row = &TABLE.skills[i];
+    level_of(&TABLE.skills[i], practised, n, now)
+}
+
+/// The same of the daily dish.
+pub(crate) fn cooking(practised: f64, n: &Nature, now: i64) -> u8 {
+    let row = SkillRow {
+        _name: String::new(),
+        hours: COOKING_H,
+        daily: COOKING_DAILY,
+        by: None,
+    };
+    level_of(&row, practised, n, now)
+}
+
+fn level_of(row: &SkillRow, practised: f64, n: &Nature, now: i64) -> u8 {
     let h = (lived_hours(row, n, now) + practised).max(0.0);
     (100.0 * h / (h + row.hours / n.learns())).floor() as u8
 }

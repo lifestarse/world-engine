@@ -35,7 +35,7 @@ use we_mind::person::ties::TieAxis;
 const COOKED: &str = "cooked";
 const UNDER: &str = "under";
 /// So hot inside, K, food is cooked through \[unverified\].
-const DONE_K: f64 = 353.15;
+pub(crate) const DONE_K: f64 = 353.15;
 /// What is asked for may be missing by so much: weights are told in whole grams.
 const GRAM: f64 = 1.0;
 /// kg or kcal that are nothing.
@@ -868,7 +868,12 @@ pub fn cook_for(
         }
         lay(st, pool, lots);
     }
-    burn_for(st, from, cooked, at);
+    // The fire burns as long as the food is over it.
+    let share = match (long, &usual) {
+        (Some(s), Some(r)) if way == Some(r.way.as_str()) && r.seconds > 0.0 => s / r.seconds,
+        _ => 1.0,
+    };
+    burn_for(st, from, cooked * share, at);
     longest.ok_or_else(|| wrong.unwrap_or_else(|| "nothing to cook".to_string()))
 }
 
@@ -1768,7 +1773,7 @@ pub(crate) fn serve(
                 if !cooks || lack(&plate) < 1.0 {
                     break;
                 }
-                match cook_meal(st, or, &pools, lack(&plate), at) {
+                match cook_meal(st, or, &pools, lack(&plate), payer, at) {
                     Ok(true) => {}
                     Ok(false) => break,
                     Err(e) => {
@@ -1845,12 +1850,14 @@ fn cook_dish(st: &mut WorldState, or: &WorldOracles, from: FoodAt, dish: &mut [L
 }
 
 /// Cooks whole meals of what is raw and good, enough for so many kcal. Ok(false) = nothing raw; Err = it cannot be
-/// cooked and lies there as it was.
+/// cooked and lies there as it was. What `cook` took off too early he finds raw when he serves it and puts it back: it is
+/// done then, and the wood of both times is burnt.
 fn cook_meal(
     st: &mut WorldState,
     or: &WorldOracles,
     pools: &[FoodAt],
     kcal: f64,
+    cook: PersonId,
     at: Instant,
 ) -> Result<bool, String> {
     let meal = we_body::needs::plate_kcal();
@@ -1861,6 +1868,8 @@ fn cook_meal(
     }
     let (mut any, mut wrong) = (false, None);
     let mut cooked_kcal = 0.0;
+    // How long he leaves it over the fire; he is asked when there is something to cook.
+    let mut looked = None;
     for pool in pools {
         if left <= NOTHING {
             break;
@@ -1872,10 +1881,17 @@ fn cook_meal(
             continue;
         }
         left -= kcal_of(&lots);
+        let share = *looked.get_or_insert_with(|| crate::cook::at_the_table(st, or, cook, at));
         let air = air_of(st, or, *pool, at);
         for lot in &mut lots {
             let cooked = match &air {
-                Some(air) => heat(or, lot, air, None, None, &mut st.matter_out),
+                Some(air) if share <= 1.0 => heat(or, lot, air, None, None, &mut st.matter_out),
+                Some(air) => recipe(or, &lot.spec, air)
+                    .ok_or_else(|| "no way gets it hot through".to_string())
+                    .and_then(|r| {
+                        let long = Some(r.seconds * share);
+                        heat(or, lot, air, Some(&r.way), long, &mut st.matter_out)
+                    }),
                 None => Err("the air is unknown".to_string()),
             };
             match cooked {
@@ -1889,7 +1905,8 @@ fn cook_meal(
         lay(st, *pool, lots);
     }
     if let Some(pool) = pools.first() {
-        burn_for(st, *pool, cooked_kcal, at);
+        let times = looked.map_or(1.0, |s| if s < 1.0 { s + 1.0 } else { s });
+        burn_for(st, *pool, cooked_kcal * times, at);
     }
     match wrong {
         Some(e) if !any => Err(e),

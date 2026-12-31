@@ -24,6 +24,8 @@ use we_core::scale::SkillId;
 
 /// \[A\] What one act that uses a skill, and is no work of hours, is worth of practice, hours.
 const ACT_HOURS: f64 = 0.25;
+/// The trade whose hours make a better cook.
+const COOK: &str = "cook";
 
 /// The only stored mind data per person (s07 2.2). Traits, temper and the skill sheet are read off it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -226,6 +228,11 @@ impl MindState {
         let i = skills::idx(s)?;
         let practised = self.hours.get(&s).map_or(0.0, |x| x.at(&self.nature, now));
         Ok(skills::level(i, practised, &self.nature, now))
+    }
+
+    /// \[NEW\] How well he cooks: the years of plain living and the hours at the trade of a cook.
+    pub fn cooks(&self, now: i64) -> u8 {
+        skills::cooking(self.trade_hours(COOK, now), &self.nature, now)
     }
 
     /// The whole sheet at `now`. An unknown skill among his hours is an error.

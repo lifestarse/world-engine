@@ -40,6 +40,7 @@ pub mod burial;
 pub mod care;
 pub mod clothes;
 pub mod contacts;
+mod cook;
 pub mod customs;
 pub mod daily;
 pub mod debts;

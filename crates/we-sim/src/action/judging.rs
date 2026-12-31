@@ -195,6 +195,7 @@ pub fn decide(entry: Option<&CatalogEntry>, f: &Facts) -> Result<Option<CheckSpe
         (Some(skill), Some(difficulty)) => Some(CheckSpec {
             difficulty,
             versus_skill: entry.versus_skill,
+            advantage: entry.looks,
             ..CheckSpec::new(skill)
         }),
         _ => None,
@@ -446,7 +447,13 @@ pub(super) fn facts_of(
             None
         })
     };
-    let sheet = readable(pid, sheet_of(st, or, pid, start));
+    let own = sheet_of(st, or, pid, start).and_then(|s| match s {
+        Some(s) if entry.verb == verbs::verb::COOK => {
+            crate::cook::at_the_fire(st, pid, s, start).map(Some)
+        }
+        s => Ok(s),
+    });
+    let sheet = readable(pid, own);
     f.has_sheet = sheet.is_some();
     f.custody = crate::law::in_custody(st, pid);
     f.senseless = person.body.as_ref().is_some_and(|b| !b.vit.conscious());
