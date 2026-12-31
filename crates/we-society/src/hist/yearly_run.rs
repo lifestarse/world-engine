@@ -13,7 +13,10 @@ impl Hist {
             states: Vec::with_capacity(n.max(8) * 2),
             events: Vec::new(),
             next_house: n as i64,
-            next_faith: FAITHS0 as i64,
+            next_faith: match &input.told {
+                Some(_) => 1,
+                None => FAITHS0 as i64,
+            },
             ci: 0,
             si: 0,
             change_at: 0,
@@ -26,7 +29,10 @@ impl Hist {
             input,
         };
         for p in 0..n as u64 {
-            let fa = (mix(k0, p, 1) % FAITHS0) as i64;
+            let fa = match &h.input.told {
+                Some(t) => i64::from(t.faith[p as usize]),
+                None => (mix(k0, p, 1) % FAITHS0) as i64,
+            };
             h.prov.push(HProv {
                 p: 0.0,
                 s: 0.0,
@@ -46,6 +52,9 @@ impl Hist {
                 war_loss: 0.0,
                 shock: 0.0,
                 base: 0.0,
+                hold: Hold::settled(),
+                was: -1,
+                lost_at: NOEND,
             });
             h.states.push(HState {
                 alive: true,
@@ -75,12 +84,14 @@ impl Hist {
                 end_cause: None,
                 parent: None,
                 cap_since: h.input.start - CAP_RAMP,
+                since: h.input.start,
+                dares: power::dares_from(unit(k0, p, 5)),
             });
         }
         h.recap();
         for p in 0..n {
             let cp = h.cp(p);
-            h.prov[p].p = cp * f0();
+            h.prov[p].p = cp * f0(h.prov[p].tk);
             h.prov[p].plague = Plague::settled(&h.crowd(p, h.prov[p].p, people::even_fed()));
             h.states[p].p_s = h.prov[p].p;
             h.states[p].w_s = h.prov[p].w;
@@ -153,7 +164,7 @@ impl Hist {
             .map(|s| key(self.input.seed, DOM_HIST, ("L1", self.year, *s)))
             .collect();
         self.chron(k[CHRON]);
-        self.demo(k[DEMO]);
+        self.demo(k[DEMO], &g);
         self.kin_ruler(k[KIN]);
         self.politics(k[POL], &g);
         self.rule(k[RULE]);
@@ -320,14 +331,19 @@ impl Hist {
         }
         let dirty = new != old;
         for (p, t) in self.prov.iter_mut().zip(new) {
+            let law = power::holds_in(p.tk);
             p.tk = p.tk.max(t);
+            if law && !power::holds_in(p.tk) {
+                // Treasury and disorder are counted in another way from here on.
+                (p.s, p.w) = (1.0, W_INIT / 2.0);
+            }
         }
         if dirty {
             self.recap();
         }
     }
 
-    pub(super) fn demo(&mut self, k: u64) {
+    pub(super) fn demo(&mut self, k: u64, g: &Geom) {
         let n = self.prov.len();
         let ns = self.states.len();
         let cp: Vec<f64> = (0..n).map(|p| self.cp(p)).collect();
@@ -343,11 +359,16 @@ impl Hist {
         };
         let (sm, wm) = (wmean(self, &|p| p.s), wmean(self, &|p| p.w));
         let mut nn = vec![0.0; n];
+        let held = self.held_year(k, g);
         for p in 0..n {
             let pr = &self.prov[p];
             let st = &self.states[pr.owner as usize];
             let o = pr.owner as usize;
             let n0 = K_MAX * pr.p / if cp[p] <= 0.0 { 1.0 } else { cp[p] };
+            if let Some((up, _)) = held[p] {
+                nn[p] = n0 * up * (1.0 - pr.war_loss) * (1.0 - pr.shock);
+                continue;
+            }
             let w = wm[o] + st.crisis;
             let up = people_year(pr.p, cp[p], self.input.most[p][pr.tk], w, self.input.pace);
             let y = integrate_year(n0, [(sm[o] - st.war_cost).max(0.0), w]);
@@ -379,7 +400,7 @@ impl Hist {
         for p in 0..n {
             let owner = self.prov[p].owner;
             let kow = order(self.states[owner as usize].w_s);
-            let fam = nn[p] > kow;
+            let fam = held[p].map_or(nn[p] > kow, |x| x.1 < 1.0);
             if fam && !self.prov[p].fam && self.keep_minor {
                 self.event(
                     EventKind::Famine,
@@ -394,7 +415,13 @@ impl Hist {
             if !self.states[s].alive {
                 continue;
             }
-            let zero = self.states[s].s_s == 0.0;
+            let by_food = self.state_by_food(s as u32);
+            let seat = &self.prov[self.states[s].cap as usize].hold;
+            let zero = if by_food {
+                seat.unpaid >= power::rules().unpaid_ends
+            } else {
+                self.states[s].s_s == 0.0
+            };
             if zero && !self.states[s].was_zero {
                 self.states[s].last_b = i64::from(self.event(
                     EventKind::Bankrupt,
@@ -404,7 +431,15 @@ impl Hist {
                 ));
             }
             self.states[s].was_zero = zero;
-            let hi = self.states[s].w_s >= W_COLL;
+            let hi = if by_food {
+                let robbed = Hold {
+                    robbers: self.states[s].w_s,
+                    ..Hold::settled()
+                };
+                1.0 - robbed.order() >= W_COLL
+            } else {
+                self.states[s].w_s >= W_COLL
+            };
             if hi && !self.states[s].was_hi {
                 let w = self.states[s].w_s;
                 self.states[s].last_u = i64::from(self.event(
@@ -422,7 +457,7 @@ impl Hist {
     fn germs(&mut self, k: u64, p: usize, people: f64) -> f64 {
         let pr = &self.prov[p];
         let most = self.input.most[p][pr.tk];
-        let fed = people::fed_on(people, self.cp(p), most, order(pr.w) / K_MAX);
+        let fed = people::fed_on(people, self.cp(p), most, self.tilled(p));
         let crowd = self.crowd(p, people, fed);
         let mut mine = std::mem::take(&mut self.prov[p].plague);
         let near: Vec<usize> = self.input.adj[p].iter().map(|x| x.0 as usize).collect();
@@ -461,7 +496,13 @@ impl Hist {
             }
             let age = self.states[s].ruler_age + 1;
             self.states[s].ruler_age = age;
-            if unit(k, s as u64, 0) < t.mort[age.clamp(0, 255) as usize] {
+            let by_food = self.state_by_food(s as u32);
+            let risk = if by_food {
+                self.dies_in(age)
+            } else {
+                t.mort[age.clamp(0, 255) as usize]
+            };
+            if unit(k, s as u64, 0) < risk {
                 let ev = self.event(
                     EventKind::RulerDeath,
                     None,
@@ -469,10 +510,42 @@ impl Hist {
                     vec![Cause::Value(age as f64)],
                 );
                 self.states[s].ruler_age = 18 + pick(k, s as u64, 2, 30) as i64;
-                if (pick(k, s as u64, 1, 100) as i64) >= 70 + 20 * self.states[s].law {
+                let mut heirs = 0;
+                let mut child = false;
+                let ends = if by_food {
+                    let pace = self.input.pace;
+                    let heir = self.next_of(s as u32, age as f64 * pace);
+                    if let Some((a, others)) = heir {
+                        self.states[s].ruler_age = (a / pace) as i64;
+                        (heirs, child) = (others, a < crate::village::KEEPS_HOUSE_Y);
+                    }
+                    heir.is_none()
+                } else {
+                    (pick(k, s as u64, 1, 100) as i64) >= 70 + 20 * self.states[s].law
+                };
+                self.states[s].since = self.year;
+                self.states[s].dares = power::dares_from(unit(k, s as u64, 3));
+                if by_food {
+                    // They had sworn to a man who is no more. Where nobody of his house can lead them they fall away, and
+                    // every grown child has followers of his own.
+                    let split = if ends || child {
+                        1.0
+                    } else {
+                        heirs as f64 / (heirs + 1) as f64
+                    };
+                    let left = 1.0 - split * (1.0 - power::rules().new_lord);
+                    let cap = self.states[s].cap;
+                    for p in self.states[s].mem.iter().filter(|p| **p != cap) {
+                        self.prov[*p as usize].coh *= left;
+                    }
+                }
+                self.portions(s as u32, heirs, k);
+                if ends {
                     self.states[s].house = self.next_house;
                     self.next_house += 1;
-                    self.states[s].crisis = KIN_CRISIS_W;
+                    if !by_food {
+                        self.states[s].crisis = KIN_CRISIS_W;
+                    }
                     self.event(
                         EventKind::HouseChange,
                         None,

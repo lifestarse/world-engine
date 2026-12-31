@@ -494,7 +494,9 @@ pub(crate) fn sign(st: &mut WorldState, pid: PersonId, good: &str, made: Vec<Opt
     let new: Vec<ItemId> = {
         let mine = st.items.carried(ActorId::Person(pid)).into_iter();
         let same = mine.filter(|i| alias(i.spec.as_str()) == alias(good));
-        same.filter(|i| i.made.as_ref().is_none_or(|m| m.by.is_none())).map(|i| i.id).collect()
+        same.filter(|i| i.made.as_ref().is_none_or(|m| m.by.is_none()))
+            .map(|i| i.id)
+            .collect()
     };
     for (id, made) in new.into_iter().rev().zip(made) {
         if let Some(it) = st.items.get_mut(id).filter(|_| made.is_some()) {
@@ -505,18 +507,23 @@ pub(crate) fn sign(st: &mut WorldState, pid: PersonId, good: &str, made: Vec<Opt
 
 /// Whether a thing strikes with an edge or a point of metal.
 fn edged(key: &str) -> bool {
-    let row = fight_catalog().weapons.get(we_checks::combat::weapon_row(key));
+    let row = fight_catalog()
+        .weapons
+        .get(we_checks::combat::weapon_row(key));
     row.is_some_and(|w| w.kind != DamageKind::Blunt && !w.is_ranged())
 }
 
-/// What a nameless smith of a settlement made a blade of; None = of iron, as the tables say, or nobody knows.
+/// What a nameless smith of the land made a blade of: its metal, or stone where nobody works one. None = of iron, as the
+/// tables say, or nobody knows.
 fn nameless(st: &WorldState, pid: PersonId, key: &str) -> Option<Made> {
     let site = st.people.get(pid)?.core.site;
     let held = st.sites.get(site)?.crafts.as_ref()?;
-    let metal = held.metal().filter(|m| *m != "iron" && edged(key))?;
-    Some(Made {
-        mat: metal.to_string(),
-        work: held.work("smith"),
+    let stone = crate::trade::of_stone(st, site) == Some(true);
+    let mat = held.land_metal.as_deref().filter(|_| !stone);
+    let mat = mat.unwrap_or("flint");
+    (mat != "iron" && edged(key)).then(|| Made {
+        mat: mat.to_string(),
+        work: 1.0,
         by: None,
     })
 }

@@ -5,7 +5,9 @@ use super::*;
 fn tables_match_the_spec() {
     let t = tables();
     assert!((t.mort[30] - RULER_A).abs() < 1e-15 && t.mort[255] == 0.9);
-    assert!(f0() > 0.2 && f0() < 1.0, "f0 = {}", f0());
+    for tier in [0, 3, 5] {
+        assert!(f0(tier) > 0.2 && f0(tier) < 1.0, "f0 = {}", f0(tier));
+    }
     // Zero stays zero; nothing goes negative.
     assert_eq!(integrate_year(0.0, [0.0, 0.0]), [0.0, 0.0]);
     assert!(integrate_year(2.9, [0.0, 3.0]).iter().all(|x| *x >= 0.0));
@@ -56,6 +58,30 @@ fn same_seed_same_history_and_invariants_hold() {
     // Settlement people add up to the province.
     let sp: f64 = a.settlement_people().iter().sum();
     assert!((sp - a.people()).abs() < 1e-6 * a.people());
+}
+
+#[test]
+fn power_follows_from_food() {
+    let mut h = Hist::new(grid(12, 10, 1));
+    let mean = |h: &Hist, f: &dyn Fn(&HProv) -> f64| {
+        h.prov.iter().map(|p| f(p) * p.p).sum::<f64>() / h.people()
+    };
+    let (mut widest, mut broke) = (0, 0);
+    for year in 1..=1000 {
+        h.step();
+        let now = h.alive().map(|s| h.states[s as usize].mem.len()).max();
+        widest = widest.max(now.unwrap_or(0));
+        if year % 100 == 0 {
+            // Nobody wrote these numbers down: they are checks against what is known of peoples who farm.
+            let armed = mean(&h, &|p| p.hold.armed);
+            let dues = mean(&h, &|p| p.hold.dues);
+            assert!((0.005..0.05).contains(&armed), "year {year}: {armed} armed");
+            assert!((0.03..0.4).contains(&dues), "year {year}: {dues} dues");
+        }
+    }
+    broke += h.kinds().get(&EventKind::Revolt).copied().unwrap_or(0);
+    assert!(widest > 5 && widest < 120, "{widest} lands under one seat");
+    assert!(broke > 0, "no land ever fell away");
 }
 
 #[test]

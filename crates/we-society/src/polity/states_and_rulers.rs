@@ -4,6 +4,7 @@ use super::*;
 use crate::hist::par::FREE_LAND;
 use crate::people;
 use crate::plague::{self, Dead, Plague, OUTBREAK};
+use crate::power::{self, rules};
 
 /// Stability of a state whose seat broke down, while 'internal' runs: 0.05 + 0.7 (0.28 - this) is above 1.
 const BROKEN: f64 = -1.1;
@@ -219,6 +220,7 @@ impl PolitySim {
         s.a = 0.0;
         s.p = p;
         s.k = k;
+        self.sum_up(id);
     }
 
     pub(super) fn scale_people(&mut self, id: u32, f: f64) {
@@ -251,8 +253,8 @@ impl PolitySim {
     }
 
     /// \[NEW\] People that live on so much land in number: disorder leaves part of it untilled, as in the history (`hist::f0`).
-    pub(super) fn lives_on(keeps: f64) -> f64 {
-        keeps * crate::hist::f0()
+    pub(super) fn lives_on(&self, keeps: f64) -> f64 {
+        keeps * crate::hist::f0(self.tier_now().index())
     }
 
     /// \[NEW\] What a head of the provinces wins of its need where land is free.
@@ -387,15 +389,28 @@ impl PolitySim {
             }
             self.set_owner(*p, Some(id));
         }
+        if self.by_food() {
+            // Where nobody has had armed to speak of a founder brings his; the others keep theirs.
+            for p in provinces.iter().map(|p| *p as usize) {
+                if self.st.holds[p] == Hold::free() {
+                    self.st.holds[p] = Hold::settled();
+                }
+                self.st.follow[p] = self.st.follow[p].clamp(rules().new_lord, 1.0);
+            }
+            self.st.follow[cap as usize] = 1.0;
+        }
         self.sync(id);
-        let s = &mut self.st.states[id as usize];
-        s.army = s.p * t.army * 0.7;
-        s.treasury = s.p * t.output * s.tax * 0.25;
+        if !self.by_food() {
+            let s = &mut self.st.states[id as usize];
+            s.army = s.p * t.army * 0.7;
+            s.treasury = s.p * t.output * s.tax * 0.25;
+        }
         if parent.is_none() {
             let crowd = self.crowd(id, people::even_fed());
             self.st.states[id as usize].plague = Plague::settled(&crowd);
         }
         self.crown(id, founder, house, None);
+        self.name_rule(id, false);
         id
     }
 
@@ -432,6 +447,21 @@ impl PolitySim {
             self.st.figures[ruler as usize].birth,
         );
         let k = self.key(("heirs", ruler));
+        if self.by_food() {
+            // His children are born to him and die as those of any fed house.
+            let pace = people::pace(self.cfg.maturity_y);
+            let born = power::children(pace, |i| unit(k, i, 3));
+            let year = self.st.year;
+            return born
+                .into_iter()
+                .map(|(at, lives)| (rb + at as i64, lives))
+                .filter(|(birth, lives)| *birth as f64 + lives > year as f64)
+                .map(|(birth, lives)| {
+                    let death = birth + (lives as i64).max(1);
+                    self.new_figure(state, house, Some(ruler), birth, death)
+                })
+                .collect();
+        }
         let n = HEIR_COUNTS[pick(k, 0, 0, HEIR_COUNTS.len() as u64) as usize];
         let (life, mat) = (self.cfg.lifespan_y, self.cfg.maturity_y);
         (0..n)
@@ -464,7 +494,13 @@ impl PolitySim {
                 let (life, mat) = (self.cfg.lifespan_y, self.cfg.maturity_y);
                 let age = mat + unit(k, 0, 0) * life * if founder { 0.45 } else { 0.35 };
                 let birth = year - age as i64;
-                let death = (year + 1).max(birth + (life * (0.55 + 0.6 * unit(k, 0, 1))) as i64);
+                let death = if self.by_food() {
+                    let pace = people::pace(mat);
+                    let dies = power::dies_at(age * pace, unit(k, 0, 1)) / pace;
+                    (year + 1).max(birth + dies as i64)
+                } else {
+                    (year + 1).max(birth + (life * (0.55 + 0.6 * unit(k, 0, 1))) as i64)
+                };
                 self.new_figure(state, house, None, birth, death)
             }
         };
@@ -514,13 +550,18 @@ impl PolitySim {
         // 6. internal
         // [NEW] A state whose seat broke down falls apart for certain: 'internal' lets a state of stability 0 stand in
         // three years of four, so for this one step its stability lies where the threshold is above every draw.
+        let by_food = self.by_food();
         for id in &broken {
-            if self.st.states[*id as usize].alive {
+            if self.st.states[*id as usize].alive && !by_food {
                 self.st.states[*id as usize].stability = BROKEN;
             }
         }
         let before = self.log.events.len();
-        self.internal(ky);
+        if by_food {
+            self.fall_apart(&broken.iter().copied().collect());
+        } else {
+            self.internal(ky);
+        }
         for e in &mut self.log.events[before..] {
             if e.kind == PKind::Collapse && e.state.is_some_and(|s| broken.contains(&s)) {
                 e.causes = vec![PCause::Value(0.0)];
@@ -536,8 +577,11 @@ impl PolitySim {
         self.st.year += 1;
         if self.st.year.rem_euclid(SYNC_YEARS) == 0 {
             self.sync_all();
+            for id in self.alive() {
+                self.name_rule(id, true);
+            }
         }
-        if self.st.year.rem_euclid(FACTION_YEARS) == 0 {
+        if !by_food && self.st.year.rem_euclid(FACTION_YEARS) == 0 {
             self.faction_drift();
         }
     }
@@ -562,6 +606,12 @@ impl PolitySim {
             for d in list {
                 match d {
                     Decision::SetTax { rate } if rate.is_finite() => {
+                        if self.by_food() {
+                            let asks = rate.clamp(0.0, 1.0);
+                            for p in &self.st.states[*s as usize].provinces {
+                                self.st.holds[*p as usize].asks = asks;
+                            }
+                        }
                         self.st.states[*s as usize].tax = rate.clamp(0.0, cap);
                         self.event(
                             PKind::TaxChange,
@@ -636,10 +686,22 @@ impl PolitySim {
             *x = (*x * people::growth(fed, pace)).min(1.0);
         }
         self.strike(&input.provinces);
+        let tier = self.tier_now().index();
         for (id, x) in &input.states {
             if let Some(s) = self.st.states.get_mut(*id as usize).filter(|s| s.alive) {
+                let fell = x.army_lost.max(0.0) / s.army.max(1e-9);
                 s.army = (s.army - x.army_lost).max(0.0);
                 s.treasury += x.fines * t.output;
+                if power::holds_in(tier) {
+                    // The dead are missing in every land, and the fines lie in the barns of the seat.
+                    for p in &s.provinces {
+                        self.st.holds[*p as usize].lose(fell);
+                    }
+                    let seat = geo.sites[s.capital as usize].prov as usize;
+                    let sites = &geo.provs[seat].sites;
+                    let heads: f64 = sites.iter().map(|i| self.st.t[*i as usize]).sum();
+                    self.st.holds[seat].store += x.fines / (heads * math::exp(s.a)).max(1.0);
+                }
             }
         }
         for x in &input.wars {
@@ -791,7 +853,7 @@ impl PolitySim {
             let most = self.most(&[p as u32]);
             let lift = self.lift(p);
             for i in &pr.sites {
-                let keeps = Self::lives_on(geo.sites[*i as usize].ks * lift);
+                let keeps = self.lives_on(geo.sites[*i as usize].ks * lift);
                 let t = &mut self.st.t[*i as usize];
                 *t *= people::growth(people::fed_on(*t, keeps, most, self.st.yields[p]), pace);
             }
@@ -800,19 +862,28 @@ impl PolitySim {
 
     /// Step 2 for one state. 'by_state': the harvest factor of all causes from outside, and of the weather alone.
     pub(super) fn account(&mut self, id: u32, ky: u64, t: &Tech, by_state: (f64, f64)) {
-        let e = e_state(id);
         let (p0, k) = (self.st.states[id as usize].p, self.st.states[id as usize].k);
         let at_war = self.wars_of(id) > 0;
         if p0 > 0.0 && k > 0.0 {
             let (harvest, weather) = by_state;
             let most = self.most(&self.st.states[id as usize].provinces);
             let pace = people::pace(self.cfg.maturity_y);
-            let usual = people::fed_on(p0, Self::lives_on(k), most, 1.0);
+            // By the law of power the holders and the robbers take their part of the year; with machines the table does.
+            let by_food = self.by_food();
+            let keeps = if by_food { k } else { self.lives_on(k) };
+            let usual = people::fed_on(p0, keeps, most, 1.0);
+            let (dues, spared) = if by_food {
+                self.held_year(id, usual * harvest)
+            } else {
+                (0.0, 1.0)
+            };
+            let left = |x: f64| (x - dues).max(0.0);
             let before = self.st.states[id as usize].food;
-            let (food, fed) = feed_year(before, usual * harvest, usual);
-            let up = people::growth(fed, pace);
+            let (food, fed) = feed_year(before, left(usual * harvest), left(usual));
+            let up = people::growth(fed, pace) * spared;
             // What a cataclysm adds to the hunger of the year counts with its dead.
-            let dry = people::growth(feed_year(before, usual * weather, usual).1, pace);
+            let dry = feed_year(before, left(usual * weather), left(usual)).1;
+            let dry = people::growth(dry, pace) * spared;
             if up < dry {
                 for p in self.st.states[id as usize].provinces.clone() {
                     self.st.lost[p as usize] *= up / dry;
@@ -851,66 +922,12 @@ impl PolitySim {
                 );
             }
             self.scale_people(id, up * (1.0 - dead.over));
-            // economy
-            let s = &self.st.states[id as usize];
-            let income = s.p * t.output * s.tax;
-            let upkeep = s.army * t.output * 1.1 + 0.25 * income;
-            let over = s.overlord.filter(|o| self.st.states[*o as usize].alive);
-            let tribute = if over.is_some() { 0.1 * income } else { 0.0 };
-            if let Some(o) = over {
-                self.st.states[o as usize].treasury += tribute;
+            if by_food {
+                self.repute(id, fed);
+                self.sum_up(id);
+            } else {
+                self.table_economy(id, ky, t, at_war);
             }
-            let s = &mut self.st.states[id as usize];
-            if over.is_none() {
-                s.overlord = None;
-            }
-            s.treasury += income - upkeep - tribute;
-            s.last_tax = income;
-            if income > 0.0 && s.treasury > TREASURY_YEARS * income {
-                s.treasury = TREASURY_YEARS * income;
-                s.stability += 0.005;
-            }
-            s.army += 0.25 * (s.p * t.army * if at_war { 1.8 } else { 1.0 } - s.army);
-            s.army = s.army.max(0.0);
-            if s.treasury < 0.0 {
-                s.army *= 0.97;
-                s.stability -= 0.012;
-                if s.tax < t.tax_cap && unit(ky, e, ch::TAX) < 0.18 {
-                    s.tax = (s.tax * 1.15).min(t.tax_cap);
-                    s.stability -= 0.03;
-                    let v = s.tax;
-                    self.event(
-                        PKind::TaxChange,
-                        Scope::State,
-                        Some(id),
-                        None,
-                        None,
-                        None,
-                        vec![PCause::Value(v)],
-                    );
-                }
-            } else if s.treasury > 4.0 * income
-                && s.tax > 0.3 * t.tax_cap
-                && unit(ky, e, ch::TAX_DOWN) < 0.06
-            {
-                s.tax *= 0.9;
-                s.stability += 0.02;
-            }
-            let s = &mut self.st.states[id as usize];
-            let over = (s.tax / t.tax_cap - 0.75).max(0.0);
-            let mut target = 0.40 + 0.35 * s.legitimacy
-                - 0.25 * over
-                - if at_war { 0.05 } else { 0.0 }
-                - 0.012 * (s.provinces.len() as f64 - 8.0).max(0.0);
-            // [NEW] factions: a powerful disloyal faction drags the target.
-            target -= s
-                .factions
-                .iter()
-                .map(|f| f.power * (0.5 - f.loyalty).max(0.0))
-                .sum::<f64>()
-                * 0.2;
-            s.stability = clamp01(s.stability + 0.10 * (target - s.stability));
-            s.legitimacy += 0.02 * (0.6 - s.legitimacy);
         }
         self.ruler_tick(id, ky);
         let s = &self.st.states[id as usize];
@@ -923,6 +940,70 @@ impl PolitySim {
         };
         let y = self.st.year;
         self.log.ledger.entry(id).or_insert((y, vec![])).1.push(row);
+    }
+
+    /// Income, upkeep, army, tax and stability of a state of an age of machines, by its table.
+    fn table_economy(&mut self, id: u32, ky: u64, t: &Tech, at_war: bool) {
+        let e = e_state(id);
+        let s = &self.st.states[id as usize];
+        let income = s.p * t.output * s.tax;
+        let upkeep = s.army * t.output * 1.1 + 0.25 * income;
+        let over = s.overlord.filter(|o| self.st.states[*o as usize].alive);
+        let tribute = if over.is_some() { 0.1 * income } else { 0.0 };
+        if let Some(o) = over {
+            self.st.states[o as usize].treasury += tribute;
+        }
+        let s = &mut self.st.states[id as usize];
+        if over.is_none() {
+            s.overlord = None;
+        }
+        s.treasury += income - upkeep - tribute;
+        s.last_tax = income;
+        if income > 0.0 && s.treasury > TREASURY_YEARS * income {
+            s.treasury = TREASURY_YEARS * income;
+            s.stability += 0.005;
+        }
+        s.army += 0.25 * (s.p * t.army * if at_war { 1.8 } else { 1.0 } - s.army);
+        s.army = s.army.max(0.0);
+        if s.treasury < 0.0 {
+            s.army *= 0.97;
+            s.stability -= 0.012;
+            if s.tax < t.tax_cap && unit(ky, e, ch::TAX) < 0.18 {
+                s.tax = (s.tax * 1.15).min(t.tax_cap);
+                s.stability -= 0.03;
+                let v = s.tax;
+                self.event(
+                    PKind::TaxChange,
+                    Scope::State,
+                    Some(id),
+                    None,
+                    None,
+                    None,
+                    vec![PCause::Value(v)],
+                );
+            }
+        } else if s.treasury > 4.0 * income
+            && s.tax > 0.3 * t.tax_cap
+            && unit(ky, e, ch::TAX_DOWN) < 0.06
+        {
+            s.tax *= 0.9;
+            s.stability += 0.02;
+        }
+        let s = &mut self.st.states[id as usize];
+        let over = (s.tax / t.tax_cap - 0.75).max(0.0);
+        let mut target = 0.40 + 0.35 * s.legitimacy
+            - 0.25 * over
+            - if at_war { 0.05 } else { 0.0 }
+            - 0.012 * (s.provinces.len() as f64 - 8.0).max(0.0);
+        // [NEW] factions: a powerful disloyal faction drags the target.
+        target -= s
+            .factions
+            .iter()
+            .map(|f| f.power * (0.5 - f.loyalty).max(0.0))
+            .sum::<f64>()
+            * 0.2;
+        s.stability = clamp01(s.stability + 0.10 * (target - s.stability));
+        s.legitimacy += 0.02 * (0.6 - s.legitimacy);
     }
 
     pub(super) fn worst_main(&self, id: u32) -> u32 {
@@ -944,7 +1025,9 @@ impl PolitySim {
         let year = self.st.year;
         let fig = self.st.states[id as usize].ruler.fig;
         let death = self.st.figures[fig as usize].death;
-        if !(year >= death || unit(ky, e, ch::RULER_DIE) < 0.008 * 50.0 / self.cfg.lifespan_y) {
+        let by_food = self.by_food();
+        let struck = !by_food && unit(ky, e, ch::RULER_DIE) < 0.008 * 50.0 / self.cfg.lifespan_y;
+        if !(year >= death || struck) {
             return;
         }
         if year < death {
@@ -984,6 +1067,36 @@ impl PolitySim {
             }
             Succession::Force => (None, u < 0.5),
         };
+        // [NEW] A child of the house rules by those who hold it for him; who has nobody leaves his land to his overlord.
+        let minor = (self.st.states[id as usize].ruler.heirs.iter().copied())
+            .find(|h| {
+                let x = &self.st.figures[*h as usize];
+                x.birth <= year && year < x.death
+            })
+            .filter(|_| by_food && law.is_house() && heir.is_none());
+        let heir = heir.or(minor);
+        let lord = self.st.states[id as usize].overlord;
+        let lord = lord.filter(|o| self.st.states[*o as usize].alive);
+        if let (true, None, Some(o)) = (by_food && law.is_house(), heir, lord) {
+            self.absorb(o, id);
+            return;
+        }
+        // [NEW] By the law of power an office goes to the house that holds it, by the law of any house, unless the council or
+        // the temple gives it; there is a crisis where nobody of the house is left, or where the armed of the seat go unpaid.
+        let unpaid = self.st.holds[self.seat(id) as usize].unpaid;
+        let crisis = if by_food {
+            unpaid >= rules().unpaid_ends || law.is_house() && heir.is_none()
+        } else {
+            crisis
+        };
+        if by_food {
+            let others = if law.is_house() {
+                eligible.len().saturating_sub(1)
+            } else {
+                0
+            };
+            self.sworn_anew(id, others, crisis || minor.is_some());
+        }
         let house = self.st.states[id as usize].house;
         if let (Some(h), false) = (heir, crisis) {
             self.st.states[id as usize].legitimacy += 0.05;
@@ -1024,7 +1137,27 @@ impl PolitySim {
                 None,
                 vec![PCause::Event(ev), PCause::Value(f64::from(new_house))],
             );
-            if self.st.states[id as usize].stability < 0.32 && unit(ky, e, ch::REGIME) < 0.55 {
+            if by_food {
+                // Who has the armed takes the seat.
+                let s = &mut self.st.states[id as usize];
+                if s.provinces.len() > 1
+                    && s.gov != Gov::Junta
+                    && s.laws.conscription == Conscription::Standing
+                {
+                    s.gov = Gov::Junta;
+                    s.laws.succession = s.gov.succession();
+                    self.event(
+                        PKind::RegimeChange,
+                        Scope::State,
+                        Some(id),
+                        None,
+                        None,
+                        None,
+                        vec![PCause::Event(ev)],
+                    );
+                }
+            } else if self.st.states[id as usize].stability < 0.32 && unit(ky, e, ch::REGIME) < 0.55
+            {
                 let cur = self.st.states[id as usize].gov;
                 let opts: Vec<Gov> = Gov::ALL
                     .iter()

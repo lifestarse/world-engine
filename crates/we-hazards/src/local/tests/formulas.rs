@@ -57,17 +57,17 @@ fn damaged(fx: &[WorldEffect]) -> BTreeSet<PlaceId> {
 fn a_town_without_a_river_is_not_flooded() {
     let rain = FixedWeather(
         HazardHour {
-            rain_mm: 20.0,
+            rain_mm: 30.0,
             ..hour(15.0, 95.0)
         },
         MonthClimate::default(),
     );
     let t = no_tables();
-    let day = |river_dist_km: Option<f64>| {
-        let site = Site {
-            river_dist_km,
-            ..river_site()
-        };
+    let day = |river: bool| {
+        let mut site = river_site();
+        if !river {
+            (site.river, site.river_dist_km, site.over_river_m) = (None, None, None);
+        }
         town_of(&site, &t, &rain, 100, |ctx| {
             daily(&mut HazardLedger::new(), ctx, 0)
         })
@@ -76,14 +76,14 @@ fn a_town_without_a_river_is_not_flooded() {
         fx.iter()
             .any(|e| matches!(e, WorldEffect::Event { event } if event.data.code() == "flood"))
     };
-    let dry = day(None);
+    let dry = day(false);
     assert!(
         !flood(&dry)
             && damaged(&dry).is_empty()
             && !dry.iter().any(|e| matches!(e, WorldEffect::Death { .. })),
         "{dry:?}"
     );
-    let wet = day(Some(0.05));
+    let wet = day(true);
     assert!(flood(&wet) && !damaged(&wet).is_empty());
 
     // of a planet: water in a cell is no river at the town
@@ -93,11 +93,11 @@ fn a_town_without_a_river_is_not_flooded() {
     for i in (0..g.n).filter(|&i| !sea[i]).step_by(5) {
         let s = site_of(&p, g.lat[i], g.lon[i]).unwrap();
         assert!(
-            s.river_q_m3s.is_none() || s.river_dist_km.is_some(),
+            s.river.is_none() || s.river_dist_km.is_some(),
             "cell {i}: a flow without a river"
         );
         far_river +=
-            usize::from(s.river_q_m3s.is_none() && p.cell(i as u32).unwrap().flow_km3y > 0.0);
+            usize::from(s.river.is_none() && p.cell(i as u32).unwrap().flow_km3y > 0.0);
     }
     assert!(
         far_river > 0,
@@ -120,7 +120,7 @@ fn only_the_low_strip_is_under_water() {
             1440,
             HazardKind::Flood {
                 depth_m: 2.0,
-                rise_m_h: 0.1,
+                rise_m_h: 20.0,
                 fast: false,
                 onset: true,
                 flow_ms: 1.0,
@@ -177,30 +177,19 @@ fn only_the_low_strip_is_under_water() {
         assert_eq!(damaged(&struck(&flood("flood.d0.b")).0), wet);
     });
 
-    // the river 2 km off: the lowest ground of the settlement is 1000 x 0.0087269 = 8.73 m above it
-    let law = &site.channel;
-    let over_of = |rain: f64| {
-        let (stage, bank) = flood_stage(24.0 * rain, site.precip_mm, 365.25, law);
-        overbank_depth_m(site.river_q_m3s, stage, bank, law)
-    };
-    let rain = (1..=30)
-        .map(f64::from)
-        .rfind(|r| (0.05..8.7).contains(&over_of(*r)))
-        .expect("a rain that floods the bank");
-    let floods = |river_dist_km: f64| {
+    // the same river does not reach a town on higher ground
+    let floods = |over_river_m: f64| {
         let site = Site {
-            river_dist_km: Some(river_dist_km),
+            river_dist_km: Some(2.0),
+            over_river_m: Some(over_river_m),
             ..site.clone()
         };
-        let hours = day_of(HazardHour {
-            rain_mm: rain,
-            ..hour(15.0, 95.0)
-        });
+        let calm = day_of(hour(15.0, 60.0));
         step(
-            &mut new_state(),
+            &mut after_rains(&site, &[300.0; 3]),
             &site,
             &no_tables(),
-            &hours,
+            &calm,
             &MonthClimate::default(),
             0,
             &dice(1),
@@ -208,11 +197,33 @@ fn only_the_low_strip_is_under_water() {
         .iter()
         .any(|e| e.data.code() == "flood")
     };
-    assert!(
-        floods(0.5) && !floods(2.0),
-        "{rain} mm an hour, {} m over the bank",
-        over_of(rain)
-    );
+    assert!(floods(0.5) && !floods(30.0));
+}
+
+/// Slow water lets people out, fast water on flat ground does not; the small and the sleeping are worse off.
+#[test]
+fn a_flood_drowns_whom_it_catches() {
+    let site = Site {
+        slope_deg: 0.1,
+        ..river_site()
+    };
+    let chance = |rise_m_h: f64, minute: i64, water_m: f64, height_m: f64, mass_kg: f64| {
+        let data = HazardKind::Flood {
+            depth_m: 4.0,
+            rise_m_h,
+            fast: true,
+            onset: true,
+            flow_ms: 0.5,
+        };
+        let ev = ev_at("flood.d0.a", 0, minute, 1440, data);
+        drowns(&ev, water_m, &site, 1440, height_m, mass_kg)
+    };
+    assert_eq!(chance(0.1, 720, 4.0, 1.7, 70.0), 0.0, "time enough");
+    let grown = chance(3.0, 720, 4.0, 1.7, 70.0);
+    assert!(grown > 0.05, "{grown}");
+    assert!(chance(3.0, 60, 4.0, 1.7, 70.0) > grown, "asleep");
+    assert!(chance(3.0, 720, 4.0, 1.1, 20.0) > grown, "a child");
+    assert_eq!(chance(3.0, 720, 1.0, 1.7, 70.0), 0.0, "the feet hold");
 }
 
 /// The coast and the height of the settlement stop a wave of the planet schedule (`field_at`, `planet_event`).

@@ -217,7 +217,8 @@ impl SocietyEngine {
         for i in w.civ.world.lead_order() {
             let id = w.species[i].id;
             let tier = w.civ.tech_tier(id, y);
-            if i == lead || tier != spec.tier() || !self.geo(&w, &w.species[i], tier).1.has_sites() {
+            if i == lead || tier != spec.tier() || !self.geo(&w, &w.species[i], tier).1.has_sites()
+            {
                 continue;
             }
             let asked = GenesisSpec {
@@ -430,9 +431,9 @@ impl SocietyEngine {
             })
             .map(|s| s.unwrap_or(home))
             .collect();
-        let name_seed = name_seed(c, b).0;
+        let speech = Speech::of(name_seed(c, b).0, &lore.told.tongues);
         let tier = map.tech.index() as u8;
-        let people: Vec<KnownPerson> = details
+        let mut people: Vec<KnownPerson> = details
             .people
             .iter()
             .zip(towns)
@@ -482,9 +483,7 @@ impl SocietyEngine {
                 };
                 Ok(KnownPerson {
                     person_id: id,
-                    name: self
-                        .person_name(name_seed, lang, id, sex)
-                        .unwrap_or_default(),
+                    name: self.person_name(&speech, lang, id, sex).unwrap_or_default(),
                     relation: RelationKey::new(p.relation)
                         .unwrap_or_else(|_| unreachable!("static relation key")),
                     settlement_id: at.settlement_id,
@@ -494,12 +493,14 @@ impl SocietyEngine {
                     in_town: town,
                     age_years: p.kin.map(|k| k.age_years),
                     lives_in: p.kin.map(|k| k.lives_in),
+                    mother: None,
+                    father: None,
                 })
             })
             .collect::<Result<Vec<_>, SocietyError>>()?;
         let street = self
             .name(
-                name_seed,
+                &speech,
                 lang,
                 NameKind::Street,
                 NameKey::raw(&format!("street:{}:{}", home.cell.0, details.street)),
@@ -510,6 +511,40 @@ impl SocietyEngine {
             None => format!("{street} {}", details.house),
         };
         let holder = details.holder.map(|i| people[i].person_id);
+        // The kin by their numbers in the count of the generations, with the people of their houses.
+        let mut ids: BTreeMap<u32, PersonId> = BTreeMap::new();
+        for (p, known) in details.people.iter().zip(&people) {
+            if let Some(k) = p.kin {
+                ids.entry(k.id).or_insert(known.person_id);
+            }
+        }
+        for (relation, _, k) in details.houses.iter().flat_map(|h| &h.members) {
+            ids.entry(k.id)
+                .or_insert_with(|| we_core::id::derive_id(st, ("kin", k.id, *relation)));
+        }
+        let of = |x: Option<u32>| ids.get(&x?).copied();
+        for (p, known) in details.people.iter().zip(&mut people) {
+            if let Some(k) = p.kin {
+                (known.mother, known.father) = (of(k.mother), of(k.father));
+            }
+        }
+        let member = |(relation, sex, k): &(&'static str, Sex, KinFacts)| {
+            Some(KinMember {
+                person_id: of(Some(k.id))?,
+                relation: RelationKey::new(*relation).ok()?,
+                sex: *sex,
+                age_years: k.age_years,
+                works: k.works,
+                mother: of(k.mother),
+                father: of(k.father),
+            })
+        };
+        let houses = details.houses.iter().map(|h| KinHouse {
+            land: h.land,
+            store: h.store,
+            members: h.members.iter().filter_map(member).collect(),
+        });
+        let houses: Vec<KinHouse> = houses.collect();
         let setup = HomeSetup {
             city_id: home.settlement_id,
             city_kind: tier_key(details.place_kind),
@@ -532,6 +567,8 @@ impl SocietyEngine {
             in_town,
             holder,
             land: details.land,
+            store: details.store,
+            houses,
         };
         Ok((map, setup, lore))
     }

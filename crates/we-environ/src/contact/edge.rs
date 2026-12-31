@@ -112,9 +112,11 @@ const USUAL_EDGE: &str = "iron";
 
 /// \[NEW\] How much deeper an edge of this stuff and this work bites than a usual one of iron, as `Weapon::sharpened` takes
 /// it. A tip is at least as wide as the force over the hardness of the blade (see above), and penetration goes with the
-/// fourth root of the pressure under it. A stuff whose hardness nobody measured counts as the usual one.
+/// fourth root of the pressure under it. A stuff whose hardness nobody measured counts as the usual one, and so does a
+/// brittle one (`tens_split`): how wide its edge chips in a blow is not known.
 pub fn bite(mat: &str, work: f64) -> f64 {
-    let hard = |m: &str| mid(table(), m, "hard_pa");
+    let brittle = |m: &str| mid(table(), m, "tens_split").is_some();
+    let hard = |m: &str| mid(table(), m, "hard_pa").filter(|_| !brittle(m));
     let ratio = hard(mat).zip(hard(USUAL_EDGE)).map_or(1.0, |(a, b)| a / b);
     math::powf(ratio, 0.25) * work
 }
@@ -259,7 +261,7 @@ mod tests {
     fn an_edge_bites_by_its_stuff_and_its_work() {
         assert!((bite("iron", 1.0) - 1.0).abs() < 1e-12 && bite("iron", 0.8) < 1.0);
         assert!(bite("copper", 1.0) < 1.0 && bite("bronze", 1.0) > 1.0 && bite("steel", 1.0) > bite("bronze", 1.0));
-        assert_eq!(bite("cloth", 1.0), 1.0);
+        assert_eq!((bite("cloth", 1.0), bite("flint", 1.0)), (1.0, 1.0));
     }
 
     const PUSH_N: f64 = 402.0;

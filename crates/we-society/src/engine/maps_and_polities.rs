@@ -22,11 +22,13 @@ impl SocietyEngine {
             species: rows,
         } = r.count(w);
         // Records. The seed is `name_seed` of the world.
-        let seed = w.planet.seed.0 ^ w.seed;
+        let told = r.lore();
+        let speech = Speech::of(w.planet.seed.0 ^ w.seed, &told.tongues);
         let mut lore = MapLore {
             history: hist.print.hex(),
             origin: Some(r.origin),
             space: r.space.clone(),
+            told,
             ..Default::default()
         };
         let mut settlements = Vec::with_capacity(geo.sites.len());
@@ -45,7 +47,7 @@ impl SocietyEngine {
             settlements.push(Settlement {
                 settlement_id: id,
                 name: self
-                    .name(seed, lang, NameKind::Place, NameKey::site(id))
+                    .name(&speech, lang, NameKind::Place, NameKey::site(id))
                     .unwrap_or_default(),
                 tier: tier_key(tier),
                 lat,
@@ -79,7 +81,7 @@ impl SocietyEngine {
                 province_id: ProvinceId(p as u32),
                 name: self
                     .name(
-                        seed,
+                        &speech,
                         pr.lang,
                         NameKind::Province,
                         NameKey::province(ProvinceId(p as u32)),
@@ -101,7 +103,7 @@ impl SocietyEngine {
             countries.push(Country {
                 country_id: id,
                 name: self
-                    .name(seed, lang, NameKind::State, NameKey::state(id))
+                    .name(&speech, lang, NameKind::State, NameKey::state(id))
                     .unwrap_or_default(),
                 capital_id: r.capital(sid),
                 population,
@@ -117,7 +119,13 @@ impl SocietyEngine {
                     founded: st.founded,
                     capital_province: ProvinceId(st.cap),
                     at_war_with: (st.war_t >= 0).then_some(PolityId(st.war_t as u32)),
-                    army_share: t.army,
+                    army_share: if crate::power::holds_in(geo.tier.index()) {
+                        let mine = || st.mem.iter().map(|p| &hist.prov[*p as usize]);
+                        let armed: f64 = mine().map(|p| p.hold.armed * p.p).sum();
+                        armed / mine().map(|p| p.p).sum::<f64>().max(1.0)
+                    } else {
+                        t.army
+                    },
                 },
             );
         }
@@ -243,6 +251,7 @@ impl SocietyEngine {
         }
         let origin = self.origin(w, sp.id, anchor_from);
         let anchor = origin.start;
+        let geo = self.telling(w, (&gk, &geo), sp, anchor_from.max(anchor));
         let hist = self.history(w, &gk, &geo, sp.id, anchor, y.max(anchor));
         let scripted_total = w
             .civ
@@ -341,6 +350,7 @@ impl SocietyEngine {
             let (gk, geo) = self.geo(&w, sp, tier);
             let (states, people, history) = if geo.has_sites() {
                 let anchor = self.origin(&w, sp.id, y).start;
+                let geo = self.telling(&w, (&gk, &geo), sp, y.max(anchor));
                 let hist = self.history(&w, &gk, &geo, sp.id, anchor, y.max(anchor));
                 (hist.alive().count() as u32, hist.people(), hist.print.hex())
             } else {
@@ -425,7 +435,19 @@ impl SocietyEngine {
             return Err(SocietyError::NoSites);
         }
         let anchor = self.origin(w, sp.id, y).start;
+        let geo = self.telling(w, (&gk, &geo), sp, y.max(anchor));
         let hist = self.history(w, &gk, &geo, sp.id, anchor, y.max(anchor));
+        let geo = match &geo.told {
+            // The faiths its rulers have brought to the provinces since.
+            Some(_) => {
+                let mut g = PolityGeo::clone(&geo);
+                for (pr, h) in g.provs.iter_mut().zip(&hist.prov) {
+                    pr.faith = u32::try_from(h.fa).unwrap_or(pr.faith);
+                }
+                Arc::new(g)
+            }
+            None => geo,
+        };
         let owners: Vec<Option<u32>> = hist
             .prov
             .iter()
@@ -444,7 +466,7 @@ impl SocietyEngine {
         let machines = crate::tech::machine_yield(tier.index()).is_some();
         let cfg = crate::polity::SimConfig {
             machines_keep: if machines && lives > 0.0 {
-                lives / (geo.sum_ks * crate::hist::f0())
+                lives / (geo.sum_ks * crate::hist::f0(tier.index()))
             } else {
                 1.0
             },
@@ -453,7 +475,7 @@ impl SocietyEngine {
                 .tech_changes(sp.id, y, y.saturating_add(HORIZON_YEARS)),
             ..crate::polity::SimConfig::new(&geo, &w.surface, sp, w.seed)
         };
-        let sim = crate::polity::PolitySim::from_owners(
+        let mut sim = crate::polity::PolitySim::from_owners(
             geo.clone(),
             cfg,
             y,
@@ -461,6 +483,9 @@ impl SocietyEngine {
             &caps,
             Some(&people),
         );
+        let holds: Vec<_> = hist.prov.iter().map(|p| p.hold).collect();
+        let follow: Vec<f64> = hist.prov.iter().map(|p| p.coh).collect();
+        sim.go_on_from(&holds, &follow);
         Ok(crate::world::PolityWorld::new(sim))
     }
 

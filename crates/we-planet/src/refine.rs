@@ -22,6 +22,9 @@ use we_core::math::{self, clamp, round_to, sqrt};
 
 /// Around the middle of a cell the hills fade out within this part of it.
 const HILLS_FADE: f64 = 30.0;
+/// \[A\] [NEW] The least rise of the ground from the banks of a river to half the way to the next stream, and how steeply the land may
+/// fall away behind that, as shares of the way.
+const VALLEY_RISES: (f64, f64) = (0.002, 0.02);
 /// \[A\] Mean of the shape of the hills between the bed of a stream (0) and the top (1).
 const HILLS_MEAN: f64 = 0.29;
 
@@ -99,6 +102,8 @@ pub struct RefineCaches {
     pub(crate) has_sea: OnceLock<bool>,
     noises: OnceLock<(Noise, Noise)>,
     incoming: OnceLock<BTreeMap<u32, Vec<u32>>>,
+    pub(crate) feeders: OnceLock<Vec<Vec<u32>>>,
+    pub(crate) scatter: OnceLock<Vec<crate::river_water::Scatter>>,
     poly: Mutex<BTreeMap<u32, Poly>>,
     cand: Mutex<BTreeMap<u32, Arc<Vec<u32>>>>,
     lake_mean: Mutex<BTreeMap<u32, Option<f64>>>,
@@ -111,6 +116,8 @@ impl RefineCaches {
             has_sea: OnceLock::new(),
             noises: OnceLock::new(),
             incoming: OnceLock::new(),
+            feeders: OnceLock::new(),
+            scatter: OnceLock::new(),
             poly: Mutex::new(BTreeMap::new()),
             cand: Mutex::new(BTreeMap::new()),
             lake_mean: Mutex::new(BTreeMap::new()),
@@ -127,8 +134,8 @@ fn c(i: u32) -> CellId {
     CellId(i)
 }
 
-/// River proximity: (distance km, edge cell, interpolated z).
-type Near = Option<(f64, u32, f64)>;
+/// River proximity: (distance km, edge cell, interpolated z, nearest point).
+type Near = Option<(f64, u32, f64, [f64; 3])>;
 
 impl Planet {
     fn noises(&self) -> &(Noise, Noise) {
@@ -277,7 +284,7 @@ impl Planet {
 
     fn river_near(&self, raw: u32, p: [f64; 3]) -> Near {
         let flow = &self.columns.flow_km3y;
-        let mut best: Option<(f64, u32, f64)> = None;
+        let mut best: Option<(f64, u32, f64, [f64; 3])> = None;
         for &a in self.candidates(raw).iter() {
             let poly = self.river_poly(a);
             for k in 0..poly.len() - 1 {
@@ -296,16 +303,45 @@ impl Planet {
                 // at a confluence the main stem (larger flow) wins
                 let better = match best {
                     None => true,
-                    Some((bd2, be, _)) => {
+                    Some((bd2, be, _, _)) => {
                         d2 < bd2 - 1e-16 || (d2 <= bd2 + 1e-16 && flow[c(a)] > flow[c(be)])
                     }
                 };
                 if better {
-                    best = Some((d2, a, s[3] + t * (q[3] - s[3])));
+                    let at = [s[0] + t * d[0], s[1] + t * d[1], s[2] + t * d[2]];
+                    best = Some((d2, a, s[3] + t * (q[3] - s[3]), at));
                 }
             }
         }
-        best.map(|(d2, e, z)| (sqrt(d2) * self.body.radius_km, e, z))
+        best.map(|(d2, e, z, at)| (sqrt(d2) * self.body.radius_km, e, z, at))
+    }
+
+    /// \[NEW\] The river nearest to a point, if one runs in its cell or beside it.
+    pub fn river_beside(&self, lat: f64, lon: f64) -> Option<crate::RiverNear> {
+        let p = latlon_to_xyz(lat, lon);
+        let (dist_km, cell, z, at) = self.river_near(self.grid().nearest_xyz(p), p)?;
+        let at = unit(at[0], at[1], at[2]);
+        let (lat, lon) = crate::xyz_to_latlon(at);
+        Some(crate::RiverNear {
+            dist_km,
+            cell,
+            bank_m: self.bank_level(z),
+            width_m: self
+                .caches
+                .law
+                .width_of_flow(self.columns.flow_km3y[c(cell)]),
+            lat,
+            lon,
+        })
+    }
+
+    /// The water of a river stands over the sea it runs to.
+    fn bank_level(&self, river_z: f64) -> f64 {
+        if self.has_sea() && river_z >= 0.0 {
+            river_z.max(0.01)
+        } else {
+            river_z
+        }
     }
 
     /// Area-weighted mean depth of a lake over its cells whose lake column still equals the id;
@@ -496,7 +532,7 @@ impl Planet {
         let law = &self.caches.law;
         // an inland river is not interrupted by a sea / lake classification near a coast or in a lake
         if water.is_some() && fade > 0.0 && (mixed || water == Some(WaterBody::Lake)) {
-            if let Some((d0, e0, _)) = self.river_near(raw, p) {
+            if let Some((d0, e0, _, _)) = self.river_near(raw, p) {
                 let n0 = cols.next[c(e0)];
                 let half = law.width_of_flow(cols.flow_km3y[c(e0)]) / 2.0;
                 if n0 >= 0
@@ -541,15 +577,11 @@ impl Planet {
         let mut on_river = false;
         let mut rid = -1;
         if water.is_none() {
-            if let Some((d_km, edge, river_z)) = self.river_near(raw, p) {
+            if let Some((d_km, edge, river_z, _)) = self.river_near(raw, p) {
                 dist = Some(d_km);
                 width = law.width_of_flow(cols.flow_km3y[c(edge)]);
                 let half_km = width / 2000.0;
-                let rz = if has_sea && river_z >= 0.0 {
-                    river_z.max(0.01)
-                } else {
-                    river_z
-                };
+                let rz = self.bank_level(river_z);
                 if d_km <= half_km {
                     on_river = true;
                     rid = cols.river[c(edge)];
@@ -564,6 +596,15 @@ impl Planet {
                         if has_sea {
                             z = z.max(tiny_floor.min(target));
                         }
+                    }
+                    // [NEW] A river runs where the land is lowest: the ground rises from its banks to half the way to the next stream,
+                    // and what lies lower lies behind that.
+                    let (rises, back) = VALLEY_RISES;
+                    let half_way = VALLEY_HALF_M / 1000.0;
+                    let off = d_km - half_km;
+                    let least = rises * off.min(half_way) - back * (off - half_way).max(0.0);
+                    if !mixed {
+                        z = z.max(rz + 1000.0 * least);
                     }
                 }
             }

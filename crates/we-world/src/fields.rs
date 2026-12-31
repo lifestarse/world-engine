@@ -19,6 +19,8 @@ const STEP_DAYS: i64 = 5;
 const STEPS: usize = 120;
 /// Ground one hand with a sickle brings in before the grain falls out, m2 \[unverified\].
 const HAND_M2: f64 = 5000.0;
+/// \[A\] So many times the ground its hands can bring in is too much for them to till in time.
+const LEAVES: f64 = 2.0;
 /// \[A\] A people tried so many plants of its country on its fields.
 const TRIED: usize = 8;
 /// \[A\] Seconds of a day of one who works a field, and what he picks of the seed of a wild plant in an hour, kg.
@@ -179,6 +181,7 @@ impl<S: EventStore> Engine<S> {
                 continue;
             };
             country.area_m2 -= area;
+            we_sim::lacks::worked_before(&mut self.st, site, &trade, n);
             let holds = we_sim::holdings::take_up(&mut self.st, site, &trade, &who);
             plot.owners = holds.into_iter().map(ActorId::Person).collect();
             // The seed kept of the last harvest lies in the homes.
@@ -189,6 +192,40 @@ impl<S: EventStore> Engine<S> {
             }
         }
         out
+    }
+
+    /// A field on which nothing stands follows the hands that work it: with the hours the sowing left over they clear more of
+    /// the open country, as long as they have less than `HAND_M2` each, and what is more than `LEAVES` times as much they leave
+    /// to it before they sow. What is cleared belongs to who cleared it. Gives the seconds left.
+    fn fit_field(
+        &mut self,
+        site: SiteId,
+        trade: &str,
+        field: &TargetRef,
+        hands: usize,
+        seconds: f64,
+    ) -> f64 {
+        let wild = TargetRef::Place(self.st.wild_place(site));
+        let full = HAND_M2 * hands as f64;
+        let done = self.with_plots(|plots| {
+            let mut country = plots.remove(&wild)?;
+            let out = plots.get_mut(field).map(|plot| {
+                let had = plot.area_m2.max(1.0);
+                if plot.area_m2 > LEAVES * full {
+                    land::leave_field(plot, &mut country, had - full);
+                }
+                let most = (full - plot.area_m2).min(0.5 * country.area_m2);
+                let (m2, left) = land::widen_field(plot, &mut country, most, seconds);
+                (m2 / had, left)
+            });
+            plots.insert(wild, country);
+            out
+        });
+        let Some((share, left)) = done.flatten() else {
+            return seconds;
+        };
+        we_sim::holdings::cleared(&mut self.st, site, trade, share);
+        left
     }
 
     /// Hands that have no field yet take one out of the open country; it must be cleared before it is sown (`land::work_plot`).
@@ -254,10 +291,17 @@ impl<S: EventStore> Engine<S> {
         out
     }
 
+    /// Days since the ground had its last one: 1 but in a long skip (`Engine::long_skip`).
+    pub(crate) fn days_since_tended(&mut self, day: i64) -> f64 {
+        let last = self.with_land(|x| x.last_day).flatten();
+        last.map_or(1.0, |d| (day - d).max(1) as f64)
+    }
+
     /// The hours of the shifts since the last call go into the fields; what is reaped pays the work in it on the stall, and the
     /// rest goes to those who hold the ground (`we_sim::holdings`). The first seed
     /// comes from the homes of the farmers, later seed was kept back from the harvest.
     pub(crate) fn work_fields(&mut self, at: Instant, day: i64) {
+        let days = self.days_since_tended(day);
         let sites: Vec<SiteId> = self.graphs.keys().copied().collect();
         for site in sites {
             let hands = self.field_hands(site);
@@ -272,7 +316,6 @@ impl<S: EventStore> Engine<S> {
                 self.new_field(site, &key, who.len());
                 // It belongs to those who hold it, and what nobody holds to those who work it.
                 let holds = we_sim::holdings::take_up(&mut self.st, site, &trade, &who);
-                we_sim::holdings::worked(&mut self.st, site, &trade, given);
                 let bare = self.with_plots(|p| {
                     let plot = p.get_mut(&key)?;
                     plot.owners = holds.into_iter().map(ActorId::Person).collect();
@@ -330,7 +373,17 @@ impl<S: EventStore> Engine<S> {
                 let Some(Some((food, kg, left, reaped))) = grain else {
                     continue;
                 };
-                we_sim::lacks::ground_took(&mut self.st, site, &trade, given, left);
+                let left = self.fit_field(site, &trade, &key, who.len(), left);
+                // The hours nobody needed are no work in the crop.
+                we_sim::holdings::worked(&mut self.st, site, &trade, given - left);
+                we_sim::lacks::ground_took(
+                    &mut self.st,
+                    site,
+                    &trade,
+                    (given, left),
+                    days,
+                    Some(area / HAND_M2),
+                );
                 if reaped {
                     // The best of it is the next seed.
                     let wild = self.st.sites.get_mut(site).and_then(|s| s.wild.as_mut());

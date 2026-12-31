@@ -163,18 +163,8 @@ const FELLED_M: f64 = 15.0;
 /// \[NEW\] Hands fell the trees of a plot for as long as they last: the way to every field, and to one that was left and grew
 /// over. What falls lies there and is burnt when it is dry and all trees are down: its ash feeds the first crops. Gives the seconds left.
 fn clear_trees(p: &mut Plot, seconds: f64) -> f64 {
-    let kg_m2 = p.trunks_kg_m2();
-    if kg_m2 > BRUSH_KG_M2 {
-        let (dm, kg) = a_tree(FELLED_M);
-        let cut_cm2 = std::f64::consts::PI * (dm * 50.0) * (dm * 50.0);
-        let chops = data()
-            .forage
-            .trees
-            .cm2_h
-            .get("chop")
-            .copied()
-            .unwrap_or(1.0);
-        let s_m2 = 3600.0 * cut_cm2 / chops / kg * kg_m2;
+    let s_m2 = fell_s_m2(p);
+    if s_m2 > 0.0 {
         let area = p.area_m2.max(1.0);
         let m2 = (seconds / s_m2).min(area);
         p.ground.fell_trees(m2 / area);
@@ -184,6 +174,48 @@ fn clear_trees(p: &mut Plot, seconds: f64) -> f64 {
         p.ground.burn(false, 1.0);
     }
     seconds
+}
+
+/// Seconds a square metre of a plot takes to fell; 0 = the hoe is enough.
+fn fell_s_m2(p: &Plot) -> f64 {
+    let kg_m2 = p.trunks_kg_m2();
+    if kg_m2 <= BRUSH_KG_M2 {
+        return 0.0;
+    }
+    let (dm, kg) = a_tree(FELLED_M);
+    let cut_cm2 = std::f64::consts::PI * (dm * 50.0) * (dm * 50.0);
+    let chops = data().forage.trees.cm2_h.get("chop");
+    3600.0 * cut_cm2 / chops.copied().unwrap_or(1.0) / kg * kg_m2
+}
+
+/// \[NEW\] Hands take more ground out of the open country into a field on which nothing stands, no more than `most` m2: as much
+/// as they can fell and hoe in so many seconds. The felling is done now, and the trees are burnt where they lie when they are
+/// dry; the hoeing waits for the sowing. Gives the m2 and the seconds left.
+pub fn widen_field(field: &mut Plot, country: &mut Plot, most: f64, seconds: f64) -> (f64, f64) {
+    let fells = fell_s_m2(country);
+    let m2 = (seconds / (fells + s_per_unit("plow", "hoe"))).min(most);
+    if field.crop.is_some() || !(m2 > 0.0) {
+        return (0.0, seconds);
+    }
+    let mut strip = country.cut_off(m2);
+    clear_trees(&mut strip, fells * m2 * (1.0 + 1e-9));
+    clear_trees(&mut strip, 0.0);
+    field.join(&strip);
+    (m2, seconds - fells * m2)
+}
+
+/// \[NEW\] So many m2 of a field on which nothing stands go back to the open country: nobody has the hands to till them.
+pub fn leave_field(field: &mut Plot, country: &mut Plot, m2: f64) {
+    if field.crop.is_none() && m2 > 0.0 {
+        country.join(&field.cut_off(m2));
+    }
+}
+
+/// Seconds of work of a class with a tool on one unit of it.
+fn s_per_unit(class: &str, tag: &str) -> f64 {
+    let row = data().classes.get(class);
+    let tool = row.and_then(|c| c.tools.iter().find(|t| t.tag == tag));
+    3600.0 / tool.map_or(0.0, |t| t.rate)
 }
 
 /// \[A\] So many years ago the field that people work today was taken out of the country.
@@ -239,12 +271,6 @@ pub fn work_plot(
 ) -> (f64, f64) {
     /// Fewer weeds than this nobody goes out for \[unverified\].
     const WEEDS_MIN: f64 = 0.2;
-    let d = data();
-    let s_per_unit = |class: &str, tag: &str| {
-        let row = d.classes.get(class);
-        let tool = row.and_then(|c| c.tools.iter().find(|t| t.tag == tag));
-        3600.0 / tool.map_or(0.0, |t| t.rate)
-    };
     let area = p.area_m2.max(1.0);
     let (mut left, mut grain) = (seconds.max(0.0), 0.0);
     if let (Some(crop), Some(id)) = (p.crop_row().filter(|_| p.ripe), p.crop.clone()) {
@@ -903,6 +929,38 @@ mod tests {
         }
         live.strike(hit());
         assert_eq!(live, skip);
+    }
+
+    #[test]
+    fn a_field_grows_out_of_the_country_by_the_work_in_it() {
+        let mut land = Plot {
+            area_m2: 1e5,
+            ..Plot::default()
+        };
+        land.ground.trees.wood.c = 5000.0;
+        let mut own = Plot {
+            area_m2: 1000.0,
+            tilled: 1.0,
+            ..Plot::default()
+        };
+        let carbon = |a: &Plot, b: &Plot| {
+            let c = |p: &Plot| {
+                let g = &p.ground;
+                (g.trees.sum().c + g.litter.c + g.dead_wood.c + g.humus.c) * p.area_m2
+            };
+            c(a) + c(b)
+        };
+        let before = carbon(&own, &land);
+        // No hours, no ground.
+        assert_eq!(widen_field(&mut own, &mut land, 500.0, 0.0), (0.0, 0.0));
+        let (m2, left) = widen_field(&mut own, &mut land, 500.0, 1e4);
+        assert!(m2 > 0.0 && m2 < 500.0 && left < 1e4, "{m2} {left}");
+        assert!((own.area_m2 + land.area_m2 - 101_000.0).abs() < 1e-6);
+        assert!(own.tilled < 1.0 && own.trunks_kg_m2() < 1e-9);
+        // What burnt went into the air; nothing came of itself.
+        assert!(carbon(&own, &land) <= before * (1.0 + 1e-9));
+        leave_field(&mut own, &mut land, 700.0);
+        assert!((own.area_m2 + land.area_m2 - 101_000.0).abs() < 1e-6 && own.area_m2 < 1000.0);
     }
 
     #[test]

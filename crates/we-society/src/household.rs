@@ -5,7 +5,7 @@
 
 use crate::geo::{Ground, Reason};
 use crate::tech::SizeTier;
-use crate::village::{Quarter, KEEPS_HOUSE_Y, LANDLESS};
+use crate::village::{Kin, Lived, Quarter, KEEPS_HOUSE_Y, LANDLESS};
 use crate::{stream, DOM_HOME};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -45,12 +45,26 @@ pub struct HomePerson {
 /// \[NEW\] What the count of the generations tells of a kin of the head.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct KinFacts {
+    /// His number in the count, and those of his parents.
+    pub id: u32,
+    pub mother: Option<u32>,
+    pub father: Option<u32>,
     /// Real years.
     pub age_years: f64,
     /// Under the roof of the home.
     pub lives_in: bool,
     /// He goes to work.
     pub works: bool,
+}
+
+/// \[NEW\] A house of kin of the head who live apart in the same settlement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HouseOfKin {
+    /// Its part of the field and of the food laid by, 1 = that of the mean house.
+    pub land: f64,
+    pub store: f64,
+    /// Everybody under its roof with what he is to its head, the head first.
+    pub members: Vec<(&'static str, Sex, KinFacts)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +85,10 @@ pub struct Household {
     pub holder: Option<usize>,
     /// \[NEW\] The part of the field this house has, 1 = the mean house; None = nobody counted.
     pub land: Option<f64>,
+    /// \[NEW\] Its part of the food laid by of the last harvest, 1 = that of the mean house.
+    pub store: Option<f64>,
+    /// \[NEW\] The houses of the kin of the head who live apart here.
+    pub houses: Vec<HouseOfKin>,
     pub belongings: Vec<String>,
     pub street: u32,
     pub house: u32,
@@ -427,14 +445,14 @@ struct Family {
     /// Who keeps the house of the head, by his place in `people`; None = the head himself.
     holder: Option<usize>,
     partner: bool,
-    /// Where the generations were counted: the part of the field and the store of the house.
+    /// Where the generations were counted: the parts of the field and of the food laid by which the house has.
     means: Option<(f64, f64)>,
+    houses: Vec<HouseOfKin>,
 }
 
-/// \[NEW\] The means a house of the count starts with: whether it lives on the ground of others, and its savings, `income`
-/// a month for what it has in store.
-pub fn lived_means(land: f64, store: f64, income: f64) -> (bool, f64) {
-    (land < LANDLESS, income * 12.0 * store)
+/// \[NEW\] Whether a house with such a part of the field lives on the ground of others.
+pub fn on_others_ground(land: f64) -> bool {
+    land < LANDLESS
 }
 
 /// \[NEW\] The family of a head before the industrial tier: that of somebody of his sex and age among the lived generations
@@ -450,8 +468,18 @@ fn lived_family(i: &HomeInput<'_>, life: Stream) -> Option<Family> {
     let house = q.houses.get(who.house? as usize)?;
     // The nearest in age is hardly a year off; the ages of his house keep their distance from his.
     let off = age - who.age;
+    let facts = |id: u32, p: &Lived| KinFacts {
+        id,
+        mother: p.mother,
+        father: p.father,
+        age_years: (p.age + off).max(0.1) * year,
+        lives_in: p.house == who.house,
+        works: q.works(id, !has_money(i.tier)),
+    };
     let mut people: Vec<HomePerson> = Vec::new();
     let mut holder = None;
+    // The houses of those who live apart.
+    let mut apart: BTreeSet<u32> = BTreeSet::new();
     let mut add = |id: Option<u32>, relation: &'static str| {
         let Some((id, p)) = id.and_then(|x| Some((x, q.person(x)?))) else {
             return;
@@ -464,14 +492,13 @@ fn lived_family(i: &HomeInput<'_>, life: Stream) -> Option<Family> {
         }
         let away = (p.away && i.near > 0)
             .then(|| ((life.unit(("away", id)) * i.near as f64) as usize).min(i.near - 1));
+        if away.is_none() && p.house != who.house {
+            apart.extend(p.house);
+        }
         people.push(HomePerson {
             relation,
             away,
-            kin: Some(KinFacts {
-                age_years: (p.age + off).max(0.1) * year,
-                lives_in: p.house == who.house,
-                works: q.works(id, !has_money(i.tier)),
-            }),
+            kin: Some(facts(id, p)),
         });
     };
     add(who.mother, "mother");
@@ -513,11 +540,24 @@ fn lived_family(i: &HomeInput<'_>, life: Stream) -> Option<Family> {
             add(p.father, "grandfather");
         }
     }
+    let houses = apart.into_iter().filter_map(|h| {
+        let of = q.houses.get(h as usize)?;
+        let row = |(m, _): (u32, Kin)| {
+            let p = q.person(m)?;
+            Some((q.word(m), p.sex, facts(m, p)))
+        };
+        Some(HouseOfKin {
+            land: of.land,
+            store: q.stored(h),
+            members: q.table(h).into_iter().filter_map(row).collect(),
+        })
+    });
     Some(Family {
+        houses: houses.collect(),
         people,
         holder,
         partner: who.partner.is_some(),
-        means: Some((house.land, house.store)),
+        means: Some((house.land, q.stored(who.house?))),
     })
 }
 
@@ -598,6 +638,7 @@ fn drawn_family(i: &HomeInput<'_>, life: Stream) -> Family {
         holder,
         partner,
         means: None,
+        houses: Vec::new(),
     }
 }
 
@@ -656,6 +697,7 @@ impl Household {
             holder,
             partner,
             means,
+            houses,
         } = match lived {
             Some(f) => f,
             None => drawn_family(i, life),
@@ -681,7 +723,7 @@ impl Household {
             ]
         };
         // A house of the count stands on its own ground or on that of others.
-        let of_others = means.is_some_and(|(land, store)| lived_means(land, store, 0.0).0);
+        let of_others = means.is_some_and(|(land, _)| on_others_ground(land));
         if means.is_some() && !of_others {
             housing.clear();
         }
@@ -734,8 +776,9 @@ impl Household {
         } else {
             round(income * market().house_share(RENT_DAYS) * part_of_house(housing))
         };
+        // What a house of the count has laid by is food (`store`).
         let saved = match means {
-            Some((land, store)) => lived_means(land, store, income).1,
+            Some(_) => 0.0,
             None => {
                 let us = u(&life, "savings");
                 income * 3.0 * us * us
@@ -807,6 +850,8 @@ impl Household {
             people,
             holder,
             land: means.map(|m| m.0),
+            store: means.map(|m| m.1),
+            houses,
             belongings,
             street: (u(&life, "street") * 1000.0) as u32,
             house: 1 + (120.0 * u(&life, "house")) as u32,
@@ -1566,6 +1611,22 @@ mod tests {
                     assert_eq!((h.income, h.rent, h.savings, h.rented), (0, 0, 0, false));
                 }
                 assert_eq!(h.people.iter().any(|p| p.relation == "landlord"), h.rented);
+                // Before the machines a house has food laid by and no coin; kin who live apart have houses of their own.
+                assert_eq!(h.store.is_some(), tier.index() < 5);
+                assert!(h.store.is_none() || h.savings == 0);
+                let here = |k: &KinFacts| {
+                    !k.lives_in
+                        && h.houses
+                            .iter()
+                            .any(|x| x.members.iter().any(|m| m.2.id == k.id))
+                };
+                let apart = h.people.iter().filter(|p| p.away.is_none());
+                let apart: Vec<KinFacts> = apart
+                    .filter_map(|p| p.kin)
+                    .filter(|k| !k.lives_in)
+                    .collect();
+                assert!(apart.iter().all(here));
+                assert!(h.houses.iter().all(|x| x.members[0].0 == "head"));
                 assert!(h.people.iter().any(|p| p.away.is_none()));
                 assert!(h.people.iter().all(|p| p.away.is_none_or(|k| k < i.near)));
                 assert!(h.belongings.len() >= 7 && h.flat.is_some() == i.in_town);

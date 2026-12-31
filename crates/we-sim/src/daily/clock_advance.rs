@@ -446,7 +446,9 @@ pub fn fold_timed(
         .values()
         .map(|s| s.local_day.len.as_minutes_ceil())
         .max()
-        .unwrap_or_else(|| i64::from(or.bare.day_min));
+        .unwrap_or_else(|| i64::from(or.bare.day_min))
+        // So much time is lived day by day, however short its days are.
+        .max(we_core::time::STD_DAY_MINUTES);
     let block = longest.saturating_mul(i64::from(or.cfg.max_catchup_days));
     let horizon = if block > 0 {
         let origin = st.epoch.origin.minute().0;

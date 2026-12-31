@@ -16,6 +16,7 @@
 use crate::culture::{Conscription, LandLaw, LawCode};
 use crate::geo::PolityGeo;
 use crate::kin::{Family, KinGraph, KinNode};
+use crate::power::Hold;
 use crate::rngx::{self, mix, normal, pick, unit};
 use crate::surface::Surface;
 use crate::tech::{comm_factor, tech, Species, Tech};
@@ -35,8 +36,8 @@ pub type Year = i64;
 /// + 1 for the input of a year from outside (`PolityYearInput`) and a grain trade that takes from the store of the
 /// seller + 1 for a `SimConfig` without the days, months and seasons that nothing read + 1 for people who are born, die and fall ill by
 /// what they eat (`crate::people`), the germs of a state and the later tiers + 1 for trade that goes as far as it is worth
-/// its way (`crate::carriage`).
-pub const POLITY_VERSION: u32 = 8;
+/// its way (`crate::carriage`) + 1 for states that are what they can feed and reach (`crate::power`).
+pub const POLITY_VERSION: u32 = 9;
 /// A new capital reaches its urban bonus over this time (B.1).
 pub const CAPITAL_RAMP_YEARS: i64 = 20;
 /// Period of settlement-level population sync (B.1).
@@ -134,6 +135,13 @@ pub enum Succession {
     Council,
     Election,
     Force,
+}
+
+impl Succession {
+    /// The office is left as a house is.
+    pub fn is_house(self) -> bool {
+        matches!(self, Succession::Primogeniture | Succession::Tanistry)
+    }
 }
 
 /// FACTIONS of B.1.
@@ -418,6 +426,11 @@ pub struct PolityState {
     pub lost: Vec<f64>,
     /// \[NEW\] per province, harvest against that of its state in the last step (unowned: against the usual one).
     pub yields: Vec<f64>,
+    /// \[NEW\] per province, its armed with their barns and its robbers, how far they follow the seat of their state, and who
+    /// lost it last and when.
+    pub holds: Vec<Hold>,
+    pub follow: Vec<f64>,
+    pub lost_by: Vec<Option<(u32, Year)>>,
     /// \[NEW\] what the next step takes from outside; empty after it.
     pub input: PolityYearInput,
 }
@@ -439,6 +452,8 @@ pub struct PolitySim {
     pub cfg: SimConfig,
     pub st: PolityState,
     pub log: Journal,
+    /// Days of way between the provinces, counted once.
+    pub(crate) ways: holding::Ways,
 }
 
 // Draw addressing: entity spaces and channels.
@@ -526,6 +541,9 @@ impl PolitySim {
                 moved: vec![1.0; np],
                 lost: vec![1.0; np],
                 yields: vec![1.0; np],
+                holds: vec![Hold::free(); np],
+                follow: vec![1.0; np],
+                lost_by: vec![None; np],
                 input: PolityYearInput::default(),
             },
             log: Journal {
@@ -535,6 +553,7 @@ impl PolitySim {
             },
             geo,
             cfg,
+            ways: Default::default(),
         }
     }
 
@@ -544,7 +563,7 @@ impl PolitySim {
         let kg = sim.key("genesis");
         let geo = sim.geo.clone();
         for (i, s) in geo.sites.iter().enumerate() {
-            sim.st.t[i] = s.ks * crate::hist::f0();
+            sim.st.t[i] = s.ks * crate::hist::f0(sim.cfg.tier.index());
         }
         let t = sim.tech();
         let reach_days = t.reach_km / t.kmd * sim.cfg.comm;
@@ -607,6 +626,19 @@ impl PolitySim {
         sim
     }
 
+    /// Go on with the armed, the barns and the following that a history has come to, province by province.
+    pub fn go_on_from(&mut self, holds: &[Hold], follow: &[f64]) {
+        if !self.by_food() || holds.len() != self.st.holds.len() || follow.len() != holds.len() {
+            return;
+        }
+        self.st.holds = holds.to_vec();
+        self.st.follow = follow.to_vec();
+        for id in self.alive() {
+            self.sync(id);
+            self.name_rule(id, false);
+        }
+    }
+
     /// Start from an ownership map (for example the part A history at the same year): 'owners[p]' is any
     /// label (states are made per distinct label, capital = the largest-K province of the label unless
     /// 'capitals' names one); 'people' (per settlement) seeds T, else genesis T.
@@ -623,7 +655,7 @@ impl PolitySim {
         for (i, s) in geo.sites.iter().enumerate() {
             sim.st.t[i] = match people {
                 Some(p) if i < p.len() && p[i].is_finite() => p[i].max(0.0),
-                _ => s.ks * crate::hist::f0(),
+                _ => s.ks * crate::hist::f0(sim.cfg.tier.index()),
             };
         }
         let mut groups: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
@@ -661,6 +693,8 @@ impl PolitySim {
 pub(crate) mod tests;
 
 mod states_and_rulers;
+
+mod holding;
 
 mod wars_and_splits;
 

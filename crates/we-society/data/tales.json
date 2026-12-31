@@ -1,0 +1,18 @@
+{
+ "about": "[A] What a people meets and cannot explain. weighs: how much it is on their minds where it is met as often as anywhere; realm: to what kind of worship it leads; as: whom they turn to when they hold it for the master of things",
+ "unknowns": {
+  "death":         {"weighs": 1.0, "realm": "ancestor_cult", "as": "ancestors"},
+  "dreams":        {"weighs": 0.4, "realm": "ancestor_cult", "as": "ancestors"},
+  "sickness":      {"weighs": 1.0, "realm": "earth_cult",    "as": "spirits_of_place"},
+  "harvest":       {"weighs": 1.2, "realm": "earth_cult",    "as": "earth_mother"},
+  "sun":           {"weighs": 0.8, "realm": "sky_cult",      "as": "sun"},
+  "months":        {"weighs": 0.3, "realm": "sky_cult",      "as": "sky"},
+  "storm":         {"weighs": 0.7, "realm": "sky_cult",      "as": "storm"},
+  "drought":       {"weighs": 1.0, "realm": "sky_cult",      "as": "sky"},
+  "quake":         {"weighs": 1.0, "realm": "earth_cult",    "as": "earth_mother"},
+  "fire_mountain": {"weighs": 1.5, "realm": "earth_cult",    "as": "earth_mother"},
+  "sea":           {"weighs": 1.3, "realm": "sea_cult",      "as": "sea"},
+  "flood":         {"weighs": 0.8, "realm": "sea_cult",      "as": "tide"},
+  "wild":          {"weighs": 0.9, "realm": "earth_cult",    "as": "spirits_of_place"}
+ }
+}

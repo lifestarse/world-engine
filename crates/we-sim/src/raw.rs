@@ -51,6 +51,17 @@ fn data() -> &'static RawFile {
 /// Works lie at most so deep in one another.
 const DEEP: u8 = 8;
 
+/// \[NEW\] Where that comes from of which a thing is made.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) enum Inputs {
+    /// All of it out of the country.
+    Country,
+    /// The wares in it out of a store; its metal is smelted here.
+    Store,
+    /// Its metal too was bought.
+    Bought,
+}
+
 impl Raw {
     fn add(&mut self, o: Raw, kg: f64) {
         self.wood += o.wood * kg;
@@ -61,12 +72,14 @@ impl Raw {
         self.heat_mj += o.heat_mj * kg;
     }
 
-    /// Of a kg of a thing. `whole`: with all that lies in the wares it is made of; else these come out of a store.
-    fn of(spec: &SpecKey, whole: bool, deep: u8) -> Raw {
+    /// Of a kg of a thing, with what it is made of as far as that does not come from elsewhere.
+    fn of(spec: &SpecKey, from: Inputs, deep: u8) -> Raw {
         let mut out = data().of.get(spec).copied().unwrap_or_default();
         if let Some(w) = trades::work(spec).filter(|_| deep > 0) {
-            for (input, kg) in w.brings.iter().chain(w.takes.iter().filter(|_| whole)) {
-                out.add(Raw::of(input, true, deep - 1), *kg);
+            let brings = w.brings.iter().filter(|_| from != Inputs::Bought);
+            let takes = w.takes.iter().filter(|_| from == Inputs::Country);
+            for (input, kg) in brings.chain(takes) {
+                out.add(Raw::of(input, Inputs::Country, deep - 1), *kg);
             }
         }
         out
@@ -129,17 +142,16 @@ pub(crate) fn fire(st: &mut WorldState, site: SiteId, mj: f64, at: Instant) -> f
     ((by_coal + wood * data().wood_mj_kg) / mj).min(1.0)
 }
 
-/// So many kg of a ware are made out of the country: gives how many it had the wood and the fuel for. `whole`: what the
-/// ware is made of comes out of it too, not out of a store. What the country does not give (cloth) is not asked for here.
+/// So many kg of a ware are made out of the country: gives how many it had the wood and the fuel for. What the country does not give (cloth) is not asked for here.
 pub(crate) fn win(
     st: &mut WorldState,
     site: SiteId,
     spec: &SpecKey,
     kg: f64,
-    whole: bool,
+    from: Inputs,
     at: Instant,
 ) -> f64 {
-    let raw = Raw::of(spec, whole, DEEP);
+    let raw = Raw::of(spec, from, DEEP);
     let mut kg = kg.max(0.0);
     if raw == Raw::default() || kg <= 0.0 {
         return kg;
@@ -183,10 +195,19 @@ mod tests {
             ..Woods::none(now)
         };
         crate::woods::stands(&mut st, site, bare);
-        assert_eq!(win(&mut st, site, &key("knife"), 1.0, true, now), 0.0);
-        assert_eq!(win(&mut st, site, &key("jar"), 6.0, true, now), 6.0);
+        assert_eq!(
+            win(&mut st, site, &key("knife"), 1.0, Inputs::Country, now),
+            0.0
+        );
+        assert_eq!(
+            win(&mut st, site, &key("jar"), 6.0, Inputs::Country, now),
+            6.0
+        );
         assert!(st.sites.get(site).unwrap().woods.unwrap().coal_kg < 1000.0);
         assert!(st.dug[&site].earth_kg > 6.0);
-        assert_eq!(win(&mut st, site, &key("cloth"), 1.0, true, now), 1.0);
+        assert_eq!(
+            win(&mut st, site, &key("cloth"), 1.0, Inputs::Country, now),
+            1.0
+        );
     }
 }

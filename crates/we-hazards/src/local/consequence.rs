@@ -6,9 +6,10 @@
 //! both for a whole day. Scenes call `scene_resolve` for events inside their window; the daily pass then skips those
 //! actors.
 
-use super::day::{step_day, u01, MIN_SLOPE_DEG};
+use super::day::{step_day, step_river, u01, MIN_SLOPE_DEG};
 use super::human_fire::{
-    cook_hours, dark_awake_hours, house_fire_p_day, house_fires, Hearth, HOME_FIRE_DEATH_P,
+    cook_hours, dark_awake_hours, house_fire_p_day, house_fires, Hearth, AWAKE_HOURS,
+    HOME_FIRE_DEATH_P,
 };
 use super::planet::{blast_collapse_share, in_weather};
 use super::site::Site;
@@ -16,7 +17,7 @@ use super::tables::HazardTables;
 use super::types::*;
 use crate::physics::quake::{collapse_share, COLLAPSE_LETHALITY, INJURED_PER_DEATH};
 use crate::physics::sky::{
-    drown_share, strike_area_km2, wind_collapse_legacy, wind_fragility, Fuel, FAST_DEPTH_M, MPH,
+    drown_share, strike_area_km2, wind_collapse_legacy, wind_fragility, Fuel, MPH,
     ROOF_COLLECT_KM2, STRIKE_DEATH,
 };
 use crate::physics::volcano::{ash_collapse_share, RoofClass};
@@ -26,7 +27,7 @@ use we_checks::body_ref::{blood_volume_l, hit_shares};
 use we_checks::combat::{grade, injury_ratio, pick_part, wound_bleed_ml_min, BLUNT_TRANSFER};
 use we_checks::{Body, DamageKind, DiceSource};
 use we_contracts::effect::WoundSpec;
-use we_contracts::env::GroundHarm;
+use we_contracts::env::{GroundHarm, HV_SWEPT, SWEPT_REF_MASS_KG, SWIM_DEPTH_FRAC};
 use we_contracts::genesis::TechTier;
 use we_contracts::scales::{PlaceKind, WoundKind};
 use we_core::id::{PersonId, PlaceId, WoundId};
@@ -342,6 +343,11 @@ pub trait WeatherSource {
     /// The hours that start in the day.
     fn hours(&self, day: WorldDay) -> DayHours;
     fn month(&self, day: WorldDay) -> MonthClimate;
+    /// \[NEW\] Mean heat of the day, C, and all that falls in it, mm, on the land that feeds the river of the site
+    /// (`we_planet::RiverWater`). None = not known: that of the site stands in.
+    fn upstream(&self, _day: WorldDay) -> Option<(f64, f64)> {
+        None
+    }
 }
 
 /// Everything `daily` reads about a settlement.
@@ -802,19 +808,68 @@ pub fn flood_depth_at(
         .max(0.0)
 }
 
-/// Share of the people in `water_m` of a flood who drown. The water of the event is as fast as the event says; shallower
-/// water elsewhere is fast only where it is still deep enough for that.
-fn drown_at(depth_m: f64, fast: bool, water_m: f64) -> f64 {
-    drown_share(
-        water_m,
-        fast && (water_m >= depth_m || water_m >= FAST_DEPTH_M),
-    )
+/// \[A\] How deep water stands when who is awake sees it, and when who sleeps wakes in it, m.
+const SEEN_M: f64 = 0.1;
+const BED_M: f64 = 0.4;
+/// \[A\] How fast a grown person wades, m/s, and how tall he is, m.
+const WADES_MS: f64 = 0.7;
+const GROWN_M: f64 = 1.7;
+
+/// Speed of the water of a flood where it is `water_m` deep: shallow water runs slower, as its depth to the 2/3 (Manning).
+fn flows_at(flow_ms: f64, depth_m: f64, water_m: f64) -> f64 {
+    flow_ms * powf(water_m / depth_m.max(1.0e-9), 2.0 / 3.0)
+}
+
+/// \[NEW\] The chance that a flood drowns a person where it becomes `water_m` deep; 0 for every other event. The water rises
+/// from where he finds it to where his feet no longer hold (`we_contracts::env::feet_hold`); in that time he wades up the slope of the site to
+/// dry ground, the shorter the slower. Whom it catches drowns as `drown_share` has it for grown people, by the depth in his
+/// own measure.
+pub fn drowns(
+    ev: &HazardEvent,
+    water_m: f64,
+    site: &Site,
+    day_min: i64,
+    height_m: f64,
+    mass_kg: f64,
+) -> f64 {
+    let HazardKind::Flood {
+        depth_m,
+        rise_m_h,
+        flow_ms,
+        ..
+    } = &ev.data
+    else {
+        return 0.0;
+    };
+    if !(water_m > 0.0 && height_m > 0.0 && mass_kg > 0.0) {
+        return 0.0;
+    }
+    // the depth d at which d times `flows_at` d takes this body away
+    let push =
+        HV_SWEPT * mass_kg / SWEPT_REF_MASS_KG / flows_at(*flow_ms, *depth_m, 1.0).max(1.0e-9);
+    let holds = powf(push, 0.6).min(SWIM_DEPTH_FRAC * height_m);
+    if water_m <= holds {
+        return 0.0;
+    }
+    let len = day_min.max(1);
+    let awake = AWAKE_HOURS.0 as i64 * len..AWAKE_HOURS.1 as i64 * len;
+    let finds = if awake.contains(&(24 * ev.minute)) {
+        SEEN_M
+    } else {
+        BED_M
+    };
+    let has_h = (holds - finds).max(0.0) / rise_m_h.max(1.0e-9);
+    let way_m = water_m / tan(to_rad(site.slope_deg.max(MIN_SLOPE_DEG)));
+    let needs_h = way_m / (WADES_MS * height_m / GROWN_M) / 3600.0;
+    (1.0 - has_h / needs_h).max(0.0) * drown_share(water_m * GROWN_M / height_m)
 }
 
 /// Depth and speed of the water an event brings to a place; None = none. The one rule for ground, roads and scenes.
 fn water_over(ev: &HazardEvent, p: &PlaceInfo, ctx: &SettlementCtx) -> Option<(f64, f64)> {
     match &ev.data {
-        HazardKind::Flood { flow_ms, .. } => {
+        HazardKind::Flood {
+            depth_m, flow_ms, ..
+        } => {
             let depth = flood_depth_at(
                 ev,
                 WaterSpot::Building(p.home.unwrap_or(p.id)),
@@ -822,7 +877,7 @@ fn water_over(ev: &HazardEvent, p: &PlaceInfo, ctx: &SettlementCtx) -> Option<(f
                 ctx.settle_km,
                 ctx.dice,
             );
-            (depth > 0.0).then_some((depth, *flow_ms))
+            (depth > 0.0).then(|| (depth, flows_at(*flow_ms, *depth_m, depth)))
         }
         // A wave runs inland at about the speed of a long wave of its depth, sqrt(g h) \[unverified\].
         HazardKind::Tsunami { wave_m, .. } if *wave_m > ctx.site.elev_m => {
@@ -1001,14 +1056,14 @@ fn fall_wound(
     })
 }
 
-/// Harm of one event to one person; `water_m` is the depth of a flood where he is (`flood_depth_at`).
+/// Harm of one event to one person; `drowned` is the chance that its water drowns him (`drowns`).
 #[allow(clippy::too_many_arguments)]
 fn harm(
     ev: &HazardEvent,
     im: &Impact,
     who: PersonId,
     place: Option<&PlaceInfo>,
-    water_m: f64,
+    drowned: f64,
     height_m: f64,
     mass_kg: f64,
     dice: &DiceSource,
@@ -1056,9 +1111,7 @@ fn harm(
         HazardKind::Storm { trees, cover, .. } if !indoor && u < trees * cover => {
             HarmOutcome::Wounds(vec![crush_wound(dice, eid, who, &body)])
         }
-        HazardKind::Flood { depth_m, fast, .. } if u < drown_at(*depth_m, *fast, water_m) => {
-            HarmOutcome::Death(DeathCause::Drowned)
-        }
+        HazardKind::Flood { .. } if u < drowned => HarmOutcome::Death(DeathCause::Drowned),
         HazardKind::Tsunami { death, .. } if u < *death => {
             HarmOutcome::Death(DeathCause::SweptByWave)
         }
@@ -1118,14 +1171,14 @@ fn harm(
 /// storm never does (s10 3.10). In a collapsed place the figure is the collapse lethality, or the
 /// eruption's own death share if that is higher (a pyroclastic flow). A blast is its own death share, fallen or not: it
 /// holds those the buildings kill. A tree that falls on somebody wounds: the storm counts the lethality of that wound.
-/// `water_m` is `flood_depth_at` of the person, read by a flood alone.
+/// `drowned` is `drowns` of the person, read by a flood alone.
 #[allow(clippy::too_many_arguments)]
 pub fn expected_lethality(
     ev: &HazardEvent,
     indoor: bool,
     collapsed: bool,
     collapse: f64,
-    water_m: f64,
+    drowned: f64,
     height_m: f64,
     mass_kg: f64,
     params: &HazardParams,
@@ -1155,7 +1208,7 @@ pub fn expected_lethality(
                 params.burial_death
             }
         }
-        HazardKind::Flood { depth_m, fast, .. } => drown_at(*depth_m, *fast, water_m),
+        HazardKind::Flood { .. } => drowned,
         HazardKind::Thunder { ng, .. } if !indoor => ng * strike_area_km2(height_m) * STRIKE_DEATH,
         _ => 0.0,
     }
@@ -1228,7 +1281,7 @@ fn threat_at(
     ev: &HazardEvent,
     im: &Impact,
     place: Option<&PlaceInfo>,
-    water_m: f64,
+    drowned: f64,
     height_m: f64,
     mass_kg: f64,
     params: &HazardParams,
@@ -1248,7 +1301,7 @@ fn threat_at(
         place.is_some_and(|p| p.indoor),
         at(&im.collapsed),
         share,
-        water_m,
+        drowned,
         height_m,
         mass_kg,
         params,
@@ -1429,12 +1482,13 @@ fn meet(
             ctx.settle_km,
             ctx.dice,
         );
+        let drowned = drowns(ev, water, ctx.site, ctx.day_min, who.height_m, who.mass_kg);
         let o = harm(
             ev,
             im,
             who.id,
             place,
-            water,
+            drowned,
             who.height_m,
             who.mass_kg,
             ctx.dice,
@@ -1448,7 +1502,15 @@ fn meet(
             .or_default()
             .insert(who.id);
         if fresh && !matches!(o, HarmOutcome::Death(_)) {
-            let lethality = threat_at(ev, im, place, water, who.height_m, who.mass_kg, ctx.params);
+            let lethality = threat_at(
+                ev,
+                im,
+                place,
+                drowned,
+                who.height_m,
+                who.mass_kg,
+                ctx.params,
+            );
             if lethality > 0.0 {
                 out.push(WorldEffect::Threat {
                     event: ev.id.clone(),
@@ -1649,6 +1711,7 @@ pub fn draw(ledger: &mut HazardLedger, ctx: &SettlementCtx, day: WorldDay) -> Ve
         ledger.state = evening.clone();
         let hours = ctx.weather.hours(d);
         let month = ctx.weather.month(d);
+        river_day(&mut evening, ctx, &hours, d);
         let mut evs = step_day(
             &mut evening,
             ctx.site,
@@ -1694,6 +1757,25 @@ pub fn draw(ledger: &mut HazardLedger, ctx: &SettlementCtx, day: WorldDay) -> Ve
     ledger.shocks_done = Some(from.max((day + 1) * day_min));
     prune(ledger, ctx, day - 1, &mut out);
     out
+}
+
+/// \[NEW\] The day of the river of the site. Where nobody looked at its land before, the year before fills it.
+fn river_day(state: &mut HazardState, ctx: &SettlementCtx, hours: &DayHours, day: WorldDay) {
+    let Some(river) = &ctx.site.river else { return };
+    let day_min = ctx.day_min.max(1);
+    let new = state.basin.is_none();
+    let mut pass = |(t_c, falls_mm): (f64, f64)| {
+        step_river(state, ctx.site, t_c, falls_mm, day_min);
+    };
+    if new {
+        let year = (river.year_days * crate::physics::EARTH_DAY_MIN / day_min as f64).ceil() as i64;
+        (day - year..day)
+            .filter_map(|d| ctx.weather.upstream(d))
+            .for_each(&mut pass);
+    }
+    if let Some(w) = ctx.weather.upstream(day).or_else(|| hours.heat_and_fall()) {
+        pass(w);
+    }
 }
 
 /// Puts an event into the ledger, once. The felt shocks after a main one are counted, not told one by one.
@@ -2026,8 +2108,9 @@ pub fn scene_resolve(
                 ctx.settle_km,
                 ctx.dice,
             );
+            let drowned = drowns(&ev, water, ctx.site, ctx.day_min, a.height_m, a.mass_kg);
             a.threat = a.threat.max(threat_at(
-                &ev, &im, place, water, a.height_m, a.mass_kg, ctx.params,
+                &ev, &im, place, drowned, a.height_m, a.mass_kg, ctx.params,
             ));
             if ev.start < a.since
                 || ledger
@@ -2042,7 +2125,7 @@ pub fn scene_resolve(
                 &im,
                 a.person,
                 place,
-                water,
+                drowned,
                 a.height_m,
                 a.mass_kg,
                 ctx.dice,

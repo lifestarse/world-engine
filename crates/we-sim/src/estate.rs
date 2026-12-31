@@ -1044,6 +1044,7 @@ pub(crate) fn feel(
 pub(crate) fn break_overdue(st: &mut WorldState, or: &WorldOracles, at: Instant) -> Vec<SimEvent> {
     let now = at.minute().0;
     let mut out = Vec::new();
+    crate::debts::put_off(st, at);
     for b in st.obligations.break_overdue(now) {
         out.push(SimEvent::ObligationBroken {
             debtor: format!("{:?}", b.debtor),

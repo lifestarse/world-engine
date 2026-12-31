@@ -126,6 +126,13 @@ impl DayHours {
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
+    /// \[NEW\] Mean heat, C, and all that fell, mm; None without hours.
+    pub fn heat_and_fall(&self) -> Option<(f64, f64)> {
+        let n = self.rows.len();
+        let heat: f64 = self.rows.iter().map(|h| h.temp_c).sum();
+        let falls = self.rows.iter().map(|h| h.rain_mm + h.snow_mm).sum();
+        (n > 0).then(|| (heat / n as f64, falls))
+    }
     /// Minute of the day at which row h starts, within a day of `day_min` minutes.
     pub fn minute(&self, h: usize, day_min: i64) -> DayMinute {
         (self.first_min + 60 * h as i64).min(day_min.max(1) - 1)
@@ -235,18 +242,19 @@ pub struct HazardState {
     pub snow_unseen_mm: Option<f64>,
     /// New snow depth cm, one value per world day (oldest first), as many as 3 days of 24 h need, at least 3.
     pub hn: Vec<f64>,
-    /// Water input mm, world days as in `hn`.
-    pub in3: Vec<f64>,
     /// Hourly water input, last 72 hours (s10 9.18: bounded ring).
     pub rain72: VecDeque<f64>,
+    /// Flow of the river over the one that fills its bed, at the end of the day and of the day before (`day::step_river`).
     pub stage: f64,
+    pub stage_before: f64,
+    /// \[NEW\] What lies in the land that feeds the river. None = nobody looked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub basin: Option<we_planet::Basin>,
     pub fires: Vec<Wildfire>,
     pub mains: Vec<MainShock>,
     pub drought: bool,
     pub fire_n: u32,
     pub today: DaySummary,
-    /// [NEW] (s10 9.5) Water still held by the linear-reservoir routing, mm.
-    pub route_store: f64,
     /// \[NEW\] Dry litter and grass on the ground of the open country, kg/m2, as the ground itself was last found; 0 = too
     /// little for a front. None = nobody looked: that of the fuel model of the biome.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -271,15 +279,15 @@ impl Default for HazardState {
             snow_melted: false,
             snow_unseen_mm: None,
             hn: vec![0.0; 3],
-            in3: vec![0.0; 3],
             rain72: VecDeque::new(),
             stage: 0.0,
+            stage_before: 0.0,
+            basin: None,
             fires: Vec::new(),
             mains: Vec::new(),
             drought: false,
             fire_n: 0,
             today: DaySummary::default(),
-            route_store: 0.0,
             load_kg_m2: None,
             slid: None,
             snow_gone: 0.0,
@@ -542,8 +550,6 @@ pub struct HazardParams {
     pub trees: TreeChoice,
     /// [NEW] Lightning flashes exponent (0.054 TH^e); None = linear calibration.
     pub flash_exponent: Option<f64>,
-    /// [NEW] Linear-reservoir flood routing lag, hours; None = no routing (upper bound).
-    pub routing_lag_h: Option<f64>,
     /// Python wildfire extinction (slow fuel vs the burning fuel's Mx, s10 9.3).
     pub legacy_extinction: bool,
 }
@@ -560,7 +566,6 @@ impl Default for HazardParams {
             wind: WindFragility::default(),
             trees: TreeChoice::default(),
             flash_exponent: None,
-            routing_lag_h: None,
             legacy_extinction: false,
         }
     }

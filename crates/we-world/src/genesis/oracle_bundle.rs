@@ -275,12 +275,18 @@ impl MapPolity {
     }
 
     /// A name of the map in a language of this world; None = the name service refused it.
-    fn name(&self, lang: u32, ask: impl FnOnce(LanguageId) -> NameRequest) -> Option<String> {
+    fn name(
+        &self,
+        map: &GenesisCounts,
+        lang: u32,
+        ask: impl FnOnce(LanguageId) -> NameRequest,
+    ) -> Option<String> {
         let seed =
             we_society::engine::name_seed(&self.model.conditions, self.model.biosphere.as_ref()?);
+        let tree = we_society::tales::languages(seed, &map.told.tongues);
         self.around
             .names
-            .make(&ask(LanguageId::base(seed, lang)))
+            .make_in(&tree, &ask(tree.numbered(seed, lang)))
             .ok()
             .map(|r| r.display().to_string())
     }
@@ -298,7 +304,7 @@ impl MapPolity {
     ) -> StateFacts {
         let country = |id: PolityId| {
             let k = map.countries.iter().find(|k| k.country_id == id)?;
-            self.name(w.language_of(k.capital)?, |l| {
+            self.name(map, w.language_of(k.capital)?, |l| {
                 NameRequest::new(l, NameKind::State, NameKey::state(id))
             })
         };
@@ -307,7 +313,7 @@ impl MapPolity {
             figure: r.figure,
             since: r.since,
             sex: r.sex,
-            name: self.name(card.language, |l| {
+            name: self.name(map, card.language, |l| {
                 NameRequest::person(
                     l,
                     NameKey::Person(FIGURE_KEY | u64::from(r.figure)),
@@ -315,7 +321,7 @@ impl MapPolity {
                 )
             }),
             house: r.house,
-            house_name: self.name(card.language, |l| {
+            house_name: self.name(map, card.language, |l| {
                 NameRequest::new(
                     l,
                     NameKind::Family,
@@ -911,6 +917,13 @@ pub fn oracles(
     } else {
         we_checks::Judge::standard()
     };
+    if let (Some(k), Some(m)) = (&d.counts, &d.model) {
+        or.told = Arc::new(k.told.clone());
+        let seed = (m.biosphere.as_ref()).map(|b| we_society::engine::name_seed(&m.conditions, b));
+        or.speech = Arc::new(seed.map_or_else(Default::default, |s| {
+            we_society::tales::languages(s, &k.told.tongues)
+        }));
+    }
     match &d.model {
         Some(model) => {
             or.model = Some(model.clone());

@@ -597,6 +597,10 @@
     "ancestor_cult",
     "sea_cult",
     "philosophy"
+   ],
+   "of": [
+    "sun",
+    "months"
    ]
   },
   "light_return": {
@@ -613,6 +617,9 @@
    "kinds": [
     "sky_cult",
     "dual_creed"
+   ],
+   "of": [
+    "sun"
    ]
   },
   "high_sun": {
@@ -629,6 +636,9 @@
    "kinds": [
     "sky_cult",
     "earth_cult"
+   ],
+   "of": [
+    "sun"
    ]
   },
   "sowing": {
@@ -646,6 +656,9 @@
     "earth_cult",
     "ancestor_cult",
     "one_god"
+   ],
+   "of": [
+    "harvest"
    ]
   },
   "first_fruits": {
@@ -662,6 +675,9 @@
     "earth_cult",
     "one_god",
     "dual_creed"
+   ],
+   "of": [
+    "harvest"
    ]
   },
   "harvest": {
@@ -682,6 +698,9 @@
     "sky_cult",
     "one_god",
     "sea_cult"
+   ],
+   "of": [
+    "harvest"
    ]
   },
   "ancestors_night": {
@@ -699,6 +718,9 @@
     "ancestor_cult",
     "earth_cult",
     "one_god"
+   ],
+   "of": [
+    "death"
    ]
   },
   "boats_blessing": {
@@ -714,6 +736,9 @@
    ],
    "kinds": [
     "sea_cult"
+   ],
+   "of": [
+    "sea"
    ]
   },
   "great_tide": {
@@ -729,6 +754,10 @@
    ],
    "kinds": [
     "sea_cult"
+   ],
+   "of": [
+    "flood",
+    "sea"
    ]
   },
   "remembrance": {
@@ -746,6 +775,9 @@
     "one_god",
     "dual_creed",
     "philosophy"
+   ],
+   "of": [
+    "death"
    ]
   },
   "fast_end": {
@@ -763,6 +795,9 @@
     "one_god",
     "dual_creed",
     "sky_cult"
+   ],
+   "of": [
+    "drought"
    ]
   },
   "masks_night": {
@@ -781,6 +816,10 @@
     "earth_cult",
     "ancestor_cult",
     "dual_creed"
+   ],
+   "of": [
+    "dreams",
+    "wild"
    ]
   }
  },
@@ -1028,6 +1067,37 @@
   ],
   "philosophy": [
    "teacher_house"
+  ]
+ },
+ "dead_go_to": {
+  "ancestors": [
+   "inhume",
+   "cairn"
+  ],
+  "earth_mother": [
+   "inhume"
+  ],
+  "spirits_of_place": [
+   "inhume",
+   "cairn",
+   "expose"
+  ],
+  "sun": [
+   "cremate"
+  ],
+  "sky": [
+   "expose",
+   "cremate"
+  ],
+  "storm": [
+   "cremate"
+  ],
+  "sea": [
+   "water",
+   "cremate"
+  ],
+  "tide": [
+   "water"
   ]
  }
 }

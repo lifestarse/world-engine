@@ -5,8 +5,8 @@
 
 use super::*;
 use we_sim::det::person_id;
-use we_society::household::{lived_means, HouseholdPack};
-use we_society::village::{Kin, Quarter, KEEPS_HOUSE_Y};
+use we_society::household::HouseholdPack;
+use we_society::village::{Kin, Quarter};
 
 /// A parent in another house is known by its number on the roster only below this one, so that a longer roster tells the
 /// same of its first houses.
@@ -46,10 +46,8 @@ pub(super) struct Holds {
     pub in_town: bool,
     /// Its part of the ground of its trade, 1 = that of the mean house.
     pub land: f64,
-    /// It lives on the ground of others.
-    pub rents: bool,
-    /// Months of income laid by.
-    pub saved_months: f64,
+    /// Its part of the food laid by, 1 = that of the mean house.
+    pub store: f64,
 }
 
 /// Hands by trade in one part of the settlement, so far.
@@ -92,22 +90,11 @@ impl Hands {
 
 /// The people of a house as the roster names them: the head first, then his partner, the children by age and the others.
 fn named(q: &Quarter, house: u32) -> Vec<(u32, Kin, String)> {
-    let Some(h) = q.houses.get(house as usize) else {
-        return Vec::new();
-    };
-    let rank = |k: Kin| match k {
-        Kin::Head => 0,
-        Kin::Partner => 1,
-        Kin::Child => 2,
-        Kin::Parent => 3,
-        Kin::Sibling | Kin::Grandchild | Kin::Other => 4,
-    };
-    let mut rows: Vec<(u32, Kin)> = h.members.iter().map(|m| (*m, q.kin(*m))).collect();
-    rows.sort_by_key(|(_, k)| rank(*k));
     let mut seen = [0u32; 5];
-    rows.into_iter()
+    q.table(house)
+        .into_iter()
         .map(|(m, k)| {
-            let n = &mut seen[rank(k)];
+            let n = &mut seen[k.rank()];
             let name = match (k, *n) {
                 (Kin::Head, _) => "head".to_string(),
                 (Kin::Partner, _) => "partner".to_string(),
@@ -258,18 +245,7 @@ impl Roster {
         let made = rows.filter_map(|(m, kin, name)| {
             let p = l.quarter.person(m)?;
             let mut init = PersonInit::new(self.key(k, &name), self.epoch.site);
-            let by_sex = |f: Relation, m: Relation| if p.sex == Sex::Female { f } else { m };
-            let relation = match kin {
-                Kin::Head => Relation::Head,
-                Kin::Partner => by_sex(Relation::Wife, Relation::Husband),
-                Kin::Child => by_sex(Relation::Daughter, Relation::Son),
-                Kin::Parent => by_sex(Relation::Mother, Relation::Father),
-                Kin::Sibling => by_sex(Relation::Sister, Relation::Brother),
-                Kin::Grandchild => by_sex(Relation::Granddaughter, Relation::Grandson),
-                Kin::Other if p.age < KEEPS_HOUSE_Y => by_sex(Relation::Daughter, Relation::Son),
-                Kin::Other => Relation::Cousin,
-            };
-            init.relation = Some(kind.relation(relation));
+            init.relation = Some(kind.relation(relation_of(l.quarter.word(m))));
             init.lives_in = matches!(kin, Kin::Parent | Kin::Sibling | Kin::Other);
             init.species = h.species;
             init.sex = Some(kind.body_sex(p.sex));
@@ -314,13 +290,11 @@ impl Roster {
         let h = self.lived.houses.get(i)?;
         let l = &self.lived.lines[h.lines];
         let of = l.quarter.houses.get(h.house as usize)?;
-        let (rents, saved_months) = lived_means(of.land, of.store, 1.0);
         Some(Holds {
             trade: h.works.get(&of.head)?.clone(),
             in_town: h.in_town,
             land: of.land,
-            rents,
-            saved_months,
+            store: l.quarter.stored(h.house),
         })
     }
 }

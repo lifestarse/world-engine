@@ -540,7 +540,7 @@ pub(super) fn threat_of_water_storm_and_thunder() {
         params: &params,
     };
     // `indoor` and `outdoor` (by height) are the expected lethalities; 0 means no threat at all
-    let check = |data: HazardKind, indoor: f64, outdoor: &dyn Fn(f64) -> f64| {
+    let check = |data: HazardKind, indoor: &dyn Fn(f64) -> f64, outdoor: &dyn Fn(f64) -> f64| {
         let ev = ev_at(&format!("{}.d3.all", data.code()), 3, 600, 60, data);
         let mut l = HazardLedger::new();
         l.events.push(ev.clone());
@@ -568,7 +568,7 @@ pub(super) fn threat_of_water_storm_and_thunder() {
         let mut survivors = [0, 0];
         for (p, a) in people.iter().zip(&actors) {
             let inside = p.place == Some(house);
-            let want = if inside { indoor } else { outdoor(p.height_m) };
+            let want = if inside { indoor(p.height_m) } else { outdoor(p.height_m) };
             assert_eq!(
                 a.threat, want,
                 "scene, {:?}, {:?}, inside {inside}",
@@ -611,38 +611,27 @@ pub(super) fn threat_of_water_storm_and_thunder() {
             ev.data
         );
     };
-    // the same depth, rising fast and slowly
-    let depth_m = 2.5;
-    let (fast, slow) = (drown_share(depth_m, true), drown_share(depth_m, false));
-    assert!(fast > 2.0 * slow && slow > 0.0, "fast {fast}, slow {slow}");
-    check(
-        HazardKind::Flood {
-            depth_m,
-            rise_m_h: 0.8,
-            fast: true,
-            onset: true,
-            flow_ms: 1.0,
-        },
-        fast,
-        &|_| fast,
-    );
-    check(
-        HazardKind::Flood {
-            depth_m,
-            rise_m_h: 0.1,
-            fast: false,
-            onset: true,
-            flow_ms: 1.0,
-        },
-        slow,
-        &|_| slow,
-    );
+    // the same depth, rising fast and slowly: the slow water lets everybody out
+    let flood = |rise_m_h: f64| HazardKind::Flood {
+        depth_m: 2.5,
+        rise_m_h,
+        fast: rise_m_h >= 0.5,
+        onset: true,
+        flow_ms: 1.0,
+    };
+    for rise_m_h in [20.0, 0.1] {
+        // these people stand where no river is known: the depth of the event holds everywhere
+        let ev = ev_at("flood.d3.all", 3, 600, 60, flood(rise_m_h));
+        let chance = |h: f64| drowns(&ev, 2.5, &site, 1440, h, 60.0);
+        assert_eq!(chance(1.7) > 0.0, rise_m_h > 1.0);
+        check(flood(rise_m_h), &chance, &chance);
+    }
     check(
         HazardKind::Tsunami {
             wave_m: 3.0,
             death: 0.3,
         },
-        0.3,
+        &|_| 0.3,
         &|_| 0.3,
     );
     // falling trees reach only people outdoors; the gust is far below any wall collapse
@@ -654,12 +643,12 @@ pub(super) fn threat_of_water_storm_and_thunder() {
             trees,
             cover,
         },
-        0.0,
+        &|_| 0.0,
         &|h| trees * cover * crush_lethality(h, 60.0),
     );
     // a strike reaches only people outdoors, the taller the likelier, and kills one in ten it hits
     let ng = 0.324;
-    check(HazardKind::Thunder { hours: 6, ng }, 0.0, &|h| {
+    check(HazardKind::Thunder { hours: 6, ng }, &|_| 0.0, &|h| {
         ng * strike_area_km2(h) * STRIKE_DEATH
     });
 }

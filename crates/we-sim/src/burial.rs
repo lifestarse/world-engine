@@ -499,12 +499,20 @@ pub fn ground_now(
     site: SiteId,
     at: Instant,
 ) -> Option<GroundNow> {
-    let s = st.sites.get(site)?;
     let mud = crate::sky::outside_ground(st, or, site, at)
         .is_some_and(|g| g.surface == Some(Surface::Mud));
     Some(GroundNow {
         frost_m: frost_m(st, or, site, at).unwrap_or(0.0),
         mud,
+        ..ground_of(st.sites.get(site)?)
+    })
+}
+
+/// \[NEW\] The same in an ordinary season: neither frost nor mud.
+pub fn ground_of(s: &crate::state::SiteState) -> GroundNow {
+    GroundNow {
+        frost_m: 0.0,
+        mud: false,
         stones: s
             .hazard_site
             .as_ref()
@@ -512,7 +520,7 @@ pub fn ground_now(
         wood: s.ground.contains(&Ground::Wood),
         water: s.ground.contains(&Ground::Water),
         open: true,
-    })
+    }
 }
 
 /// They choose the first of the ways that can be done here, and begin. Err = the gap: none can be done.

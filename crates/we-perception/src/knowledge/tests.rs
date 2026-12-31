@@ -1311,6 +1311,8 @@ mod port_trait {
                 in_town: false,
                 age_years: None,
                 lives_in: None,
+                mother: None,
+                father: None,
             }],
             belongings: vec![GoodId::new("knife").unwrap()],
             point: ScenePoint {
@@ -1339,6 +1341,8 @@ mod port_trait {
             in_town: false,
             holder: None,
             land: None,
+            store: None,
+            houses: Vec::new(),
         }
     }
 

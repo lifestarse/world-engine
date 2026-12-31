@@ -532,14 +532,13 @@ pub(super) fn a_long_skip_over_the_catch_up_horizon_still_folds() {
     assert!((19..=61).contains(&folded[0]), "{folded:?}");
 }
 
-/// Days are lived one by one only as long as there are not too many of them: on a planet with a short day a skip is far
-/// after 800 local days, and a day of half a standard one or longer changes nothing.
+/// A year is lived whether its days are long or short.
 #[test]
-pub(super) fn a_skip_of_many_short_days_is_far() {
+pub(super) fn a_year_of_short_days_is_lived() {
     let mut e = bare(74, 4);
     let site = e.info.home_site;
     assert_eq!(e.or.cfg.max_catchup_days, 400);
-    for (day_min, most_days) in [(1440, 400), (720, 400), (360, 200), (60, 33)] {
+    for (day_min, most_days) in [(1440, 400), (600, 400), (60, 400)] {
         e.st.sites.get_mut(site).expect("home site").local_day =
             we_sim::time::SiteDay::unit(day_min, 0.0);
         assert!(!e.is_far(Span::std_days(most_days)), "{day_min}");

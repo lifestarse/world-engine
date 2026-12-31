@@ -163,8 +163,7 @@ pub struct EngineConfig {
     /// Background for the skip (ARCHITECTURE.md 7.2).
     pub skip_threshold_days: i64,
     /// Over more than this many standard years every site is Statistical for the skip, and already over more than
-    /// `sim.max_catchup_days` when that is above 0 and shorter. A local day counts as half a standard one at least,
-    /// so at most twice as many local days are lived one by one.
+    /// `sim.max_catchup_days` when that is above 0 and shorter.
     pub far_threshold_years: i64,
     /// A snapshot is written every this many committed rows (ARCHITECTURE.md 10.2).
     pub snapshot_every_rows: u64,

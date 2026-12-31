@@ -30,6 +30,8 @@ pub struct Surface {
     pub flow_km3y: Vec<f64>,
     /// Downstream cell or -1.
     pub next: Vec<i32>,
+    /// \[NEW\] Where people build beside the river of the cell; None where none leaves it.
+    pub stand: Vec<Option<(f64, f64)>>,
     /// Plate boundary kind 0..6 (we-planet Boundary).
     pub boundary: Vec<u8>,
     pub volcano: Vec<f64>,
@@ -144,6 +146,9 @@ impl Surface {
                 .next
                 .iter()
                 .map(|x| x.map_or(-1, |c| c.0 as i32))
+                .collect(),
+            stand: (cols.stand.iter())
+                .map(|x| x.map(|p| (p.lat_deg, p.lon_deg)))
                 .collect(),
             boundary: cols.boundary.iter().map(|b| b.index() as u8).collect(),
             volcano: cols.volcano,

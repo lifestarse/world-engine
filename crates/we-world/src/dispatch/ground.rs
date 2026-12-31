@@ -281,11 +281,15 @@ impl<S: EventStore> Engine<S> {
         past: &Past<'_>,
         today: i64,
     ) {
-        let hands = self.st.people.iter().filter(|(_, p)| {
-            let job = p.econ.job.as_ref();
-            p.core.alive && p.is_at(site) && job.is_some_and(|j| trades::in_herds(&j.occupation))
-        });
-        let hands = hands.count() as f64;
+        let mut by_trade: BTreeMap<String, f64> = BTreeMap::new();
+        for (_, p) in self.st.people.iter() {
+            let job = p.econ.job.as_ref().map(|j| &j.occupation);
+            let job = job.filter(|j| p.core.alive && p.is_at(site) && trades::in_herds(j));
+            if let Some(trade) = job {
+                *by_trade.entry(trade.clone()).or_default() += 1.0;
+            }
+        }
+        let hands: f64 = by_trade.values().sum();
         let kind = self.herd_kind(site);
         let place = self.st.yard(site);
         let yard = TargetRef::Place(place);
@@ -312,6 +316,9 @@ impl<S: EventStore> Engine<S> {
             let caught = land::past_herd(&mut own, past, &herders, today);
             we_sim::wild::taken(&mut self.st, site, &sp, caught as f64 / CAUGHT_AGO);
             let live: Vec<TargetRef> = own.herd.keys().cloned().collect();
+            for (trade, n) in by_trade.iter().filter(|_| !live.is_empty()) {
+                we_sim::lacks::worked_before(&mut self.st, site, trade, *n);
+            }
             for id in live {
                 if let TargetRef::Actor(ActorId::Creature(id)) = id {
                     self.new_beast(site, place, id, &sp);

@@ -2395,14 +2395,13 @@ fn the_name_seed_is_the_seed_of_the_names_on_the_map() {
         )
         .unwrap();
     let s = &m.settlements[0];
-    let lang = LanguageId::base(name_seed(&c, &b), lore.prov_lang[s.province_id.0 as usize]);
-    let name = e
-        .names()
-        .make(&NameRequest::new(
-            lang,
-            NameKind::Place,
-            NameKey::site(s.settlement_id),
-        ))
-        .unwrap();
-    assert_eq!(name.display(), s.name.as_str());
+    let speech = Speech::of(name_seed(&c, &b).0, &lore.told.tongues);
+    let lang = lore.prov_lang[s.province_id.0 as usize];
+    let name = e.name(
+        &speech,
+        lang,
+        NameKind::Place,
+        NameKey::site(s.settlement_id),
+    );
+    assert_eq!(name.as_deref(), Some(s.name.as_str()));
 }

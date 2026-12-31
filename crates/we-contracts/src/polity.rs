@@ -189,11 +189,84 @@ pub struct SpaceLore {
     pub empire: bool,
 }
 
+/// \[NEW\] A language in the tree of those it came from.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tongue {
+    /// Languages of one family are known to have been one.
+    pub family: u32,
+    /// The row of the language it parted from; None = nobody knows of one.
+    pub parent: Option<u32>,
+    /// The part of the words of its parent it still has.
+    pub kept: f64,
+    /// The language of another family it has taken most words from, and the part of its words that are of it.
+    pub lent: Option<(u32, f64)>,
+}
+
+/// \[NEW\] The languages of a map: the living ones first, under their numbers, then the dead ones they came from. Empty = nobody
+/// knows how they came to be.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Tongues(pub Vec<Tongue>);
+
+impl Tongues {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    /// A language and those it came from, each with the part of its words that is left.
+    fn line(&self, tongue: u32) -> Vec<(u32, f64)> {
+        let (mut out, mut at, mut left) = (Vec::new(), Some(tongue), 1.0);
+        while let Some((n, t)) = at.and_then(|n| Some((n, self.0.get(n as usize)?))) {
+            out.push((n, left));
+            left *= t.kept;
+            // A parent stands after its children, so the way up ends.
+            at = t.parent.filter(|p| *p > n);
+        }
+        out
+    }
+    /// The part of the everyday words that two languages have in common, 1 = one language.
+    pub fn shared(&self, a: u32, b: u32) -> f64 {
+        if a == b {
+            return 1.0;
+        }
+        let (a, b) = (self.line(a), self.line(b));
+        let both = a
+            .iter()
+            .find_map(|x| Some((x.1, b.iter().find(|y| y.0 == x.0)?.1)));
+        both.map_or(0.0, |(x, y)| x * y)
+    }
+}
+
+/// \[NEW\] One faith: what its people tell of the things nobody can explain.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Creed {
+    /// What people elsewhere would call it.
+    pub kind: String,
+    /// Whom they turn to, and the part of the unexplained that lies at his door. What goes by itself is left out.
+    pub powers: BTreeMap<String, f64>,
+    /// To whom the dead go; empty = nowhere.
+    pub dead: String,
+}
+
+/// \[NEW\] What the people of a map speak and tell. Empty = nobody knows how it came to be.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tellings {
+    pub tongues: Tongues,
+    /// By the number of the faith.
+    pub creeds: Vec<Creed>,
+    /// Per province: how much each thing nobody can explain is on their minds; together 1.
+    pub met: Vec<BTreeMap<String, f64>>,
+}
+
 /// What the map knows beyond the population record (Python lore_of): province language, faith and
 /// kinship kind, state level / law / house, site reasons.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct MapLore {
     pub prov_lang: Vec<u32>,
+    /// \[NEW\] How the languages of `prov_lang` and the faiths of `prov_faith` came to be.
+    pub told: Tellings,
     pub prov_faith: Vec<i64>,
     pub prov_kin: Vec<i64>,
     pub states: BTreeMap<PolityId, StateLore>,
@@ -246,6 +319,8 @@ pub struct GenesisCounts {
     /// Every settlement of the grid of the year.
     pub reasons: BTreeMap<SiteId, Vec<SiteReason>>,
     pub space: SpaceLore,
+    /// \[NEW\] What its people speak and tell.
+    pub told: Tellings,
 }
 
 impl GenesisCounts {
@@ -294,6 +369,7 @@ impl GenesisCounts {
                 .collect(),
             reasons: lore.site_reasons.clone(),
             space: lore.space.clone(),
+            told: lore.told.clone(),
         }
     }
 }
@@ -534,6 +610,12 @@ pub struct NearSite {
     pub ores: [f64; 4],
     /// Land for each head, km2.
     pub land_km2: f64,
+    /// \[NEW\] What the holder of the land takes of its harvest for each head, needs a year, and the settlement where his
+    /// barns lie; None = nobody holds it, or an age of machines, whose taxes are money.
+    #[serde(default)]
+    pub dues: f64,
+    #[serde(default)]
+    pub seat: Option<SiteId>,
 }
 
 /// \[NEW\] What one polity year brings to a province from outside the simulator.

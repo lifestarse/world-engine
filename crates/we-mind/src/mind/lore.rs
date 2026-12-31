@@ -47,18 +47,23 @@ const AT_WORK: f64 = 0.02;
 /// \[A\] What one better way adds to the work, and the most they all add.
 const FINER: f64 = 0.05;
 const FINEST: f64 = 0.4;
-/// \[A\] Hours of a trade in the head of one who has lived by it for years, to whom the tables of work belong; how the hand
-/// grows with them, by the power law of practice; and the poorest and the best hand.
-const OLD_HAND_H: f64 = 14_000.0;
+/// \[A\] Hours of a trade in the head of one who has lived by it for years, to whom the tables of work belong, over those it is
+/// learned in; how the hand grows with them, by the power law of practice; and the poorest and the best hand.
+const OLD_HAND: f64 = 14.0;
 const PRACTICE: f64 = 0.2;
 const HANDS: (f64, f64) = (0.3, 1.2);
 /// \[A\] What an hour over a finished thing shows of how it was made, over an hour of trying without one.
 const THING_SHOWS: f64 = 100.0;
 
-/// How much and how well one does with so many hours of a trade in his head, 1 = one who has lived by it for years. The hours
-/// he worked badly and slowly are what he has paid for it.
-pub fn hand(hours: f64) -> f64 {
-    math::powf(hours.max(0.0) / OLD_HAND_H, PRACTICE).clamp(HANDS.0, HANDS.1)
+/// How much and how well one does with so many hours in his head of a trade that is learned in `whole_h`, 1 = one who has
+/// lived by it for years. The hours he worked badly and slowly are what he has paid for it. A trade without a craft has nothing
+/// to learn (`whole_h` is infinite).
+pub fn hand(hours: f64, whole_h: f64) -> f64 {
+    if !whole_h.is_finite() {
+        return 1.0;
+    }
+    let share = hours.max(0.0) / (OLD_HAND * whole_h).max(1.0);
+    math::powf(share, PRACTICE).clamp(HANDS.0, HANDS.1)
 }
 
 /// What so many better ways of a craft make of its work, 1 = without any.
@@ -267,8 +272,10 @@ mod tests {
 
     #[test]
     fn work_makes_the_hand_and_the_craft_better_and_longer_to_learn() {
-        assert!(hand(0.0) < hand(1000.0) && hand(1000.0) < hand(14_000.0));
-        assert!((hand(14_000.0) - 1.0).abs() < 1e-12 && hand(1e9) == 1.2);
+        let smith = |h: f64| hand(h, 1000.0);
+        assert!(smith(0.0) < smith(1000.0) && smith(1000.0) < smith(14_000.0));
+        assert!((smith(14_000.0) - 1.0).abs() < 1e-12 && smith(1e9) == 1.2);
+        assert!(hand(1000.0, 400.0) > smith(1000.0) && hand(0.0, f64::INFINITY) == 1.0);
         assert!(better(0) == 1.0 && better(3) > better(2) && better(200) == better(100));
         let (c, f) = (craft(8), folk(1.0, 400.0));
         assert!(c.finer(4).lost_y(120.0, 1.0, &f) > c.lost_y(120.0, 1.0, &f));

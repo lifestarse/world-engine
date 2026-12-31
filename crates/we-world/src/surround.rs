@@ -277,7 +277,7 @@ pub fn nearest_wet(
 }
 
 /// Hydrology of a water place (w3 3.16 `hydro_of`): the planet sample at the point when wet,
-/// else the nearest wet sample of the street grid, then of the district grid; None -> gap
+/// else the nearest wet sample of the street grid, then of the district grid, then the river within a walk; None -> gap
 /// `water.hydro`.
 pub fn hydro_of(planet: &we_planet::Planet, lat: f64, lon: f64) -> Option<Hydro> {
     let wet = |la: f64, lo: f64| {
@@ -293,7 +293,12 @@ pub fn hydro_of(planet: &we_planet::Planet, lat: f64, lon: f64) -> Option<Hydro>
             return Some(h);
         }
     }
-    None
+    // The river itself, narrower than the grids: people of a town over its floods walk down to it.
+    let n = planet.river_beside(lat, lon)?;
+    let walk = n.dist_km - n.width_m / 2000.0;
+    (walk <= we_society::geo::DAILY_WALK_KM)
+        .then(|| wet(n.lat, n.lon))
+        .flatten()
 }
 
 /// The water at a water place (w3 3.16 `with_temp`): depth and flow of the hydrology, the

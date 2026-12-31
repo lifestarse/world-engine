@@ -103,6 +103,18 @@ pub fn take_up(
     h.parts.keys().copied().collect()
 }
 
+/// A field has grown by such a share of itself: who cleared the ground takes it (`take_up`), the others keep what they had.
+pub fn cleared(st: &mut WorldState, site: SiteId, trade: &str, share: f64) {
+    if !of_houses(st, site) {
+        return;
+    }
+    let field = st.holdings.get_mut(&site).and_then(|s| s.get_mut(trade));
+    if let Some(h) = field {
+        let all = h.free + h.parts.values().sum::<f64>();
+        h.free += all * share.max(0.0);
+    }
+}
+
 /// The parts of the dead go to his heirs alike; without any they are nobody's.
 pub(crate) fn pass(st: &mut WorldState, dead: PersonId, heirs: &[PersonId]) {
     for h in st.holdings.values_mut().flat_map(BTreeMap::values_mut) {
@@ -255,5 +267,9 @@ mod tests {
         pass(&mut st, ids[1], &[]);
         take_up(&mut st, site, "farmer", &[poor]);
         assert_eq!(held(&st, poor), 4.0);
+        // Half as much ground cleared belongs to who cleared it.
+        cleared(&mut st, site, "farmer", 0.5);
+        take_up(&mut st, site, "farmer", &[ids[1]]);
+        assert_eq!((held(&st, poor), held(&st, ids[1])), (4.0, 2.0));
     }
 }

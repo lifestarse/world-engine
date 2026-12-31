@@ -9,14 +9,16 @@
 
 use crate::alloc::{largest_remainder, split_species, to_weights, SCALE};
 use crate::civ::chronicle::{Chronicle, CivEventKind, SpaceTarget, BIO_EPOCH};
-use crate::civ::space::{SpaceBranch, TargetProvider};
 use crate::civ::crafts::Held;
+use crate::civ::space::{SpaceBranch, TargetProvider};
 use crate::civ::tree::Node;
 use crate::civ::{civ_people, Civ, CivMode, CivWorld};
 use crate::geo::{settles, ClimateTest, FoodTest, Outside, PolityGeo, Reason};
 use crate::hist::{Hist, HistInput, ShockKind, Year, WINDOW};
+use crate::household::KinFacts;
 use crate::rngx;
 use crate::surface::{arc, xyz_of, Surface};
+use crate::tales::{languages, told, Sky, Tellers, FORGOTTEN_Y};
 use crate::tech::{tech, tier_of, Species, TECHS};
 use crate::{stream, DOM_HOME, DOM_PLACE, DOM_SEED};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -26,20 +28,21 @@ use we_contracts::keys::{CurrencyKey, GoodId, PolityId, PropKey, ProvinceId, Spe
 use we_contracts::polity::{
     Coexistence, ColonyLore, ContactLore, CountryCount, FireLimit, GenesisCounts, HomeTest,
     LedgerRow, PEvent, PeopleFactor, PolityCard, PolityPlace, PolityQuery, PolityYearInput,
-    ProvinceSpot, SettlementFacts, SitePeople, SocietyFault, SocietyWorld, SpaceLore,
+    ProvinceSpot, SettlementFacts, SitePeople, SocietyFault, SocietyWorld, SpaceLore, Tellings,
+    Tongues,
 };
 use we_contracts::ports::{PlanetHandle, Society};
-use we_contracts::scales::{Habitat, TravelMode};
+use we_contracts::scales::{Habitat, Sex, TravelMode};
 use we_contracts::world::{
-    Biosphere, CosmicYear, Country, HeadFacts, HomeSetup, KnownPerson, NoLandRoute, PlaceQuery,
-    PlanetConditions, PoliticalMap, Province, RelationKey, ScenePoint, Settlement, SpeciesCount,
-    SpeciesProfile, TierKey, Trip,
+    Biosphere, CosmicYear, Country, HeadFacts, HomeSetup, KinHouse, KinMember, KnownPerson,
+    NoLandRoute, PlaceQuery, PlanetConditions, PoliticalMap, Province, RelationKey, ScenePoint,
+    Settlement, SpeciesCount, SpeciesProfile, TierKey, Trip,
 };
 use we_core::canon::{Fingerprint, Hash128};
 use we_core::id::{CellId, PersonId, PlanetId, SiteId, WorldSeed};
 use we_core::math;
 use we_core::units::Money;
-use we_names::{LanguageId, NameKey, NameKind, NameRequest, NameService};
+use we_names::{LanguageId, LanguageTree, NameKey, NameKind, NameRequest, NameService};
 
 pub const CITY_PEOPLE_PER_KM2: f64 = 3000.0;
 /// A rural spot gathers people from this area.
@@ -351,7 +354,13 @@ impl Reading {
                 .map(|(i, st)| (self.site_id(i), st.reasons.clone()))
                 .collect(),
             space: self.space.clone(),
+            told: self.lore(),
         }
+    }
+
+    /// What the people of the grid speak and tell.
+    fn lore(&self) -> Tellings {
+        (self.geo.told.as_ref()).map_or_else(Tellings::default, |t| t.lore.clone())
     }
 }
 
@@ -362,6 +371,28 @@ struct World {
     species: Vec<Species>,
     shares: Vec<f64>,
     planet: we_contracts::world::PlanetRef,
+    sky: Sky,
+}
+
+/// \[NEW\] The languages of one map as its names need them.
+struct Speech {
+    seed: WorldSeed,
+    tree: LanguageTree,
+    /// Per language of the map: from which it has loan words, and how many of a thousand.
+    lent: Vec<Option<(LanguageId, u16)>>,
+}
+
+impl Speech {
+    fn of(seed: u64, tongues: &Tongues) -> Speech {
+        let seed = WorldSeed(seed);
+        let tree = languages(seed, tongues);
+        let of = |(l, part): (u32, f64)| (tree.numbered(seed, l), (part * 1000.0) as u16);
+        let lent = tongues.0.iter().map(|t| t.lent.map(of)).collect();
+        Speech { seed, tree, lent }
+    }
+    fn id(&self, lang: u32) -> LanguageId {
+        self.tree.numbered(self.seed, lang)
+    }
 }
 
 /// \[NEW\] What the space branch of the chronicle holds in a year; empty without the branch.
@@ -623,6 +654,10 @@ impl SocietyEngine {
             shares: civ.world.shares.clone(),
             civ,
             planet: c.planet.clone(),
+            sky: Sky {
+                leans: (c.calendar).map_or(0.0, |k| math::sin(math::to_rad(k.obliquity_deg)).abs()),
+                moon: c.calendar.is_some_and(|k| k.months > 1),
+            },
         })
     }
 
@@ -696,6 +731,65 @@ impl SocietyEngine {
         });
         lock(&self.geos).insert(k.clone(), g.clone());
         (k, g)
+    }
+
+    /// \[NEW\] The grid with the languages and faiths its people have come to by the year `until`, along its roads and through the
+    /// ages of its species (`crate::tales`). From the industrial tier on the grid's own stand.
+    fn telling(
+        &self,
+        w: &World,
+        (gk, geo): (&str, &Arc<PolityGeo>),
+        sp: &Species,
+        until: Year,
+    ) -> Arc<PolityGeo> {
+        if geo.tier >= TechTier::Industrial {
+            return geo.clone();
+        }
+        // The years of one century tell the same.
+        let until = until.div_euclid(100) * 100;
+        let k = format!("{gk}|told|{until}|{:?}", w.civ.mode);
+        if let Some(g) = lock(&self.geos).get(&k) {
+            return g.clone();
+        }
+        let pace = crate::people::pace(sp.maturity_y);
+        let begun = until - (FORGOTTEN_Y / pace.max(0.01)).ceil() as Year;
+        let since = w
+            .civ
+            .world
+            .minds_from
+            .map_or(begun, |m| begun.max(m.ceil() as Year));
+        let since = since.min(until);
+        let ages: Vec<(f64, TechTier)> = std::iter::once((since, w.civ.tech_tier(sp.id, since)))
+            .chain(w.civ.tech_changes(sp.id, since, until))
+            .map(|(y, t)| ((until - y) as f64, t))
+            .collect();
+        let bodies = w.species.iter().zip(&w.civ.world.bodies);
+        let words = bodies
+            .into_iter()
+            .find(|(s, _)| s.id == sp.id)
+            .map_or(1.0, |(_, b)| b.mind.words);
+        let make = || {
+            let tellers = Tellers {
+                sky: w.sky,
+                words,
+                pace,
+                ages: &ages,
+                seed: w.seed,
+                year: until,
+            };
+            told(&w.surface, geo, &tellers)
+        };
+        let told = match self.outside {
+            Some(print) => we_core::kept::kept(
+                "tales",
+                &(print, gk, until, w.sky, words, pace, &ages),
+                make,
+            ),
+            None => make(),
+        };
+        let g = Arc::new(geo.telling(told));
+        lock(&self.geos).insert(k, g.clone());
+        g
     }
 
     /// The lead species: the first of the lead order whose geo at its tier has sites (else the first).
@@ -787,7 +881,16 @@ impl SocietyEngine {
             }
             shocks.sort();
         }
+        let faiths = geo.faiths.len() as u32;
+        let told = geo.told.as_ref().map(|t| crate::hist::ToldFaith {
+            faith: t.faith.clone(),
+            faiths,
+            from: t.year,
+            hears: t.hears.clone(),
+            parts: t.parts,
+        });
         HistInput {
+            told,
             keeps: geo.provs.iter().map(|p| p.keeps).collect(),
             most: geo.provs.iter().map(|p| p.most).collect(),
             pace: (w.species.iter().find(|s| s.id == lead))
@@ -884,6 +987,7 @@ impl SocietyEngine {
             };
             past(&h.input.changes) == past(&input.changes)
                 && past_s(&h.input.shocks) == past_s(&input.shocks)
+                && h.input.told == input.told
         };
         let cached = lock(&self.hists).get(&k).cloned().and_then(|mut h| {
             if h.year > year && !h.restore_to(year) {
@@ -917,30 +1021,31 @@ impl SocietyEngine {
     /// A sexed person name (s05: `NameRequest::person` with the known person's sex); None as in `name`.
     fn person_name(
         &self,
-        seed: u64,
+        speech: &Speech,
         lang: u32,
         id: PersonId,
         sex: we_contracts::scales::Sex,
     ) -> Option<String> {
-        self.made(&NameRequest::person(
-            LanguageId::base(WorldSeed(seed), lang),
-            NameKey::person(id),
-            crate::names_sex(sex),
-        ))
+        self.made(
+            &speech.tree,
+            &NameRequest::person(speech.id(lang), NameKey::person(id), crate::names_sex(sex)),
+        )
     }
 
     /// A name of the shared generator; None = it makes none. A nameless row of a map or a home has an empty name, and
     /// who takes it into the world reports the gap.
-    fn name(&self, seed: u64, lang: u32, kind: NameKind, key: NameKey) -> Option<String> {
-        self.made(&NameRequest::new(
-            LanguageId::base(WorldSeed(seed), lang),
-            kind,
-            key,
-        ))
+    fn name(&self, speech: &Speech, lang: u32, kind: NameKind, key: NameKey) -> Option<String> {
+        let mut req = NameRequest::new(speech.id(lang), kind, key);
+        // Places keep the names that those before and beside them gave.
+        let lent = speech.lent.get(lang as usize).copied().flatten();
+        if let (NameKind::Place, Some((from, permille))) = (kind, lent) {
+            req = req.with_contact(from, permille);
+        }
+        self.made(&speech.tree, &req)
     }
 
-    fn made(&self, req: &NameRequest) -> Option<String> {
-        let rec = self.names.make(req).ok()?;
+    fn made(&self, tree: &LanguageTree, req: &NameRequest) -> Option<String> {
+        let rec = self.names.make_in(tree, req).ok()?;
         Some(rec.display().to_string())
     }
 }

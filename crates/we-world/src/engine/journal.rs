@@ -291,6 +291,9 @@ impl<S: EventStore> Engine<S> {
         self.st = snap.state;
         self.link = snap.link;
         self.scenes = snap.scenes.into_iter().map(|s| (s.id, s)).collect();
+        for run in self.scenes.values_mut() {
+            run.scene.told = self.or.told.clone();
+        }
         self.sessions = snap
             .sessions
             .into_iter()

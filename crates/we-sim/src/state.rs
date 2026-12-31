@@ -1472,6 +1472,9 @@ impl WorldState {
                 Err(_) => events.extend(self.gap("sim.gear.bad_key", spec)),
             }
         }
+        // The masters of the settlement made it, and a ware nobody there can make he has not. That of a newborn is paid now.
+        let paid = init.means == Means::Newborn;
+        crate::trade::outfit(self, or, init.site, &mut econ.stock, paid, now);
         // What he starts with came from outside the modelled economy, and with it what he has spent of the pay of his
         // last month: it lies in the till he was paid from and will be paid from.
         self.accounts.issue(econ.wallet.cash, &econ.stock);

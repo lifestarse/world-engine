@@ -7,7 +7,7 @@ use crate::physics::{EARTH_CP_J_KG_K, EARTH_O2_BAR, EARTH_PRESSURE_BAR, EARTH_R_
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_core::math::{atan, hypot, to_deg};
-use we_planet::{Biome, Boundary, ChannelLaw, Gas, Planet, PlanetError, RefineLevel};
+use we_planet::{Biome, Boundary, ChannelLaw, Gas, Planet, PlanetError, RefineLevel, RiverWater};
 
 /// Beyond this even Mw 9.6 is not felt at MMI V, km.
 pub const FAR_KM: f64 = 2000.0;
@@ -137,9 +137,10 @@ pub struct Site {
     pub slope_deg: f64,
     pub up_deg: f64,
     pub up_m: f64,
-    /// Mean discharge of the nearest river, m3/s. None without a river whose distance is known.
-    pub river_q_m3s: Option<f64>,
     pub river_dist_km: Option<f64>,
+    /// \[NEW\] The water of that river and the height of the place over its banks, m. None without a river that brings any.
+    pub river: Option<RiverWater>,
+    pub over_river_m: Option<f64>,
     /// Distance to the shore itself, km (0 in the sea).
     pub coast_km: Option<f64>,
     pub sea_depth_m: Option<f64>,
@@ -191,8 +192,9 @@ impl Site {
             slope_deg: 0.0,
             up_deg: 0.0,
             up_m: 0.0,
-            river_q_m3s: None,
             river_dist_km: None,
+            river: None,
+            over_river_m: None,
             coast_km: None,
             sea_depth_m: None,
             quake_sources: Vec::new(),
@@ -482,9 +484,8 @@ pub fn site_of(planet: &Planet, lat: f64, lon: f64) -> Result<Site, PlanetError>
         None => (None, None),
     };
     let law = planet.channel_law();
-    // The flow of a cell is that of its rivers wherever they run. Only a river whose distance is known can flood.
-    let river_q_m3s = (s.river_dist_km.is_some() && s.river_width_m > 0.0)
-        .then(|| law.discharge(s.river_width_m) / law.ratio);
+    let beside = (planet.river_beside(lat, lon)).filter(|n| n.floods_reach());
+    let river = beside.and_then(|n| planet.river_water(n.cell));
     // w1 3.18.2: t_cold = min(t_jan, t_jul), the two solstice columns of the cell (s03 7.5), moved to
     // the elevation of the point by the difference of the means.
     let cold = cv.t_north_summer_c.min(cv.t_south_summer_c);
@@ -502,8 +503,11 @@ pub fn site_of(planet: &Planet, lat: f64, lon: f64) -> Result<Site, PlanetError>
         slope_deg: we_core::math::round_to(slope, 2),
         up_deg,
         up_m,
-        river_q_m3s,
         river_dist_km: s.river_dist_km,
+        over_river_m: beside
+            .filter(|_| river.is_some())
+            .map(|n| s.elev_m - n.bank_m),
+        river,
         coast_km,
         sea_depth_m,
         quake_sources,

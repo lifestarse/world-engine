@@ -200,35 +200,64 @@ fn py_wars_end_with_a_record_every_war_is_ticked_and_wars_kill() {
     assert!(ticked > 0 && dead > 0.0, "ticked {ticked}, dead {dead}");
 }
 
-/// test_secession_conserves_army_and_treasury.
+/// test_secession_conserves_army_and_treasury: with machines the treasury is divided, before them each land keeps its own
+/// armed and barns.
 #[test]
 fn py_secession_conserves_army_and_treasury() {
+    for tier in [TechTier::Medieval, TechTier::Industrial] {
+        let mut s = sim(tier);
+        s.run_to(1010);
+        let sid = largest(&s);
+        s.sync(sid);
+        if tier == TechTier::Industrial {
+            s.st.states[sid as usize].treasury = 1000.0;
+        }
+        let seat = s.seat(sid);
+        let provinces = &s.st.states[sid as usize].provinces;
+        let Some(part) = provinces.iter().copied().find(|p| *p != seat) else {
+            continue;
+        };
+        let (army, money) = (
+            s.st.states[sid as usize].army,
+            s.st.states[sid as usize].treasury,
+        );
+        let store = s.st.holds[part as usize].store;
+        let nid = s.split(sid, &[part]);
+        let (o, n) = (&s.st.states[sid as usize], &s.st.states[nid as usize]);
+        assert!((o.army + n.army - army).abs() <= 1e-6 * army.max(1.0));
+        if tier == TechTier::Industrial {
+            assert!((o.treasury + n.treasury - money).abs() <= 1e-6 * money);
+        } else {
+            assert_eq!(s.st.holds[part as usize].store, store);
+            assert!((o.treasury - money).abs() <= 1e-6 * money.max(1.0));
+        }
+        assert!(s.validate().is_empty(), "{:?}", s.validate());
+    }
+}
+
+/// Who feeds the armed holds the land: dues and an army without a table, and nobody takes what is not there.
+#[test]
+fn states_are_what_they_feed() {
     let mut s = sim(TechTier::Medieval);
-    s.run_to(1010);
-    let sid = s
-        .alive()
-        .into_iter()
-        .max_by_key(|x| (s.st.states[*x as usize].provinces.len(), *x))
-        .unwrap();
-    s.st.states[sid as usize].treasury = 1000.0;
-    let cap_p = s.geo.sites[s.st.states[sid as usize].capital as usize].prov;
-    let Some(part) = s.st.states[sid as usize]
-        .provinces
-        .iter()
-        .copied()
-        .find(|p| *p != cap_p)
-    else {
-        return;
-    };
-    let (army, money) = (
-        s.st.states[sid as usize].army,
-        s.st.states[sid as usize].treasury,
-    );
-    let nid = s.split(sid, &[part]);
-    let (o, n) = (&s.st.states[sid as usize], &s.st.states[nid as usize]);
-    assert!((o.army + n.army - army).abs() <= 1e-6 * army.max(1.0));
-    assert!((o.treasury + n.treasury - money).abs() <= 1e-6 * money);
-    assert!(s.validate().is_empty(), "{:?}", s.validate());
+    s.run_to(1200);
+    for id in s.alive() {
+        let st = s.state(id).unwrap();
+        assert!((0.0..0.3).contains(&st.tax), "state {id} takes {}", st.tax);
+        assert!(st.army < 0.1 * st.p, "state {id}: {} of {}", st.army, st.p);
+        let power: f64 = st.factions.iter().map(|f| f.power).sum();
+        assert!((power - 1.0).abs() < 1e-9);
+    }
+    // Whose armed eat nothing loses them.
+    let id = largest(&s);
+    let lands = s.state(id).unwrap().provinces.clone();
+    let had = s.state(id).unwrap().army;
+    for p in &lands {
+        let h = &mut s.st.holds[*p as usize];
+        (h.store, h.asks) = (0.0, 0.0);
+    }
+    s.held_year(id, 1.2);
+    s.sum_up(id);
+    assert!(s.state(id).unwrap().army < 0.8 * had);
 }
 
 /// test_new_capital_grows_gradually.
@@ -306,7 +335,7 @@ fn dynasties_form_a_kin_graph() {
             vec![PersonId(u64::from(st.ruler.fig))]
         );
     }
-    assert!(s.log.events.iter().any(|e| e.kind == PKind::HouseChange));
+    assert!(s.log.events.iter().any(|e| e.kind == PKind::Succession));
 }
 
 /// Five centuries (genesis 1000 -> 1500) at three tiers keep the s04 polity invariants (was a
@@ -498,9 +527,11 @@ fn trade_prices_react_to_famine_and_war_and_treasuries_are_capped() {
             "grain crossed a front: {inflow}"
         );
     }
-    // Treasuries never exceed TREASURY_YEARS of income (plus this year's duties).
     s.run_to(1300);
-    for st in s.st.states.iter().filter(|x| x.alive && x.last_tax > 0.0) {
+    // With machines treasuries never exceed TREASURY_YEARS of income (plus this year's duties).
+    let mut m = sim(TechTier::Industrial);
+    m.run_to(1300);
+    for st in m.st.states.iter().filter(|x| x.alive && x.last_tax > 0.0) {
         assert!(
             st.treasury <= TREASURY_YEARS * st.last_tax * 1.5 + 1.0,
             "state {} treasury {} income {}",
@@ -762,7 +793,7 @@ fn sold_grain_leaves_the_store() {
             sell: BTreeMap::from([(0, months(seller)), (1, months(buyer))]),
             buy: BTreeMap::from([(0, months(BARNS - seller)), (1, months(BARNS - buyer))]),
         };
-        let (net, _) = s.flow(&edges, &supply, &demand, Some(room));
+        let (net, _, _) = s.flow(&edges, &supply, &demand, Some(room));
         assert!((net[a] + net[b]).abs() < 1e-12);
         (
             seller + YEAR_MONTHS * net[a] / 100.0,
@@ -781,7 +812,7 @@ fn sold_grain_leaves_the_store() {
         );
     }
     // Without a border there is no store to keep to.
-    let (net, _) = s.flow(&edges, &supply, &demand, None);
+    let (net, _, _) = s.flow(&edges, &supply, &demand, None);
     assert!((net[b] - 10.0).abs() < 1e-9);
 
     // On the map: what the stores of all states gain is what unowned land sold them.

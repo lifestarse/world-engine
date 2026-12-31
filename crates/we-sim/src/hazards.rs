@@ -267,6 +267,8 @@ struct OracleDays<'a> {
     lat: f64,
     lon: f64,
     clock: DayClock,
+    /// The middle of the land that feeds the river of the site.
+    feeds: Option<(f64, f64)>,
     /// Catch-up days the oracle could not give, each with its gap code (reported after the step).
     missing: core::cell::RefCell<Vec<(&'static str, WorldDay)>>,
 }
@@ -300,6 +302,11 @@ impl hz::WeatherSource for OracleDays<'_> {
     /// month without any numbers is never used.
     fn month(&self, day: WorldDay) -> MonthClimate {
         self.month_of(day).unwrap_or_default()
+    }
+    fn upstream(&self, day: WorldDay) -> Option<(f64, f64)> {
+        let (lat, lon) = self.feeds?;
+        let start = |d: i64| self.clock.day_start(LocalDay(d));
+        hours_between(self.wx, lat, lon, start(day), start(day + 1))?.heat_and_fall()
     }
 }
 
@@ -895,6 +902,7 @@ pub(crate) fn draw_day(
         lat,
         lon,
         clock,
+        feeds: hsite.river.map(|r| (r.lat, r.lon)),
         missing: core::cell::RefCell::new(Vec::new()),
     };
     if let Err(code) = src.read(day.0) {
@@ -3156,6 +3164,7 @@ fn strike_in_skip(
         lat,
         lon,
         clock,
+        feeds: hsite.river.map(|r| (r.lat, r.lon)),
         missing: core::cell::RefCell::new(Vec::new()),
     });
     let asks = matches!(ev.data, hz::HazardKind::Eruption { .. });

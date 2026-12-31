@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// \[A\] In a long skip the ground and the herds have the hours of so many days at once: no crop waits longer for its reapers.
+const TENDED_DAYS: i64 = 5;
+
 impl<S: EventStore> Engine<S> {
     /// Adds or removes a watch point; a watched site is Active (ARCHITECTURE.md 9.3 `watch`).
     /// Refused while the engine is degraded (`EngineError::Commit`).
@@ -448,8 +451,8 @@ impl<S: EventStore> Engine<S> {
     /// \[NEW\] Whether a skip of this length is far: every site is Statistical for it. Nobody lives such a skip as a
     /// character (`bars_long_skip`). Days are lived one by one only as far back as the world layer catches days up; a
     /// longer skip that lived them all took far more time than one of twice its length. Without a catch-up horizon the
-    /// threshold of the years stands alone. What costs time is the count of local days, so a day shorter than half a
-    /// standard one counts as that half: at most twice as many local days are lived as standard ones.
+    /// threshold of the years stands alone. The time that goes by counts, not how often the sun rises in it: a year is lived
+    /// on a planet of short days too.
     pub(crate) fn is_far(&self, skip: Span) -> bool {
         let years = self
             .cfg
@@ -461,12 +464,7 @@ impl<S: EventStore> Engine<S> {
         } else {
             years
         };
-        let most = lived.saturating_mul(2) / STD_DAY_MINUTES;
-        let days = self.st.sites.iter().map(|(_, s)| s.local_day.len.as_ms());
-        let short = days
-            .min()
-            .map(|day| Span::ms(day.saturating_mul(most)).as_minutes_floor());
-        skip.as_minutes_floor() > short.map_or(lived, |s| s.min(lived))
+        skip.as_minutes_floor() > lived
     }
 
     /// A long skip (ARCHITECTURE.md 7.2): scenes close, every site is demoted for the skip and
@@ -521,6 +519,9 @@ impl<S: EventStore> Engine<S> {
             self.set_lod(s, lod);
         }
         self.send_home(target);
+        let day_of = |at: Instant| at.minute().0.div_euclid(STD_DAY_MINUTES);
+        let began = day_of(from);
+        let mut tended = began;
         if far {
             self.advance_world(target);
             if !self.ended {
@@ -539,15 +540,20 @@ impl<S: EventStore> Engine<S> {
                 self.refresh_places();
                 self.send_home(target);
                 self.advance_world(target.min(next_on_grid(self.st.now, STD_DAY_MINUTES)));
+                // People sow, reap and milk in a skip too: they eat of it before its end.
+                let day = day_of(self.st.now);
+                if !self.ended && day.div_euclid(TENDED_DAYS) > tended.div_euclid(TENDED_DAYS) {
+                    self.acts_day(Instant::at_minute(day * STD_DAY_MINUTES), day, began);
+                    tended = day;
+                }
             }
         }
-        // The day boundary of the acts store, as `grid_hooks` runs it at every midnight. Here it runs once, for
-        // the last midnight passed: the families catch up the days before it, so what is done after the
-        // skip finds the plots, fires and traces of its own day. The acts in the log were done before the
+        // The day boundary of the acts store, as `grid_hooks` runs it at every midnight. Here it runs every
+        // `TENDED_DAYS` and for the last midnight passed: the families catch up the days before it, so what is done
+        // after the skip finds the plots, fires and traces of its own day. The acts in the log were done before the
         // skip, on the day it began.
-        let day = self.st.now.minute().0.div_euclid(STD_DAY_MINUTES);
-        let began = from.minute().0.div_euclid(STD_DAY_MINUTES);
-        if day > began {
+        let day = day_of(self.st.now);
+        if day > tended {
             self.acts_day(Instant::at_minute(day * STD_DAY_MINUTES), day, began);
         }
         if self.st.now > from {

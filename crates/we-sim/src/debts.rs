@@ -313,6 +313,27 @@ pub(crate) fn repay(
     out
 }
 
+/// Whoever has nothing over when his food debts fall due owes it to nobody that they stay unpaid (`repay` takes what is over on
+/// any day): his word is good, and the debt waits for the next harvest. Of who has gone away nobody knows that he had nothing.
+pub(crate) fn put_off(st: &mut WorldState, at: Instant) {
+    let now = at.minute().0;
+    let late = st.obligations.items.values().filter(|o| {
+        o.state == ObligationState::Open && o.due < now && matches!(o.what, Owed::Food { .. })
+    });
+    let here = |o: &&we_mind::person::obligations::Obligation| {
+        let of = |p| st.people.get(p).filter(|p| p.core.alive);
+        of(o.debtor)
+            .zip(of(o.creditor))
+            .is_some_and(|(d, c)| d.is_at(c.core.site))
+    };
+    let late: Vec<ObligationId> = late.filter(here).map(|o| o.id).collect();
+    for id in late {
+        if let Some(o) = st.obligations.items.get_mut(&id) {
+            o.due = now + DUE_MIN;
+        }
+    }
+}
+
 /// How many helpings a table can pay with coin beyond the price of its own food until it goes shopping again, and the coin.
 fn in_coin(
     st: &WorldState,
@@ -378,9 +399,14 @@ mod tests {
         repay(&mut st, &or, site, at);
         assert!(st.obligations.debts_of(poor).is_empty());
         assert!(trusts(&st, lender, poor, at) > 0.5);
-        // The next debt is not paid: who lent it does not lend again, nor does who has heard of it.
+        // Who has nothing over is not blamed: the debt waits. Who has gone away with it is not lent to again, nor by who has
+        // heard of it.
         fed(&mut st, &or, (lender, poor), 5000.0, at);
         let late = at.saturating_add(Span::minutes(DUE_MIN + 1));
+        crate::estate::break_overdue(&mut st, &or, late);
+        assert!(trusts(&st, lender, poor, late) > 0.5);
+        st.people.get_mut(poor).expect("p").core.site = crate::tests::site_b();
+        let late = late.saturating_add(Span::minutes(DUE_MIN + 1));
         crate::estate::break_overdue(&mut st, &or, late);
         fed(&mut st, &or, (lender, poor), 5000.0, late);
         assert!(trusts(&st, lender, poor, late) <= COST_TO_GAIN);

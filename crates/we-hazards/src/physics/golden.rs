@@ -1031,42 +1031,27 @@ fn local_physics_matches_python_reference() {
         1.4640693014649286,
         "river_speed_ms[300,100]",
     );
-    {
-        let (s, r) = sky::flood_stage(10.0, 800.0, 365.25, &ChannelLaw::earth());
-        close(&mut bad, s, 0.3232583337666178, "flood_stage.0 10");
-        close(&mut bad, r, 4.707921934346, "flood_stage.1 10");
-    }
-    {
-        let (s, r) = sky::flood_stage(100.0, 800.0, 365.25, &ChannelLaw::earth());
-        close(&mut bad, s, 3.2325833376661777, "flood_stage.0 100");
-        close(&mut bad, r, 4.707921934346, "flood_stage.1 100");
-    }
-    {
-        let (s, r) = sky::flood_stage(300.0, 800.0, 365.25, &ChannelLaw::earth());
-        close(&mut bad, s, 9.697750012998533, "flood_stage.0 300");
-        close(&mut bad, r, 4.707921934346, "flood_stage.1 300");
-    }
     close(
         &mut bad,
-        sky::overbank_depth_m(Some(100.0), 1.0, 1.2, &ChannelLaw::earth()),
+        ChannelLaw::earth().over_banks_m(100.0, 1.2, 1.0),
         0.0,
         "overbank_depth_m[100,1,1.2]",
     );
     close(
         &mut bad,
-        sky::overbank_depth_m(Some(100.0), 3.0, 1.2, &ChannelLaw::earth()),
+        ChannelLaw::earth().over_banks_m(100.0, 1.2, 3.0),
         0.8726618352767823,
         "overbank_depth_m[100,3,1.2]",
     );
     close(
         &mut bad,
-        sky::overbank_depth_m(None, 3.0, 1.2, &ChannelLaw::earth()),
+        ChannelLaw::earth().over_banks_m(0.0, 1.2, 3.0),
         0.0,
-        "overbank_depth_m[null,3,1.2]",
+        "overbank_depth_m[0,3,1.2]",
     );
     close(
         &mut bad,
-        sky::overbank_depth_m(Some(5.0), 8.0, 1.5, &ChannelLaw::earth()),
+        ChannelLaw::earth().over_banks_m(5.0, 1.5, 8.0),
         0.6767888866553644,
         "overbank_depth_m[5,8,1.5]",
     );
@@ -1081,39 +1066,21 @@ fn local_physics_matches_python_reference() {
     }
     close(
         &mut bad,
-        sky::drown_share(0.3, false),
-        0.0006837017003155088,
-        "drown_share[0.3,false]",
-    );
-    close(
-        &mut bad,
-        sky::drown_share(0.3, true),
+        sky::drown_share(0.3),
         0.0,
-        "drown_share[0.3,true]",
+        "drown_share[0.3]",
     );
     close(
         &mut bad,
-        sky::drown_share(1.0, false),
-        0.002858060112317873,
-        "drown_share[1,false]",
-    );
-    close(
-        &mut bad,
-        sky::drown_share(1.0, true),
+        sky::drown_share(1.0),
         9.226343578028207e-8,
-        "drown_share[1,true]",
+        "drown_share[1]",
     );
     close(
         &mut bad,
-        sky::drown_share(3.0, false),
-        0.009035966858508382,
-        "drown_share[3,false]",
-    );
-    close(
-        &mut bad,
-        sky::drown_share(3.0, true),
+        sky::drown_share(3.0),
         0.09840899683634935,
-        "drown_share[3,true]",
+        "drown_share[3]",
     );
     close(
         &mut bad,

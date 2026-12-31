@@ -14,7 +14,7 @@ use crate::physics::quake::{
 use crate::physics::sky::*;
 use crate::physics::{EARTH_DAY_MIN, JULIAN_DAYS};
 use we_checks::{DiceSource, RollKey};
-use we_core::math::{cos, exp, ln, round_to, sqrt, tan, to_rad, PI};
+use we_core::math::{cos, exp, ln, powf, round_to, sqrt, tan, to_rad, PI};
 use we_core::rng::KeyPart;
 
 /// New snow density, kg/m3.
@@ -26,7 +26,7 @@ pub const MIN_SLOPE_DEG: f64 = 0.05;
 /// Keep a main shock while it expects one felt aftershock per this many days.
 pub const MAIN_KEEP_N: f64 = 0.01;
 
-/// Hours of the window of new snow and of flood water: 3 days of 24 h, whatever the length of the world day.
+/// Hours of the window of new snow and of the water in the soil: 3 days of 24 h, whatever the length of the world day.
 pub const WINDOW_H: usize = 72;
 
 /// Sum over the last `span` world days of `days` (oldest first); of the oldest day in part, its share.
@@ -140,7 +140,17 @@ pub fn step_snow(
     melt
 }
 
-/// Step one world day. Empty `hours` -> no events and no state change.
+/// \[NEW\] One world day of the river: the mean heat, C, and all that fell, mm, on the land that feeds it.
+pub fn step_river(state: &mut HazardState, site: &Site, t_c: f64, falls_mm: f64, day_min: i64) {
+    let Some(r) = &site.river else { return };
+    let days = day_min.max(1) as f64 / EARTH_DAY_MIN;
+    let mut basin = state.basin.unwrap_or_else(|| we_planet::Basin::usual(r));
+    state.stage_before = state.stage;
+    state.stage = r.stage(basin.pass(days, finite(t_c), pos(falls_mm), r));
+    state.basin = Some(basin);
+}
+
+/// Step one world day. The river has its day before (`step_river`). Empty `hours` -> no events and no state change.
 #[allow(clippy::too_many_arguments)]
 pub fn step_day(
     state: &mut HazardState,
@@ -192,8 +202,6 @@ pub fn step_day(
     // The first and the last hour with thunder.
     let mut thunder_span: Option<(usize, usize)> = None;
     let (mut snow_day, mut rain_on_snow) = (0.0, 0.0); // snow of the rows inside the window
-    let mut raw_inputs = Vec::with_capacity(n_h);
-    let mut rains = Vec::with_capacity(n_h);
     for (h, row) in hours.rows.iter().enumerate() {
         // The trace of snow in a rain is water here, as it is for the pack below.
         let w = row.to_environ();
@@ -207,7 +215,6 @@ pub fn step_day(
             w.rain_mm,
             pos(row.wind_ms),
         );
-        rains.push(rain);
         // 1. fuels
         for f in Fuel::ALL {
             let m = state.fuel_m(f);
@@ -225,7 +232,6 @@ pub fn step_day(
         let melt = step_snow(&mut snow, &mut state.snow_unseen_mm, row);
         state.swe_mm = snow.swe_mm;
         state.snow_melted = snow.melted;
-        raw_inputs.push(rain + melt);
         state.rain72.push_back(rain + melt);
         while state.rain72.len() > WINDOW_H {
             state.rain72.pop_front();
@@ -423,58 +429,36 @@ pub fn step_day(
             },
         );
     }
-    // 5. flood
-    let inputs = match params.routing_lag_h {
-        Some(lag) if lag > 0.0 => {
-            let (routed, store) = route_linear(&raw_inputs, lag, state.route_store);
-            state.route_store = store;
-            routed
-        }
-        _ => raw_inputs.clone(),
-    };
-    let inputs = &inputs[recent..];
-    let inp: f64 = inputs.iter().sum();
-    let in_prev = window_before(&state.in3, window - 1.0);
-    remember(&mut state.in3, inp, keep);
-    let law = &site.channel;
-    // The window is 3 days of 24 h, so the year of the precipitation is counted in them too.
-    let (stage, bank_ratio) = flood_stage(in_prev + inp, site.precip_mm, JULIAN_DAYS, law);
-    let prev = state.stage;
-    state.stage = stage;
-    if let (Some(q), Some(d_km)) = (site.river_q_m3s, site.river_dist_km) {
-        let over = overbank_depth_m(Some(q), stage, bank_ratio, law);
-        // the lowest ground of the settlement: the edge of its disc nearest to the river, or the bank itself.
-        // How deep it is elsewhere in the settlement is `flood_depth_at`.
-        let above = (d_km - settle_km.max(0.0)).max(0.0)
-            * 1000.0
-            * tan(to_rad(site.slope_deg.max(MIN_SLOPE_DEG)));
-        let depth = over - above;
+    // 5. flood: the river over its banks and over the lowest ground of the settlement, the edge of its disc nearest to the
+    // river. How deep it is elsewhere in the settlement is `flood_depth_at`.
+    if let (Some(r), Some(up_m)) = (&site.river, site.over_river_m) {
+        let law = &site.channel;
+        let over = |stage: f64| law.over_banks_m(r.q_m3s, r.bank, stage);
+        let falls = settle_km.max(0.0) * 1000.0 * tan(to_rad(site.slope_deg.max(MIN_SLOPE_DEG)));
+        let above = (up_m - falls).max(0.0);
+        let (was, now) = (over(state.stage_before), over(state.stage));
+        let depth = now - above;
         if depth > 0.0 {
-            let depths = flood_depths(
-                Some(q),
-                in_prev,
-                inputs,
-                site.precip_mm,
-                above,
-                JULIAN_DAYS,
-                law,
-            );
-            let rise = max_rise(&depths);
-            let mut wettest = 0usize;
-            for (i, &r) in rains.iter().enumerate() {
-                if r > rains[wettest] {
-                    wettest = i;
-                }
-            }
-            let flow = river_speed_ms(q * bank_ratio * stage, q * bank_ratio, law);
+            let came = if was > above {
+                0.0
+            } else {
+                (above - was) / (now - was)
+            };
+            let minute = ((came * day_min as f64) as i64).min(day_min - 1);
+            let rise = ((now - was) * 60.0 / day_min as f64).max(0.0);
+            // Shallow water runs slower than the river beside it, as its depth to the 2/3 (Manning).
+            let full = r.q_m3s * r.bank;
+            let bed = law.geometry(full).depth_m;
+            let flow = river_speed_ms(full * state.stage, full, law)
+                * powf(depth / (bed + now), 2.0 / 3.0);
             let data = HazardKind::Flood {
                 depth_m: round_to(depth, 2),
                 rise_m_h: round_to(rise, 3),
                 fast: flood_fast(rise, depth),
-                onset: prev <= 1.0,
+                onset: was <= above,
                 flow_ms: round_to(flow, 2),
             };
-            out.push("all", hours.minute(wettest, day_min), day_min, true, data);
+            out.push("all", minute, day_min - minute, true, data);
         }
     }
     // 6. landslide / mudflow: the water in the soil brings down the hollows that hold worst; one that went is bare until its
@@ -546,7 +530,7 @@ pub fn step_day(
         ros_max,
         swe: state.swe_mm,
         hn3_cm: hn3,
-        stage,
+        stage: state.stage,
         gust_max,
         thunder_h,
         fuel: state.fuel.clone(),

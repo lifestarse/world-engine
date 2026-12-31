@@ -50,6 +50,8 @@ impl Hist {
             end_cause: None,
             parent: Some(parent),
             cap_since: self.year,
+            since: self.year,
+            dares: power::dares_from(unit(k, u64::from(id), 8)),
         };
         self.states.push(st);
         self.move_prov(p, id, COH_HOME, ev);
@@ -99,6 +101,16 @@ impl Hist {
         let mut pc = vec![0.0; ns0];
         for p in 0..n {
             let o = self.prov[p].owner as usize;
+            if self.state_by_food(o as u32) {
+                let to = self.would_follow(g, p as u32);
+                let pr = &mut self.prov[p];
+                pr.coh += power::rules().follows * (to - pr.coh);
+                if self.states[o].cap == p as u32 {
+                    pr.coh = 1.0;
+                }
+                pc[o] += pr.p * pr.hold.armed * pr.coh * power::rules().arms[pr.tk];
+                continue;
+            }
             let st = &self.states[o];
             let mut t = self.dec(g, st.cap, p as u32) / (1.0 + st.w_s / W_REF);
             if self.prov[p].fa != st.faith {
@@ -114,6 +126,9 @@ impl Hist {
                 let st = &self.states[s];
                 if !st.alive {
                     return 0.0;
+                }
+                if self.state_by_food(s as u32) {
+                    return pc[s];
                 }
                 let a = self.input.armies[self.prov[st.cap as usize].tk] * pc[s]
                     / (1.0 + st.w_s / W_REF);
@@ -135,6 +150,9 @@ impl Hist {
         let mut best: BTreeMap<u32, (f64, u32, u32, u32, f64, f64)> = BTreeMap::new();
         for p in 0..n as u32 {
             let a = self.prov[p as usize].owner;
+            if self.state_by_food(a) {
+                continue;
+            }
             for (q, _, near) in &self.input.adj[p as usize] {
                 let t = self.prov[*q as usize].owner;
                 let sa = &self.states[a as usize];
@@ -152,7 +170,13 @@ impl Hist {
                 let da = g.dkm[sa.cap as usize][p as usize] + near;
                 let dec_a = math::exp(-da / self.input.reach_km[self.prov[sa.cap as usize].tk]);
                 let dec_t = self.dec(g, self.states[t as usize].cap, *q);
-                let r = army[a as usize] * dec_a / (army[t as usize] * dec_t * DEF_BONUS + 1e-300);
+                let r = if self.state_by_food(t) {
+                    let arms = power::rules().arms[self.prov[sa.cap as usize].tk];
+                    let there = self.stands(g, &army, t, *q);
+                    army[a as usize] * dec_a * arms / (there + 1e-300)
+                } else {
+                    army[a as usize] * dec_a / (army[t as usize] * dec_t * DEF_BONUS + 1e-300)
+                };
                 let better = match best.get(&a) {
                     None => true,
                     Some(b) => r > b.0 || (r == b.0 && (*q, p) < (b.2, b.1)),
@@ -162,6 +186,7 @@ impl Hist {
                 }
             }
         }
+        self.quarrels(g, &army, &mut best);
         let mut attempts: Vec<(f64, u32, u32, u32, u32, u32)> = Vec::new();
         for a in 0..ns0 as u32 {
             let st = &self.states[a as usize];
@@ -173,7 +198,8 @@ impl Hist {
                 let Some((r, p, q, t, dec_a, dec_t)) = b else {
                     continue;
                 };
-                if r >= 1.0 && st.s_s > 0.0 && unit(k, u64::from(a), 0) < WAR_P {
+                let by_food = self.state_by_food(a);
+                if by_food || (r >= 1.0 && st.s_s > 0.0 && unit(k, u64::from(a), 0) < WAR_P) {
                     let ra = army[a as usize] / (army[t as usize] + 1e-300);
                     let rd = dec_a / (dec_t + 1e-300);
                     let big = |x: f64| x.max(1.0 / x.max(1e-300));
@@ -195,7 +221,10 @@ impl Hist {
             } else {
                 let ev = st.war_ev.max(0) as u32;
                 match b {
-                    Some((r, p, q, t, _, _)) if r >= 1.0 && unit(k, u64::from(a), 2) >= PEACE_P => {
+                    Some((r, p, q, t, _, _))
+                        if self.state_by_food(a)
+                            || (r >= 1.0 && unit(k, u64::from(a), 2) >= PEACE_P) =>
+                    {
                         attempts.push((r, a, p, q, t, ev))
                     }
                     _ => {
@@ -227,7 +256,14 @@ impl Hist {
             } else {
                 left
             };
+            let by_food = self.state_by_food(a);
+            if by_food {
+                self.feed_host(g, a, q);
+            }
             for s in [a, t] {
+                if self.state_by_food(s) {
+                    continue;
+                }
                 self.states[s as usize].war_cost += WAR_COST;
                 let ps: f64 = self.states[s as usize]
                     .mem
@@ -247,12 +283,16 @@ impl Hist {
             }
             for j in 0..u64::from(steps) {
                 let u = unit(k, u64::from(a), if j == 0 { 1 } else { 16 + j });
+                self.fight(g, a, t, q, power::battle(r, u), 1.0 / f64::from(m));
                 if u < win {
                     let f = self.prov[qi].front + 1;
                     if f >= m {
                         self.prov[qi].occ = -1;
                         self.prov[qi].front = 0;
                         self.take(a, t, q, war_ev, m);
+                        if self.state_by_food(a) {
+                            self.prov[qi].coh = self.would_follow(g, q);
+                        }
                         break;
                     }
                     self.prov[qi].occ = i64::from(a);
@@ -266,6 +306,7 @@ impl Hist {
             }
         }
         // (b) union
+        self.shelters(g, &army);
         let nbr_states = |h: &Hist, a: u32| -> BTreeSet<u32> {
             h.states[a as usize]
                 .mem
@@ -282,6 +323,7 @@ impl Hist {
         for a in 0..ns0 as u32 {
             let sa = &self.states[a as usize];
             if !sa.alive
+                || self.state_by_food(a)
                 || sa.war_t >= 0
                 || used.contains(&a)
                 || unit(k, u64::from(a), 3) >= UNION_P
@@ -328,24 +370,7 @@ impl Hist {
             if t < SEC_BELOW {
                 continue;
             }
-            self.event(
-                EventKind::Union,
-                None,
-                Some(b),
-                vec![
-                    Cause::Target(c),
-                    Cause::Value(army[a as usize]),
-                    Cause::Value(army[b as usize]),
-                    Cause::Value(army[c as usize]),
-                    Cause::Target(a),
-                ],
-            );
-            let mem: Vec<u32> = self.states[a as usize].mem.iter().copied().collect();
-            for q in mem {
-                let ev = self.event(EventKind::Join, Some(q), Some(b), vec![]);
-                self.move_prov(q, b, COH_UNION, ev);
-            }
-            self.end_state(a, EndCause::Union);
+            self.unite(a, b, c, &army);
             used.insert(a);
             used.insert(b);
         }
@@ -353,19 +378,25 @@ impl Hist {
         let mut collapsed: BTreeSet<u32> = BTreeSet::new();
         for sid in 0..ns0 as u32 {
             let st = &self.states[sid as usize];
-            if !(st.alive
-                && st.s_s == 0.0
-                && st.w_s >= W_COLL
-                && st.mem.len() >= 2
-                && unit(k, u64::from(sid), 4) < COLL_P)
-            {
+            let by_food = self.state_by_food(sid);
+            let breaks = if by_food {
+                self.prov[st.cap as usize].hold.unpaid >= power::rules().unpaid_ends
+            } else {
+                st.s_s == 0.0 && st.w_s >= W_COLL && unit(k, u64::from(sid), 4) < COLL_P
+            };
+            let bar = if by_food {
+                power::rules().breaks_up
+            } else {
+                COLL_COH
+            };
+            if !(st.alive && st.mem.len() >= 2 && breaks) {
                 continue;
             }
             let leave: BTreeSet<u32> = st
                 .mem
                 .iter()
                 .copied()
-                .filter(|p| *p != st.cap && self.prov[*p as usize].coh < COLL_COH)
+                .filter(|p| *p != st.cap && self.prov[*p as usize].coh < bar)
                 .collect();
             if leave.is_empty() {
                 continue;
@@ -397,7 +428,12 @@ impl Hist {
         let owner0: Vec<u32> = self.prov.iter().map(|p| p.owner).collect();
         let in_zone = |h: &Hist, p: u32| {
             let pr = &h.prov[p as usize];
-            pr.coh < SEC_BELOW
+            let bar = if h.state_by_food(owner0[p as usize]) {
+                power::rules().breaks_off
+            } else {
+                SEC_BELOW
+            };
+            pr.coh < bar
                 && h.states[owner0[p as usize] as usize].cap != p
                 && !collapsed.contains(&owner0[p as usize])
         };
@@ -407,7 +443,7 @@ impl Hist {
             let pr = &self.prov[q as usize];
             let risk = SEC_P * (SEC_BELOW - pr.coh) / SEC_BELOW;
             let sid = pr.owner;
-            if unit(k, u64::from(q), 5) >= risk
+            if (!self.state_by_food(sid) && unit(k, u64::from(q), 5) >= risk)
                 || gone.contains(&q)
                 || sid != owner0[q as usize]
                 || self.states[sid as usize].cap == q
@@ -421,10 +457,21 @@ impl Hist {
                 (self.dec(g, st.cap, q), Main::Distance),
                 (if pr.fa != st.faith { FAITH_PEN } else { 1.0 }, Main::Faith),
                 (
-                    1.0 - SIZE_PEN * (st.mem.len() as f64 - SIZE_FREE).max(0.0),
+                    if self.state_by_food(sid) {
+                        1.0
+                    } else {
+                        1.0 - SIZE_PEN * (st.mem.len() as f64 - SIZE_FREE).max(0.0)
+                    },
                     Main::Size,
                 ),
-                (1.0 / (1.0 + st.w_s / W_REF), Main::War),
+                (
+                    if self.state_by_food(sid) {
+                        self.tilled(st.cap as usize)
+                    } else {
+                        1.0 / (1.0 + st.w_s / W_REF)
+                    },
+                    Main::War,
+                ),
             ];
             let main = factors
                 .iter()
@@ -469,6 +516,28 @@ impl Hist {
         }
     }
 
+    /// A state puts itself under another out of fear of a third.
+    pub(super) fn unite(&mut self, a: u32, b: u32, c: u32, army: &[f64]) {
+        self.event(
+            EventKind::Union,
+            None,
+            Some(b),
+            vec![
+                Cause::Target(c),
+                Cause::Value(army[a as usize]),
+                Cause::Value(army[b as usize]),
+                Cause::Value(army[c as usize]),
+                Cause::Target(a),
+            ],
+        );
+        let mem: Vec<u32> = self.states[a as usize].mem.iter().copied().collect();
+        for q in mem {
+            let ev = self.event(EventKind::Join, Some(q), Some(b), vec![]);
+            self.move_prov(q, b, COH_UNION, ev);
+        }
+        self.end_state(a, EndCause::Union);
+    }
+
     pub(super) fn take(&mut self, a: u32, t: u32, q: u32, war_ev: u32, m: u32) {
         let ev = self.event(
             EventKind::Take,
@@ -477,6 +546,8 @@ impl Hist {
             vec![Cause::Event(war_ev), Cause::Front(m)],
         );
         self.move_prov(q, a, COH_NEW, ev);
+        let pr = &mut self.prov[q as usize];
+        (pr.was, pr.lost_at) = (i64::from(t), self.year);
         if self.states[t as usize].mem.is_empty() {
             self.end_state(t, EndCause::Conquered);
         } else if self.states[t as usize].cap == q {
@@ -500,6 +571,10 @@ impl Hist {
             }
             let u = unit(k, s as u64, 0);
             let cnt = self.states[s].mem.len();
+            if self.state_by_food(s as u32) {
+                self.name_rule(s);
+                continue;
+            }
             let want = 1 + [3, 8, 20, 50].iter().filter(|x| cnt >= **x).count() as i64;
             let level = self.states[s].level;
             if want != level && u < LEVEL_RISK {
@@ -518,14 +593,40 @@ impl Hist {
         }
     }
 
+    /// From whom a province has another faith this year: its ruler's seat, as far as it follows him, or a neighbour it meets.
+    fn hears_of(&self, k: u64, p: usize) -> Option<usize> {
+        let mut u = unit(k, p as u64, 0);
+        let adj = &self.input.adj[p];
+        let Some(told) = &self.input.told else {
+            let deg = adj.len() as u64;
+            return (u < CONVERT && deg > 0)
+                .then(|| adj[pick(k, p as u64, 1, deg) as usize].0 as usize);
+        };
+        let seat = self.states[self.prov[p].owner as usize].cap as usize;
+        u -= CONVERT * self.input.pace * self.prov[p].coh;
+        if u < 0.0 {
+            return Some(seat);
+        }
+        if self.year <= told.from {
+            return None;
+        }
+        let near = adj.iter().zip(&told.hears[p]).find(|(_, h)| {
+            u -= **h;
+            u < 0.0
+        });
+        near.map(|(q, _)| q.0 as usize)
+    }
+
     pub(super) fn faith(&mut self, k: u64) {
         let old: Vec<i64> = self.prov.iter().map(|p| p.fa).collect();
+        let (parts, of) = match &self.input.told {
+            None => (SCHISM, None),
+            Some(t) if self.year > t.from => (t.parts, Some(i64::from(t.faiths.max(1)))),
+            Some(_) => (0.0, None),
+        };
         for p in 0..self.prov.len() {
-            let u = unit(k, p as u64, 0);
-            let deg = self.input.adj[p].len() as u64;
             let owner = self.prov[p].owner;
-            if u < CONVERT && deg > 0 {
-                let q = self.input.adj[p][pick(k, p as u64, 1, deg) as usize].0 as usize;
+            if let Some(q) = self.hears_of(k, p) {
                 if old[q] != old[p] {
                     self.prov[p].fa = old[q];
                     self.event(
@@ -535,8 +636,12 @@ impl Hist {
                         vec![Cause::Target(q as u32)],
                     );
                 }
-            } else if u > 1.0 - SCHISM {
-                self.prov[p].fa = self.next_faith;
+            } else if unit(k, p as u64, 0) > 1.0 - parts {
+                // A faith that parts from another keeps its number, some times so many as there were.
+                self.prov[p].fa = match of {
+                    Some(n) => old[p].rem_euclid(n) + n * self.next_faith,
+                    None => self.next_faith,
+                };
                 self.next_faith += 1;
                 self.event(EventKind::Schism, Some(p as u32), Some(owner), vec![]);
             }
@@ -677,6 +782,9 @@ impl Hist {
 
     pub(super) fn dec(&self, g: &Geom, cap: u32, q: u32) -> f64 {
         let t = self.prov[cap as usize].tk;
+        if power::holds_in(t) {
+            return power::at_hand(t, g.dr[cap as usize][q as usize] / self.input.kmd);
+        }
         math::exp(-g.dr[cap as usize][q as usize] / self.input.reach_km[t])
     }
 

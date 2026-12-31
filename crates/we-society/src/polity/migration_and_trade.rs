@@ -3,17 +3,26 @@
 use super::states_and_rulers::{BARNS, YEAR_MONTHS};
 use super::*;
 use crate::carriage::{carriage, left_of_worth};
-use crate::geo::{dijkstra, RoadKind};
+use crate::geo::dijkstra;
 use crate::people;
 use we_contracts::keys::SpecKey;
 use we_contracts::polity::NearSite;
 use we_core::id::{CellId, SiteId};
 
-/// \[NEW\] A way between two provinces over which so much of a surplus moves, and what of a load is eaten on it.
+/// \[NEW\] A way between two provinces over which so much of a surplus moves, and the grain, as people-years, that the beasts
+/// eat for a unit of it on the way.
 pub(super) type Edge = (usize, usize, f64, f64);
 
-/// \[A\] What the wares of GOODS weigh against the work in them: salt, iron, cloth, timber.
-const GOODS_AS: [&str; GOODS] = ["salt", "iron", "cloth", "plank"];
+/// \[A\] What the wares of GOODS weigh against the work in them, and kg that a person uses up in a year: salt, iron, cloth,
+/// timber.
+const GOODS_AS: [(&str, f64); GOODS] = [
+    ("salt", 5.0),
+    ("iron", 1.5),
+    ("cloth", 3.0),
+    ("plank", 60.0),
+];
+/// \[A\] Grain that a person eats in a year, kg.
+const GRAIN_KG_Y: f64 = 250.0;
 
 /// \[NEW\] \[A\] The way from a village to the first settlement of its cell, in parts of half the width of the cell
 /// (`Site::lat_lon`).
@@ -172,7 +181,7 @@ impl PolitySim {
     pub(super) fn trade(&mut self, t: &Tech) {
         let np = self.geo.provs.len();
         let demand: Vec<f64> = (0..np).map(|p| self.province_people(p)).collect();
-        let supply: Vec<f64> = (0..np)
+        let mut supply: Vec<f64> = (0..np)
             .map(|p| {
                 let k = self.keeps(p).max(0.0);
                 match self.st.own[p] {
@@ -198,22 +207,21 @@ impl PolitySim {
             }
         };
         let tier = self.tier_now();
-        let edges_of = |spec: &str, food: bool| -> Vec<Edge> {
+        let edges_of = |spec: &str, unit_kg: f64| -> Vec<Edge> {
             let key = SpecKey::new(spec).ok();
             let mut edges = Vec::new();
             for p in 0..np {
                 for (q, days) in self.geo.padj[p].iter().filter(|(q, _)| *q as usize > p) {
+                    let wet = self.geo.straits.get(&(p as u32, *q));
+                    let wet = wet.copied().unwrap_or(0.0);
                     let q = *q as usize;
                     let (left, eaten) = if tier >= TechTier::Industrial {
                         (math::exp(-days.max(0.0) / TRADE_REACH_DAYS), 0.0)
                     } else {
-                        let left = key.as_ref().map_or(0.0, |k| left_of_worth(tier, *days, k));
-                        let eaten = if food {
-                            carriage(tier, *days, 0.0).feed_kg
-                        } else {
-                            0.0
-                        };
-                        (left, eaten.min(1.0))
+                        let left = key.as_ref();
+                        let left = left.map_or(0.0, |k| left_of_worth(tier, *days, wet, k));
+                        let eaten = carriage(tier, *days, wet).feed_kg * unit_kg / GRAIN_KG_Y;
+                        (left, eaten)
                     };
                     let w = access(self.st.own[p], self.st.own[q]) * left;
                     if w > 0.0 {
@@ -223,7 +231,14 @@ impl PolitySim {
             }
             edges
         };
-        let edges = edges_of("grain", true);
+        // [NEW] s04 8.6 goods: salt, iron, cloth and timber move over the same roads with the same rule, each as far as it
+        // is worth its way. The beasts that carry them eat of the grain of those who sell.
+        let ways = GOODS_AS.map(|(spec, kg)| edges_of(spec, kg));
+        let (goods, fodder) = self.goods_solve(&ways, &demand);
+        for (s, f) in supply.iter_mut().zip(fodder) {
+            *s = (*s - f).max(0.0);
+        }
+        let edges = edges_of("grain", GRAIN_KG_Y);
         // Months of stock as people-years.
         let months = |f: fn(&PState) -> f64| -> BTreeMap<u32, f64> {
             self.st
@@ -246,13 +261,10 @@ impl PolitySim {
             sell: months(|s| s.food),
             buy: months(|s| BARNS - s.food),
         };
-        let (net, volume) = self.flow(&edges, &supply, &demand, Some(room));
+        let (net, volume, _) = self.flow(&edges, &supply, &demand, Some(room));
         let market: Vec<f64> = (0..np)
             .map(|p| price_index(demand[p], supply[p] + net[p]))
             .collect();
-        // [NEW] s04 8.6 goods: salt, iron, cloth and timber move over the same roads with the same rule, each as far as it
-        // is worth its way.
-        let goods = self.goods_solve(&GOODS_AS.map(|g| edges_of(g, false)), &demand);
         self.st.goods = goods;
         let mut by_state: BTreeMap<u32, (f64, f64)> = BTreeMap::new();
         for p in 0..np {
@@ -262,12 +274,16 @@ impl PolitySim {
                 e.1 += volume[p];
             }
         }
+        let by_food = self.by_food();
         for (o, (imp, vol)) in by_state {
             let s = &mut self.st.states[o as usize];
             if s.alive && s.p > 0.0 {
                 // The clamp only cuts rounding: the flow kept to the room.
                 s.food = (s.food + YEAR_MONTHS * imp / s.p).clamp(0.0, BARNS);
-                s.treasury += TRADE_DUTY * t.output * 0.5 * vol;
+                // By the law of power a treasury is what lies in the barns of the seat, and the trade brings nothing there.
+                if !by_food {
+                    s.treasury += TRADE_DUTY * t.output * 0.5 * vol;
+                }
             }
         }
         self.st.market = market;
@@ -276,14 +292,17 @@ impl PolitySim {
 
     /// The Jacobi flow of the trade solve: TRADE_ROUNDS rounds over the access-weighted edges.
     /// With a 'room' (grain) what crosses a border in a round is cut to what the seller has in store and the buyer can
-    /// still take in. Returns (net imports, volume moved through) per province.
+    /// still take in, and its fodder is taken out of the load itself. Returns (net imports, volume moved through, grain eaten for
+    /// what was sold) per province.
     pub(super) fn flow(
         &self,
         edges: &[Edge],
         supply: &[f64],
         demand: &[f64],
         mut room: Option<GrainRoom<'_>>,
-    ) -> (Vec<f64>, Vec<f64>) {
+    ) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+        let grain = room.is_some();
+        let mut fodder = vec![0.0f64; supply.len()];
         let np = supply.len();
         let mut net = vec![0.0f64; np];
         let mut volume = vec![0.0f64; np];
@@ -354,8 +373,9 @@ impl PolitySim {
             let mut d = vec![0.0f64; np];
             for (src, dst, m, eaten) in moves {
                 d[src] -= m;
-                // The beasts on the way eat of what they carry.
-                d[dst] += m * (1.0 - eaten);
+                // The beasts on the way eat of the grain they carry.
+                d[dst] += m * if grain { (1.0 - eaten).max(0.0) } else { 1.0 };
+                fodder[src] += m * eaten;
                 volume[src] += m;
                 volume[dst] += m;
             }
@@ -363,7 +383,7 @@ impl PolitySim {
                 net[p] += d[p];
             }
         }
-        (net, volume)
+        (net, volume, fodder)
     }
 
     /// \[NEW\] s04 8.6 goods other than grain, in GOODS order (salt, iron, cloth, timber). Per settlement
@@ -375,7 +395,7 @@ impl PolitySim {
         &self,
         edges: &[Vec<Edge>; GOODS],
         demand: &[f64],
-    ) -> Vec<[f64; GOODS]> {
+    ) -> (Vec<[f64; GOODS]>, Vec<f64>) {
         let np = self.geo.provs.len();
         let iron_ok = if self.cfg.tier >= TechTier::Iron {
             1.0
@@ -399,14 +419,16 @@ impl PolitySim {
             }
         }
         let mut out = vec![[1.0f64; GOODS]; np];
+        let mut fodder = vec![0.0f64; np];
         for g in 0..GOODS {
             let s: Vec<f64> = supply.iter().map(|x| x[g]).collect();
-            let (net, _) = self.flow(&edges[g], &s, demand, None);
+            let (net, _, eaten) = self.flow(&edges[g], &s, demand, None);
             for p in 0..np {
+                fodder[p] += eaten[p];
                 out[p][g] = price_index(demand[p], s[p] + net[p]);
             }
         }
-        out
+        (out, fodder)
     }
 
     /// \[NEW\] Settlement 'i' and those that lie nearest to it on the roads, within so many days of way, the nearest first.
@@ -418,13 +440,14 @@ impl PolitySim {
         };
         let mut roads: BTreeMap<u32, Vec<(u32, f64, f64)>> = BTreeMap::new();
         for r in &geo.roads {
-            let wet = match r.kind {
-                RoadKind::SeaLane | RoadKind::Current => 1.0,
-                RoadKind::Mixed => 0.5,
-                RoadKind::Road | RoadKind::Tunnel => 0.0,
-            };
-            roads.entry(r.a).or_default().push((r.b, r.days, wet));
-            roads.entry(r.b).or_default().push((r.a, r.days, wet));
+            roads
+                .entry(r.a)
+                .or_default()
+                .push((r.b, r.days, r.by_water));
+            roads
+                .entry(r.b)
+                .or_default()
+                .push((r.a, r.days, r.by_water));
         }
         // A village reaches the roads by the first settlement of its cell.
         let walk = |x: &crate::geo::Site| {
@@ -494,12 +517,20 @@ impl PolitySim {
             let x = &geo.sites[j as usize];
             let p = x.prov as usize;
             let people = self.pop(j as usize);
-            let keeps = Self::lives_on(x.ks * self.lift(p));
+            // By the law of power the land gives its whole harvest, and the holder takes his part of it.
+            let dues = self.dues_at(x.prov);
+            let keeps = x.ks * self.lift(p);
+            let keeps = if self.by_food() {
+                keeps * self.st.holds[p].order()
+            } else {
+                self.lives_on(keeps)
+            };
+            let id = |x: &crate::geo::Site| SiteId {
+                cell: CellId(x.cell),
+                nth: x.slot,
+            };
             NearSite {
-                site: SiteId {
-                    cell: CellId(x.cell),
-                    nth: x.slot,
-                },
+                site: id(x),
                 days,
                 by_water: if days > 0.0 {
                     hub(j).map_or(0.0, wet_days) / days
@@ -511,6 +542,8 @@ impl PolitySim {
                 harvest: self.st.yields[p],
                 ores: ores(j),
                 land_km2: geo.provs[p].area_km2 / self.province_people(p).max(1.0),
+                dues: dues.unwrap_or(0.0),
+                seat: dues.map(|_| id(&geo.sites[geo.provs[p].main as usize])),
             }
         };
         found.into_iter().map(card).collect()

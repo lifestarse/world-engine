@@ -868,6 +868,13 @@ fn a_failed_fear_check_without_expected_lethality_is_recorded() {
     assert!(scared > 0);
 }
 
+/// The fear an actor keeps of a flood that is so deep where he is: its small share of drowned.
+fn drown_fear(ev: &HazardEvent, depth_m: f64, land: &hz::Site, s: &Scene, a: ActorId) -> f64 {
+    let x = &s.actors[&a];
+    let p = hz::drowns(ev, depth_m, land, 1440, x.height_m(), x.sheet.mass_kg);
+    we_mind::mind::morale::round3(100.0 * p)
+}
+
 /// w2 3.6: the fear check of a flood is that of the water (depth against the chest, raised by the
 /// flow), not of its small share of drowned; what is stored of a kept head is that small share,
 /// as in the daily pass.
@@ -875,13 +882,15 @@ fn a_failed_fear_check_without_expected_lethality_is_recorded() {
 fn a_flood_frightens_in_a_scene_as_water_not_by_its_drowned() {
     let flood = || HazardKind::Flood {
         depth_m: 1.5,
-        rise_m_h: 0.1,
+        rise_m_h: 5.0,
         fast: false,
         onset: true,
         flow_ms: 1.0,
     };
-    let share =
-        we_mind::mind::morale::round3(100.0 * we_hazards::physics::sky::drown_share(1.5, false));
+    let land = hz::Site::flat(we_planet::Biome::Grassland);
+    let mut one = scene("deep");
+    let a = add(&mut one, 1, 5.0, 5.0);
+    let share = drown_fear(&now_event("flood.d0.0", flood()), 1.5, &land, &one, a);
     assert!(
         share > 0.0 && share < 1.0,
         "{share}: hardly anybody would fail a check against this"
@@ -1104,7 +1113,7 @@ fn a_running_event_does_not_frighten_again_when_another_starts() {
     let rows = |start: i64| {
         let flood = HazardKind::Flood {
             depth_m: 1.5,
-            rise_m_h: 0.1,
+            rise_m_h: 5.0,
             fast: false,
             onset: true,
             flow_ms: 1.0,
@@ -1123,11 +1132,14 @@ fn a_running_event_does_not_frighten_again_when_another_starts() {
                 death: 0.0,
             },
         );
-        let (mut st, mut link) = world_at_site(vec![flood, wave]);
+        let (mut st, mut link) = world_at_site(vec![flood.clone(), wave]);
+        let water = flood;
         let mut s = scene("running_flood");
         s.site = Some(SITE);
-        add(&mut s, 1, 5.0, 5.0);
+        let a = add(&mut s, 1, 5.0, 5.0);
         begin(&mut s, &mut st, &mut link);
+        let land = hz::Site::flat(we_planet::Biome::Grassland);
+        let share = drown_fear(&water, 1.5, &land, &s, a);
         let w = window(&s);
         let ledger = s.hazards.ledger.as_ref().unwrap();
         assert_eq!(
@@ -1145,17 +1157,16 @@ fn a_running_event_does_not_frighten_again_when_another_starts() {
             start >= w.0,
             "the flood strikes only at its start"
         );
-        s.hazards
-            .frights
-            .iter()
+        let rows = (s.hazards.frights.iter())
             .map(|f| (f.person, f.minute - s.minute, f.fear))
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        (rows, share)
     };
-    let old = rows(-60);
+    let old = rows(-60).0;
     assert!(old.is_empty(), "{old:?}");
-    let share =
-        we_mind::mind::morale::round3(100.0 * we_hazards::physics::sky::drown_share(1.5, false));
-    assert_eq!(rows(0), vec![(PersonId(1), 0, share)]);
+    let (now, share) = rows(0);
+    assert!(share > 0.0);
+    assert_eq!(now, vec![(PersonId(1), 0, share)]);
 }
 
 /// Ten moments of 6 s share one ledger minute. Thunder is no announced event, so each of them
@@ -1780,7 +1791,7 @@ fn the_water_of_a_scene_is_that_of_its_place() {
         "flood.d0.0",
         HazardKind::Flood {
             depth_m: 1.5,
-            rise_m_h: 0.1,
+            rise_m_h: 5.0,
             fast: false,
             onset: true,
             flow_ms: 1.0,
@@ -1835,9 +1846,7 @@ fn the_water_of_a_scene_is_that_of_its_place() {
             );
         } else if s.actors[&a].alive {
             wet += 1;
-            let share = we_mind::mind::morale::round3(
-                100.0 * we_hazards::physics::sky::drown_share(depth, false),
-            );
+            let share = drown_fear(&flood, depth, &land, &s, a);
             assert_eq!(
                 rows,
                 if share > 0.0 || shaken {

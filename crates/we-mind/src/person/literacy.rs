@@ -247,7 +247,6 @@ mod tests {
         let langs = vec![LangSkill {
             lang: LangId(1),
             level: LangLevel::Native,
-            accent: None,
         }];
         assert_eq!(
             can_read(TextKind::Book, 10.0, Literacy::Reads, &langs, None),

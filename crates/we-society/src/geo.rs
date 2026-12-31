@@ -58,7 +58,8 @@ pub struct Site {
 }
 
 impl Site {
-    /// \[NEW\] Where the settlement stands: the first of a cell in its centre, the others 0.5..0.8 of the way from there
+    /// \[NEW\] Where the settlement stands: the first of a cell beside its river, over the floods anybody remembers, or in its
+    /// centre where no river runs; the others 0.5..0.8 of the way from there
     /// to the nearest border of the cell, so always on the land of their own cell; the second and third on opposite sides.
     pub fn lat_lon(&self, s: &Surface, seed: u64) -> (f64, f64) {
         let i = self.cell as usize;
@@ -67,7 +68,7 @@ impl Site {
             .map(|j| s.km(i, *j as usize))
             .fold(f64::INFINITY, f64::min);
         if self.slot == 0 || !near.is_finite() {
-            return (s.lat[i], s.lon[i]);
+            return s.stand[i].unwrap_or((s.lat[i], s.lon[i]));
         }
         let r = stream(seed, DOM_SITE);
         let km = 0.5 * near * (0.5 + 0.3 * r.unit(("slot-km", self.cell, self.slot)));
@@ -176,6 +177,8 @@ pub struct Road {
     pub days: f64,
     pub km: f64,
     pub kind: RoadKind,
+    /// \[NEW\] The part of its length that boats go: over the sea, over lakes and along rivers that bear them.
+    pub by_water: f64,
     pub cells: Vec<u32>,
 }
 
@@ -196,6 +199,9 @@ pub struct PolityGeo {
     /// Sorted by neighbour; weight in days. The reach of migration and trade between provinces, not the journey of a
     /// person.
     pub padj: Vec<Vec<(u32, f64)>>,
+    /// \[NEW\] The part of the way between two provinces (a < b) that lies on the sea; without a row there is land between
+    /// them.
+    pub straits: BTreeMap<(u32, u32), f64>,
     pub roads: Vec<Road>,
     pub n_langs: u32,
     /// Faith kind index into FAITH_KINDS per faith.
@@ -204,6 +210,10 @@ pub struct PolityGeo {
     /// \[NEW\] Per settlement: the other species of the planet that can live there beside this one; the engine fills it, for
     /// the grid itself knows of one species.
     pub guests: Vec<Vec<SpeciesId>>,
+    /// \[NEW\] What its people speak and tell in the year the engine drew it for; None = nobody knows how it came to be, and the
+    /// languages and faiths of the provinces are those of the machine tiers.
+    #[serde(default)]
+    pub told: Option<crate::tales::Told>,
 }
 
 #[derive(Copy, Clone, PartialEq)]
@@ -363,7 +373,7 @@ fn cell_board(s: &Surface, sp: &Species, out: Outside, i: usize) -> ([Board; TIE
     for (tier, b) in b.iter_mut().enumerate() {
         if let Some(y) = machine_yield(tier) {
             *b = Board {
-                keeps: area * y * MACHINES_FILL / crate::hist::f0(),
+                keeps: area * y * MACHINES_FILL / crate::hist::f0(tier),
                 most: BY_MACHINES,
             };
         }
@@ -430,6 +440,25 @@ fn machine_land(
             (area * y * f * water * warm * high, true)
         }
     }
+}
+
+/// \[A\] A river of so much water in a year bears loaded boats, km3.
+const BOATS_KM3Y: f64 = 2.0;
+
+/// Whether a load goes by boat from one cell to the next.
+fn boats(s: &Surface, i: usize, j: usize) -> bool {
+    let open = |c: usize| s.sea[c] || s.lake[c];
+    // The upper of two cells on one river has the less water.
+    let along = s.next[i] == j as i32 || s.next[j] == i as i32;
+    let least = [i, j].into_iter().filter(|c| !open(*c));
+    let least = least.map(|c| s.flow_km3y[c]).fold(f64::INFINITY, f64::min);
+    // Between two shores of one water a boat goes along the coast.
+    let shore = || {
+        s.nbr[i]
+            .iter()
+            .any(|k| open(*k as usize) && s.nbr[j].contains(k))
+    };
+    open(i) || open(j) || along && least >= BOATS_KM3Y || shore()
 }
 
 fn travel_factor(s: &Surface, sp: &Species, t: &Tech, i: usize) -> f64 {
@@ -645,7 +674,7 @@ impl PolityGeo {
         let sum_ks = math::sum_neumaier(sites.iter().map(|x| x.ks));
         let m = sites.len();
         // What wars and plagues leave of the people the land keeps.
-        let fill = crate::hist::f0();
+        let fill = crate::hist::f0(tier.index());
         let harmonic: f64 = (0..m).map(|r| math::powf(r as f64 + 1.0, -0.85)).sum();
         let top = if m == 0 {
             0.0
@@ -778,12 +807,14 @@ impl PolityGeo {
                 !s.sea[i]
             }
         };
-        let mut contact: BTreeMap<(u32, u32), f64> = BTreeMap::new();
-        let mut link = |a: i32, b: i32, x: f64| {
+        let mut contact: BTreeMap<(u32, u32), (f64, bool)> = BTreeMap::new();
+        let mut link = |a: i32, b: i32, x: f64, wet: bool| {
             if a >= 0 && b >= 0 && a != b {
                 let key = (a.min(b) as u32, a.max(b) as u32);
-                let e = contact.entry(key).or_insert(f64::INFINITY);
-                *e = e.min(x);
+                let e = contact.entry(key).or_insert((f64::INFINITY, false));
+                if x < e.0 {
+                    *e = (x, wet);
+                }
             }
         };
         for i in 0..n {
@@ -792,7 +823,7 @@ impl PolityGeo {
             }
             for (slot, j) in s.nbr[i].iter().enumerate() {
                 if passable(*j as usize) && i < *j as usize {
-                    link(pcell[i], pcell[*j as usize], w[i][slot]);
+                    link(pcell[i], pcell[*j as usize], w[i][slot], false);
                 }
             }
         }
@@ -827,18 +858,22 @@ impl PolityGeo {
                     };
                     let width = km - step;
                     if other >= 0 && other != sl[i] && width <= limit {
-                        link(sl[i], other, km / t.kmd / t.sea.max(0.03));
+                        link(sl[i], other, km / t.kmd / t.sea.max(0.03), true);
                     }
                 }
             }
         }
         let mut padj: Vec<Vec<(u32, f64)>> = vec![Vec::new(); np];
-        for ((a, b), cw) in &contact {
+        let mut straits = BTreeMap::new();
+        for ((a, b), (cw, wet)) in &contact {
             let (ma, mb) = (
                 sites[provs[*a as usize].main as usize].cell as usize,
                 sites[provs[*b as usize].main as usize].cell as usize,
             );
             let days = s.km(ma, mb) / t.kmd + 2.0 * cw;
+            if *wet {
+                straits.insert((*a, *b), 2.0 * cw / days.max(1e-9));
+            }
             padj[*a as usize].push((*b, days));
             padj[*b as usize].push((*a, days));
         }
@@ -908,10 +943,16 @@ impl PolityGeo {
                 Habitat::Land if seas + 2 >= cells.len() => RoadKind::SeaLane,
                 Habitat::Land => RoadKind::Mixed,
             };
-            let km = cells
-                .windows(2)
-                .map(|p| s.km(p[0] as usize, p[1] as usize))
-                .sum();
+            let (mut km, mut wet_km) = (0.0, 0.0);
+            for p in cells.windows(2) {
+                let (i, j) = (p[0] as usize, p[1] as usize);
+                let d = s.km(i, j);
+                km += d;
+                if boats(s, i, j) {
+                    wet_km += d;
+                }
+            }
+            let by_water = if km > 0.0 { wet_km / km } else { 0.0 };
             sites[a as usize].roads += 1;
             sites[b as usize].roads += 1;
             roads.push(Road {
@@ -920,6 +961,7 @@ impl PolityGeo {
                 days: total,
                 km,
                 kind,
+                by_water,
                 cells,
             });
         }
@@ -979,12 +1021,39 @@ impl PolityGeo {
             pcell,
             provs,
             padj,
+            straits,
             roads,
             n_langs: nl as u32,
             faiths,
             sum_ks,
             guests: Vec::new(),
+            told: None,
         }
+    }
+
+    /// \[NEW\] The kind of a faith, index into [`FAITH_KINDS`]. One that parted from another has its number and some times as
+    /// many as there were (`hist::ToldFaith`).
+    pub fn faith_kind(&self, faith: u32) -> u8 {
+        let n = self.faiths.len() as u32;
+        let known = faith
+            .checked_rem(n)
+            .and_then(|f| self.faiths.get(f as usize));
+        known.copied().unwrap_or(0)
+    }
+
+    /// \[NEW\] The same map with what its people have come to speak and to tell.
+    pub fn telling(&self, told: crate::tales::Told) -> PolityGeo {
+        let mut g = self.clone();
+        for ((pr, lang), faith) in g.provs.iter_mut().zip(&told.lang).zip(&told.faith) {
+            (pr.lang, pr.faith) = (*lang, *faith);
+        }
+        g.n_langs = told.lang.iter().max().map_or(0, |l| l + 1);
+        let kind = |c: &we_contracts::polity::Creed| FAITH_KINDS.iter().position(|k| *k == c.kind);
+        g.faiths = (told.lore.creeds.iter())
+            .map(|c| kind(c).unwrap_or(0) as u8)
+            .collect();
+        g.told = Some(told);
+        g
     }
 
     pub fn has_sites(&self) -> bool {
@@ -1235,7 +1304,8 @@ pub(crate) mod tests {
             );
             assert_eq!(x.lat_lon(&s, 5), (lat, lon));
             if x.slot == 0 {
-                assert_eq!((lat, lon), (s.lat[x.cell as usize], s.lon[x.cell as usize]));
+                let i = x.cell as usize;
+                assert_eq!((lat, lon), s.stand[i].unwrap_or((s.lat[i], s.lon[i])));
             }
         }
     }

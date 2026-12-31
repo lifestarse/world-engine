@@ -8,9 +8,7 @@ pub mod tree;
 
 use crate::tech::{machine_yield, tier_from_rung, Species, CIV_BASE_YIELD, MACHINES_FILL};
 use crate::{stream, DOM_CIV, DOM_CIV_STEP};
-use chronicle::{
-    fade, simulate, Chronicle, CivProfile, Gift, Heritage, SimInput, BIO_EPOCH,
-};
+use chronicle::{fade, simulate, Chronicle, CivProfile, Gift, Heritage, SimInput, BIO_EPOCH};
 use space::SpaceBranch;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -103,9 +101,7 @@ impl CivWorld {
             sea_fraction: c.sea_fraction,
             // Knowledge lives in heads: the kinds of an epoch of life begin with what their hands find, whoever thought
             // before them.
-            minds_from: c
-                .minds_from
-                .map(|y| y.0.max(b.epoch as f64 * BIO_EPOCH)),
+            minds_from: c.minds_from.map(|y| y.0.max(b.epoch as f64 * BIO_EPOCH)),
             life_until: c.life_until.map(|y| y.0),
             metal: stores.metal.clamp(0.0, 1.0),
             fuel: stores.fuel.clamp(0.0, 1.0),
@@ -484,7 +480,8 @@ impl Civ {
         let from = self.world.minds_from?;
         let ch = self.chronicle(0)?;
         let (cap, bio) = self.body(species);
-        let by_hand = |i: &usize| tier_from_rung(tree::rung(ch.masks[*i].0, cap, bio)) < TechTier::Industrial;
+        let by_hand =
+            |i: &usize| tier_from_rung(tree::rung(ch.masks[*i].0, cap, bio)) < TechTier::Industrial;
         // People-years up to every frame.
         let mut lived = vec![0.0];
         // Those of the next epoch of life are others.
@@ -496,7 +493,9 @@ impl Civ {
         }
         let all = lived.last().copied().filter(|a| *a > 0.0)?;
         let want = u.clamp(0.0, 1.0) * all;
-        let i = lived.partition_point(|l| *l < want).clamp(1, lived.len() - 1);
+        let i = lived
+            .partition_point(|l| *l < want)
+            .clamp(1, lived.len() - 1);
         let part = (want - lived[i - 1]) / (lived[i] - lived[i - 1]).max(1e-300);
         let age = math::lerp(ch.years[i - 1], ch.years[i], part.clamp(0.0, 1.0));
         Some((from + age).ceil() as Year)
@@ -564,15 +563,21 @@ impl Civ {
         let told = self.epoch_of(year as f64).and_then(|(e, start)| {
             let c = self.chronicle(e)?;
             let i = c.frame(year as f64 - start);
-            Some((*c.lives.get(i)?, c.finer.get(i).cloned().unwrap_or_default()))
+            Some((
+                *c.lives.get(i)?,
+                c.finer.get(i).cloned().unwrap_or_default(),
+            ))
         });
         let (l, finer) = told.unwrap_or_else(|| {
             let (lv, p) = (tree::levels(known), self.world.profile());
             let level = |t: tree::Track| f64::from(lv[t as usize]);
             let ways = (level(tree::Track::Transport), level(tree::Track::Comms));
-            (chronicle::Living::of(p.mind, p.grown_y, 1.0, 0.0, 1.0, ways), Vec::new())
+            (
+                chronicle::Living::of(p.mind, p.grown_y, 1.0, 0.0, 1.0, ways),
+                Vec::new(),
+            )
         });
-        crafts::Held::of(l.held(known, &finer, people(l.km2), rank), &finer)
+        crafts::Held::of(l.held(known, &finer, people(l.km2), rank), known, &finer)
     }
 
     pub fn rung(&self, species: SpeciesId, year: Year) -> u8 {
@@ -599,7 +604,7 @@ pub fn civ_people(fill: f64, sum_ks: f64, tier: TechTier) -> Option<u64> {
     }
     let y = machine_yield(tier.index())?;
     // `sum_ks` counts the people the land keeps, the table its capacity.
-    let table = sum_ks * crate::hist::f0() / MACHINES_FILL;
+    let table = sum_ks * crate::hist::f0(tier.index()) / MACHINES_FILL;
     Some(math::round_half_even(fill * table / y * CIV_BASE_YIELD).max(0.0) as u64)
 }
 
@@ -1097,7 +1102,7 @@ pub(crate) mod tests {
         assert_eq!((p.mind, p.grown_y), (MindCard::default(), 16.0));
         assert_eq!(civ_people(0.5, 1000.0, TechTier::Medieval), None);
         assert_eq!(civ_people(0.0, 1000.0, TechTier::Medieval), Some(0));
-        let kept = 1000.0 * MACHINES_FILL / crate::hist::f0();
+        let kept = 1000.0 * MACHINES_FILL / crate::hist::f0(TechTier::Industrial.index());
         assert_eq!(civ_people(0.5, kept, TechTier::Industrial), Some(83));
         // A gift is said, then absorbed or forgotten, never both ways.
         let g = vec![Gift {

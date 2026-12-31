@@ -24,7 +24,7 @@ use we_perception::senses::channels;
 use we_perception::senses::light::{self, GestureSize};
 use we_perception::senses::recognize::{recognize, Acquaintance, Familiarity};
 use we_perception::senses::sound::{self, voice_at_ear, VoicePath};
-use we_perception::senses::understand::{heard_text, tokens, FamilyDistance, Repertoire};
+use we_perception::senses::understand::{heard_text, tokens, LangDistance, Repertoire};
 use we_perception::PerceptionConfig;
 use we_sim::senses::reach_between;
 
@@ -105,20 +105,10 @@ pub fn medium_loss_db(s: &Scene, from: ActorId, to: ActorId) -> f64 {
 
 /// The listener catches nothing of the speaker's tongue. Unknown languages are not foreign (`understood`
 /// notes the gap).
-pub fn foreign(spk: &Repertoire, lis: &Repertoire, key: Stream) -> bool {
+pub fn foreign(spk: &Repertoire, lis: &Repertoire, dist: &dyn LangDistance, key: Stream) -> bool {
     !spk.is_empty()
         && !lis.is_empty()
-        && heard_text(
-            "",
-            spk,
-            lis,
-            &FamilyDistance::default(),
-            HearLevel::Words,
-            None,
-            key,
-        )
-        .mode
-            == Understand::Foreign
+        && heard_text("", spk, lis, dist, HearLevel::Words, None, key).mode == Understand::Foreign
 }
 
 /// How words reached a listener.
@@ -357,7 +347,7 @@ pub fn understood(
         "",
         &a.langs,
         &b.langs,
-        &FamilyDistance::default(),
+        &s.told.tongues,
         level,
         None,
         s.key_stream(("understood", speaker, listener, u64::from(s.moment))),
@@ -391,10 +381,11 @@ pub fn take_text(
     text: &str,
     spk: &Repertoire,
     lis: &Repertoire,
+    dist: &dyn LangDistance,
     level: HearLevel,
     key: Stream,
 ) -> (Understand, Option<String>) {
-    let h = heard_text(text, spk, lis, &FamilyDistance::default(), level, None, key);
+    let h = heard_text(text, spk, lis, dist, level, None, key);
     let kept = match h.mode {
         Understand::Full => text.to_string(),
         Understand::Gist => tokens(text).join(" "),
@@ -444,6 +435,7 @@ pub fn take_in(
             text,
             &a.langs,
             &b.langs,
+            &s.told.tongues,
             level,
             s.key_stream(("understood", speaker, listener, u64::from(s.moment))),
         )

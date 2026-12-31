@@ -171,6 +171,11 @@ pub fn columns_of(planet: &Planet) -> cw::PlanetColumns {
             .iter()
             .map(|x| u32::try_from(*x).ok().map(CellId))
             .collect(),
+        stand: we_core::kept::kept("stand", &planet.fingerprint(), || {
+            let on = |i: usize| planet.dry_ground(i as u32);
+            let point = |(lat, lon)| we_core::geo::GeoPoint::new(lat, lon).ok();
+            (0..planet.n_cells()).map(|i| on(i).and_then(point)).collect()
+        }),
         boundary: c
             .boundary
             .as_slice()

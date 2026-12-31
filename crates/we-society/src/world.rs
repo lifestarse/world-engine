@@ -89,7 +89,7 @@ pub struct StateCard {
     pub population: u64,
     pub urban: u64,
     /// \[NEW\] (requests we-sim law) the state's guards: the sum of its settlements' card guards (s04 B.5
-    /// guard = floor(urban x (0.004 + 0.004 x stability))).
+    /// guard = the armed its dues feed; with machines floor(urban x (0.004 + 0.004 x stability))).
     pub guard: u64,
     pub provinces: Vec<u32>,
     pub cells: usize,
@@ -311,8 +311,8 @@ impl PolityWorld {
 
     /// \[NEW\] The kind of a faith ("sky_cult", ...).
     pub fn faith_kind(&self, faith: u32) -> &'static str {
-        crate::geo::FAITH_KINDS
-            [usize::from(self.geo().faiths.get(faith as usize).copied().unwrap_or(0)).min(6)]
+        use crate::geo::FAITH_KINDS;
+        FAITH_KINDS[usize::from(self.geo().faith_kind(faith)).min(FAITH_KINDS.len() - 1)]
     }
 
     /// \[NEW\] The input of the year that the next step simulates; replaces one fed before. 'peek' and 'events_for' of the
@@ -392,13 +392,14 @@ impl PolityWorld {
             urban,
             capital,
             stateless: st.is_none(),
-            border_province: self.border_province(site.prov),
+            border_province: self.border_province(site.prov) || self.sim.was_lost(site.prov),
             tier: self.sim.cfg.tier,
             fire: self.sim.cfg.fire,
             reasons: &site.reasons,
             roads: site.roads,
             food: st.map_or(card::STATELESS_FOOD, |s| s.food),
             stability: st.map_or(card::STATELESS_STABILITY, |s| s.stability),
+            held: self.sim.held(site.prov),
             grain_index: self.sim.grain_index(site.prov),
             iron_index: self.sim.goods_index(site.prov)[1],
             res_salt: r[0],
@@ -441,7 +442,10 @@ impl PolityWorld {
         let urban = sites.iter().map(|i| self.sim.urban_rural(*i).0).sum();
         let guard = sites
             .iter()
-            .map(|i| card::guard_of(self.sim.urban_rural(*i).0, s.stability))
+            .map(|i| {
+                let armed = self.sim.held(g.sites[*i].prov).map(|x| x.0);
+                card::guard_of(self.sim.urban_rural(*i).0, s.stability, armed)
+            })
             .sum();
         let wars = self
             .sim
@@ -878,6 +882,7 @@ impl PolityWorld {
                 cfg: s.cfg,
                 st: s.st,
                 log: s.log,
+                ways: Default::default(),
             },
             now: s.now,
             pinned: s.pinned,
@@ -1070,6 +1075,8 @@ mod tests {
             for s in &mut w.sim.st.states {
                 s.stability = 0.0;
             }
+            // The armed of no land follow their seat.
+            w.sim.st.follow.iter_mut().for_each(|f| *f = 0.0);
             let n = w.sim.st.states.len();
             if w.peek().st.states.len() > n {
                 new = Some(n as u32);

@@ -1237,7 +1237,7 @@ impl<S: EventStore> Engine<S> {
                 .ok_or("open")?,
             wood_m: None,
         };
-        rites::need_over(way, lump, &ground, tool, hands, over)
+        rites::need_over(way, lump.kg(), &ground, tool, hands, over)
     }
 
     /// The key of the rates of digging for the best tool he has with him or that lies at the place; only for the one he

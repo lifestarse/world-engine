@@ -770,6 +770,51 @@ impl Ground {
             self.dead_wood.add(wood);
         }
     }
+    /// \[NEW\] Another ground joins it and is this share of the whole from now on: a mean square metre of both.
+    pub fn mix(&mut self, o: &Ground, share: f64) {
+        let mean = |a: &mut f64, b: f64| *a += (b - *a) * share;
+        for (a, b) in [
+            (&mut self.soil_kg, o.soil_kg),
+            (&mut self.water_mm, o.water_mm),
+            (&mut self.deep_mm, o.deep_mm),
+            (&mut self.mineral_p, o.mineral_p),
+            (&mut self.held_p, o.held_p),
+            (&mut self.free_n, o.free_n),
+            (&mut self.free_p, o.free_p),
+        ] {
+            mean(a, b);
+        }
+        let matter = |a: &mut Matter, b: Matter| {
+            *a = a.times(1.0 - share);
+            a.add(b.times(share));
+        };
+        for (a, b) in [
+            (&mut self.trees, &o.trees),
+            (&mut self.grass, &o.grass),
+            (&mut self.crop, &o.crop),
+        ] {
+            matter(&mut a.leaf, b.leaf);
+            matter(&mut a.root, b.root);
+            matter(&mut a.wood, b.wood);
+            matter(&mut a.spare, b.spare);
+        }
+        matter(&mut self.litter, o.litter);
+        matter(&mut self.dead_wood, o.dead_wood);
+        matter(&mut self.humus, o.humus);
+        matter(&mut self.old_humus, o.old_humus);
+        if self.wild.is_none() {
+            self.wild.clone_from(&o.wild);
+        }
+        for end in o.book.keys() {
+            self.book.entry(*end).or_default();
+        }
+        for (end, a) in &mut self.book {
+            let b = o.book.get(end).copied().unwrap_or_default();
+            mean(&mut a.water_mm, b.water_mm);
+            mean(&mut a.soil_kg, b.soil_kg);
+            matter(&mut a.matter, b.matter);
+        }
+    }
     /// \[NEW\] Its trees are felled on this share of it and lie where they fell.
     pub fn fell_trees(&mut self, share: f64) {
         let (soft, wood) = self.trees.die(share.clamp(0.0, 1.0));

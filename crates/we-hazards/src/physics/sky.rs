@@ -215,29 +215,6 @@ pub fn wind_collapse_legacy(level: u8) -> f64 {
     }
 }
 
-/// River stage of a water input over 3 days: m = max(P, 1)/year_days; bank = 3 m ratio; returns
-/// (input3 / bank, ratio). `year_days` counts the days of that input in the year of `precip_yr_mm`; the
-/// ratio is that of the planet's channel law.
-pub fn flood_stage(
-    input3_mm: f64,
-    precip_yr_mm: f64,
-    year_days: f64,
-    law: &ChannelLaw,
-) -> (f64, f64) {
-    let m = precip_yr_mm.max(1.0) / year_days;
-    let ratio = law.ratio;
-    let bank = 3.0 * m * ratio;
-    (input3_mm / bank, ratio)
-}
-/// Depth above bankfull of a river at a stage: depth(q_bf stage) - depth(q_bf); 0 at stage <= 1.
-pub fn overbank_depth_m(q_mean: Option<f64>, stage: f64, ratio: f64, law: &ChannelLaw) -> f64 {
-    let Some(q) = q_mean else { return 0.0 };
-    if !(stage > 1.0) || !(q > 0.0) {
-        return 0.0;
-    }
-    let qbf = q * ratio;
-    law.geometry(qbf * stage).depth_m - law.geometry(qbf).depth_m
-}
 /// Flow speed at a discharge, m/s: v_bf (q/q_bf)^0.34 (at-a-station exponent, Leopold & Maddock 1953).
 pub fn river_speed_ms(q: f64, q_bf: f64, law: &ChannelLaw) -> f64 {
     if !(q > 0.0) || !(q_bf > 0.0) {
@@ -253,56 +230,13 @@ pub fn river_speed_ms(q: f64, q_bf: f64, law: &ChannelLaw) -> f64 {
 pub fn flood_fast(rise_m_h: f64, depth_m: f64) -> bool {
     rise_m_h >= FAST_RISE_M_H && depth_m >= FAST_DEPTH_M
 }
-/// Drowning share at a flood depth (Jonkman et al. 2008): Phi((ln h - mu)/sigma), fast (1.46, 0.28),
-/// slow (7.60, 2.75); 0 for h <= 0.
-pub fn drown_share(depth_m: f64, fast: bool) -> f64 {
+/// Share who drown of grown people whom the water caught before they were out of it, by its depth (Jonkman et al. 2008, fast
+/// rising water): Phi((ln h - 1.46)/0.28); 0 for h <= 0.
+pub fn drown_share(depth_m: f64) -> f64 {
     if !(depth_m > 0.0) {
         return 0.0;
     }
-    let (mu, s) = if fast { (1.46, 0.28) } else { (7.60, 2.75) };
-    norm_cdf((ln(depth_m) - mu) / s)
-}
-/// Flood depth profile over the day's hours (no routing, upper bound): running total from the two
-/// previous days, one value per hour boundary (n_h + 1 values).
-pub fn flood_depths(
-    q: Option<f64>,
-    in_prev: f64,
-    inputs: &[f64],
-    precip_yr_mm: f64,
-    above_m: f64,
-    year_days: f64,
-    law: &ChannelLaw,
-) -> Vec<f64> {
-    let mut total = in_prev;
-    let mut out = Vec::with_capacity(inputs.len() + 1);
-    for w in std::iter::once(0.0).chain(inputs.iter().copied()) {
-        total += w;
-        let (stage, ratio) = flood_stage(total, precip_yr_mm, year_days, law);
-        out.push((overbank_depth_m(q, stage, ratio, law) - above_m).max(0.0));
-    }
-    out
-}
-/// Largest adjacent increment of a depth profile (0 if none).
-pub fn max_rise(depths: &[f64]) -> f64 {
-    depths.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max)
-}
-/// [NEW] (s10 9.5) Linear-reservoir routing of hourly inputs with lag k hours: out_i = out_{i-1} +
-/// (in_i - out_{i-1}) (1 - exp(-1/k)). Total volume is conserved over a long enough tail.
-pub fn route_linear(inputs: &[f64], lag_h: f64, carry: f64) -> (Vec<f64>, f64) {
-    let a = if lag_h > 0.0 {
-        1.0 - exp(-1.0 / lag_h)
-    } else {
-        1.0
-    };
-    let mut store = carry;
-    let mut out = Vec::with_capacity(inputs.len());
-    for &w in inputs {
-        store += w;
-        let q = store * a;
-        store -= q;
-        out.push(q);
-    }
-    (out, store)
+    norm_cdf((ln(depth_m) - 1.46) / 0.28)
 }
 /// Grain yield loss of a lack of rain (Doorenbos & Kassam 1979; Ky 1.05). The crop lacks only what falls short of
 /// its need: rain above `need_mm` was no use to it, so losing that costs nothing. Where the usual rain is under the
@@ -376,39 +310,23 @@ mod tests {
 
     #[test]
     fn flood() {
-        let yd = 365.25;
         let law = &ChannelLaw::earth();
-        assert_eq!(flood_stage(0.0, 600.0, yd, law).0, 0.0);
-        let r = we_planet::bankfull_ratio(yd);
-        let s = flood_stage(3.0 * 600.0 / yd * r, 600.0, yd, law).0;
-        assert!((s - 1.0).abs() < 1e-6);
-        assert_eq!(overbank_depth_m(Some(50.0), 0.9, r, law), 0.0);
-        assert!(overbank_depth_m(Some(50.0), 2.0, r, law) > 0.0);
-        assert!(drown_share(0.5, true) < drown_share(4.0, true));
-        assert!(drown_share(3.0, false) < drown_share(3.0, true));
+        assert!(drown_share(0.5) < drown_share(4.0));
         for q in [0.5, 50.0, 2000.0] {
-            for st in [1.001, 2.0, 5.0] {
-                let d = overbank_depth_m(Some(q), st, r, law);
-                let e = law.geometry(q * r * st).depth_m - law.geometry(q * r).depth_m;
-                assert!((d - e).abs() < 1e-12);
-            }
-            assert_eq!(overbank_depth_m(Some(q), 1.0, r, law), 0.0);
+            assert_eq!(law.over_banks_m(q, 4.0, 0.9), 0.0);
+            assert_eq!(law.over_banks_m(q, 4.0, 1.0), 0.0);
+            assert!(law.over_banks_m(q, 4.0, 2.0) > 0.0);
         }
-        assert_eq!(overbank_depth_m(None, 3.0, r, law), 0.0);
+        assert_eq!(law.over_banks_m(0.0, 4.0, 3.0), 0.0);
         let g = law.geometry(80.0);
         assert!((river_speed_ms(80.0, 80.0, law) - 80.0 / (g.width_m * g.depth_m)).abs() < 1e-12);
         let ratio = river_speed_ms(160.0, 80.0, law) / river_speed_ms(80.0, 80.0, law);
         assert!((ratio - powf(2.0, 0.34)).abs() < 1e-9);
         assert_eq!(river_speed_ms(0.0, 80.0, law), 0.0);
         assert!((0.26 + 0.40 + we_planet::channel::STATION_SPEED_EXP - 1.0).abs() < 1e-15);
-        // a year of 60 days: a lower bank in the same rain, a wider and slower channel of its own
+        // a year of 60 days: a wider and slower channel of its own
         let short = &ChannelLaw::for_year(60.0);
-        assert!(flood_stage(50.0, 600.0, yd, short).0 > flood_stage(50.0, 600.0, yd, law).0);
         assert!(river_speed_ms(80.0, 80.0, short) < river_speed_ms(80.0, 80.0, law));
-        assert!(
-            overbank_depth_m(Some(50.0), 2.0, short.ratio, short)
-                < overbank_depth_m(Some(50.0), 2.0, r, law)
-        );
     }
 
     #[test]
@@ -436,14 +354,6 @@ mod tests {
         let (median, beta) = crate::local::BuildingClass::Timber.wind_curve();
         assert!((wind_fragility(132.0 * MPH, median, beta) - 0.5).abs() < 1e-12);
         assert!(wind_fragility(152.0 * MPH, median, beta) > 0.95);
-    }
-
-    #[test]
-    fn routing_conserves() {
-        let (out, carry) = route_linear(&[10.0, 0.0, 0.0, 0.0], 2.0, 0.0);
-        let tot: f64 = out.iter().sum::<f64>() + carry;
-        assert!((tot - 10.0).abs() < 1e-12);
-        assert!(out[0] < 10.0);
     }
 
     #[test]

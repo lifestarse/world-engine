@@ -25,8 +25,8 @@ pub use keep::{keep_herd, past_herd, tame_one, too_many, Care, Herders, Kept};
 pub use kinds::Wild;
 pub use ops::{run_step, StepEnv, StepResult};
 pub use tick::{
-    past_field, 
-    beast_step, carry_dung, daily, far_days, offer, sheaves_lost, work_plot, DayWeather, LaOption,
+    beast_step, carry_dung, daily, far_days, leave_field, offer, past_field, sheaves_lost,
+    widen_field, work_plot, DayWeather, LaOption,
 };
 
 use crate::common::*;
@@ -660,6 +660,41 @@ impl Plot {
             self.ground.pull(m2 / whole);
         }
         self.tilled = (self.tilled + m2 / self.area_m2.max(1.0)).min(1.0);
+    }
+    /// \[NEW\] So many square metres of it, as they lie. Nothing is sown on them.
+    pub(super) fn cut_off(&mut self, m2: f64) -> Plot {
+        let m2 = m2.clamp(0.0, self.area_m2);
+        self.area_m2 -= m2;
+        Plot {
+            area_m2: m2,
+            tilled: self.tilled,
+            snow: self.snow.clone(),
+            ground: self.ground.clone(),
+            trodden: self.trodden,
+            green: self.green.clone(),
+            ..Plot::default()
+        }
+    }
+    /// \[NEW\] Ground that nothing is sown on joins it.
+    pub(super) fn join(&mut self, o: &Plot) {
+        let all = self.area_m2 + o.area_m2;
+        if !(o.area_m2 > 0.0) {
+            return;
+        }
+        let share = o.area_m2 / all;
+        self.ground.mix(&o.ground, share);
+        for (a, b) in [
+            (&mut self.tilled, o.tilled),
+            (&mut self.trodden, o.trodden),
+            (&mut self.snow.swe_mm, o.snow.swe_mm),
+        ] {
+            *a += (b - *a) * share;
+        }
+        self.snow.melted |= o.snow.melted;
+        for (a, b) in self.green.iter_mut().zip(&o.green) {
+            *a += (b - *a) * share;
+        }
+        self.area_m2 = all;
     }
     /// A share of the crop dies and rots there.
     pub(super) fn lose_crop(&mut self, share: f64) {

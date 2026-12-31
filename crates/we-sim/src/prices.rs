@@ -64,6 +64,11 @@ fn starch_part() -> f64 {
     })
 }
 
+/// \[NEW\] Food there is when so much of the usual grain grows: the other food is there as ever.
+pub(crate) fn food_left(crop: f64) -> f64 {
+    1.0 - starch_part() * (1.0 - crop)
+}
+
 /// [NEW] Food there is at a price of grain, against what everybody needs (1), and what a kcal of it costs then against the
 /// work in it. At that price people get so much less grain (`grain_elasticity`), other food is there as ever, and by
 /// the same rule the lack of the whole has its price: one harvest is not told in two ways.
@@ -73,7 +78,7 @@ pub(crate) fn food_there(or: &WorldOracles, grain: f64) -> Result<(f64, f64), St
     if !(grain > 0.0) {
         return Ok((1.0, 1.0));
     }
-    let there = 1.0 - starch_part() * (1.0 - math::powf(grain, e));
+    let there = food_left(math::powf(grain, e));
     Ok((there, math::powf(there, 1.0 / e)))
 }
 

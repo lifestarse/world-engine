@@ -4,6 +4,7 @@
 use crate::events::SimEvent;
 use crate::home_goods::FIREWOOD;
 use crate::oracles::WorldOracles;
+use crate::raw::Inputs;
 use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,6 +19,7 @@ use we_core::sched::Lod;
 use we_core::time::{Instant, LocalDay};
 use we_mind::mind::lore::hand;
 use we_mind::person::trades::{self, Ware};
+use we_society::civ::crafts;
 
 const G_PER_KG: f64 = 1000.0;
 /// The shop has at least so many pieces of a ware when its people bring it \[unverified\].
@@ -155,12 +157,7 @@ impl Wares {
 }
 
 /// Like `take`, and tells of every piece who made it and of what; None = nobody of the settlement.
-pub fn take_made(
-    st: &mut WorldState,
-    site: SiteId,
-    spec: &str,
-    count: u32,
-) -> Vec<Option<Made>> {
+pub fn take_made(st: &mut WorldState, site: SiteId, spec: &str, count: u32) -> Vec<Option<Made>> {
     if count > on_sale(st, site, spec) {
         return Vec::new();
     }
@@ -178,7 +175,9 @@ pub fn take_made(
 /// The stuff most of a work goes into; the metal is that which the smiths of the settlement know.
 fn stuff_of(w: &trades::Work, metal: Option<&str>) -> String {
     let parts = w.takes.iter().chain(&w.brings);
-    let most = parts.max_by(|a, b| a.1.total_cmp(b.1)).map(|(s, _)| s.as_str());
+    let most = parts
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map(|(s, _)| s.as_str());
     match (most, metal) {
         (Some("iron"), Some(metal)) => metal.to_string(),
         (stuff, _) => stuff.unwrap_or(w.makes.as_str()).to_string(),
@@ -237,7 +236,8 @@ pub fn shift_done(
     let (ways, metal) = held.map_or((1.0, None), |h| (h.work(&trade), h.metal()));
     let hours = st.people.get(who);
     let hours = hours.map_or(0.0, |p| p.mind.trade_hours(&trade, at.minute().0));
-    let hand = hand(hours) * ways;
+    // Where nobody counts the crafts (industrial, modern) the tables of work hold as they stand.
+    let hand = held.map_or(1.0, |_| hand(hours, crafts::trade_h(&trade)) * ways);
     let works = trades::works(&trade);
     if works.is_empty() {
         if by_till {
@@ -291,12 +291,26 @@ pub fn shift_done(
             let room = (room - held_g(st, site, &w.makes) as f64) / G_PER_KG;
             kg = kg.min(room);
         }
-        kg = crate::raw::win(st, site, &w.makes, kg, false, at);
+        // Who has no ore under his feet works the metal that others smelted.
+        let metal_kg = crate::trade::metal_in(w);
+        let bought = metal_kg > 0.0 && crate::trade::smelts(st, site) == Some(false);
+        if bought {
+            kg = kg.min(crate::trade::metal_there(st, site) / metal_kg);
+        }
+        let from = if bought {
+            Inputs::Bought
+        } else {
+            Inputs::Store
+        };
+        kg = crate::raw::win(st, site, &w.makes, kg, from, at);
         if !(kg * G_PER_KG >= 1.0) {
             continue;
         }
         for (input, per_kg) in &w.takes {
             take_kg(st, site, input, kg * per_kg);
+        }
+        if bought {
+            crate::trade::buy_metal(st, site, kg * metal_kg);
         }
         left -= kg * w.seconds / w.kg / hand;
         let spec = w.makes.as_str();
@@ -384,7 +398,7 @@ pub(crate) fn fill(
         } else if held < level && (fire || !row.fired) && (new || !made.contains(spec)) {
             let used = row.use_kg_day() * people as f64 * days * G_PER_KG;
             let mut more = if new { level } else { used.min(level - held) } / G_PER_KG;
-            more = crate::raw::win(st, site, spec, more, true, at);
+            more = crate::raw::win(st, site, spec, more, Inputs::Country, at);
             put_kg(st, site, spec, more);
         }
     }

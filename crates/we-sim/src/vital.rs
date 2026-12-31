@@ -196,7 +196,6 @@ fn family_key(
 
 /// One generated word of a name.
 fn word(
-    st: &WorldState,
     or: &WorldOracles,
     l: &we_names::Language,
     kind: we_names::NameKind,
@@ -205,7 +204,7 @@ fn word(
 ) -> Result<we_names::NameDraft, we_names::NameError> {
     let mut req = we_names::NameRequest::new(l.id, kind, key);
     req.sex = sex.map(name_sex);
-    Ok(or.names.word_for(st.names.languages(), &req, &[])?.0)
+    Ok(or.names.word_for(&or.speech, &req, &[])?.0)
 }
 
 /// The given name of a relative, looking `depth` generations of namesakes up. Who was named keeps the name he got: the
@@ -232,7 +231,7 @@ fn given_name(
     }
     let req = we_names::NameRequest::person(l.id, we_names::NameKey::person(pid), name_sex(sex))
         .with_variant(variant);
-    let drawn = or.names.word_for(st.names.languages(), &req, &[])?.0;
+    let drawn = or.names.word_for(&or.speech, &req, &[])?.0;
     Ok(match &stored {
         Some(g) if !his(&drawn) => we_names::NameDraft::simple(g, g, drawn.gender),
         _ => drawn,
@@ -317,7 +316,7 @@ fn name_request(
         r.married = true;
         if conv.marriage != we_names::MarriageRule::Keep {
             if let Some(key) = family_key(st, conv.surname, sp) {
-                r.spouse_family = Some(word(st, or, l, we_names::NameKind::Family, key, None)?);
+                r.spouse_family = Some(word(or, l, we_names::NameKind::Family, key, None)?);
             }
         }
     }
@@ -365,10 +364,8 @@ fn site_language(
         return Err(we_names::NameError::Disabled);
     }
     let base = st.sites.get(site).and_then(|s| s.name_lang).unwrap_or(0);
-    or.names.language_in(
-        st.names.languages(),
-        we_names::LanguageId::base(st.lang_seed, base),
-    )
+    or.names
+        .language_in(&or.speech, or.speech.numbered(st.lang_seed, base))
 }
 
 /// \[NEW\] The given names of the living brothers and sisters (children of the same mother, else of the same father),
@@ -399,7 +396,7 @@ pub(crate) fn name_record(
 ) -> Result<(u16, std::sync::Arc<we_names::NameRecord>), we_names::NameError> {
     let lang = site_language(st, or, site)?;
     or.names.person_name_apart(
-        st.names.languages(),
+        &or.speech,
         &name_request(st, or, &lang, pid, sex, true)?,
         &taken_given(st, pid),
     )
@@ -418,7 +415,7 @@ fn rename(st: &mut WorldState, or: &WorldOracles, pid: PersonId) -> Option<SimEv
     let named = site_language(st, or, site).and_then(|lang| {
         let mut req = name_request(st, or, &lang, pid, sex, true)?;
         req.variant = variant;
-        or.names.person_name(st.names.languages(), &req)
+        or.names.person_name(&or.speech, &req)
     });
     match named {
         Ok(rec) if rec.given() == given => {

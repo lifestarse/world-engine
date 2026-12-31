@@ -79,6 +79,8 @@ pub(super) fn seeding_rows(
         in_town: false,
         holder: None,
         land: None,
+        store: None,
+        houses: Vec::new(),
         belongings: Vec::new(),
         point: ScenePoint {
             planet: PlanetRef {
@@ -443,7 +445,12 @@ pub(super) fn known_people_bring_their_occupation_into_the_world() {
         sex: Some(Sex::Male),
         occupation: occupation.map(|o| PropKey::new(o).unwrap()),
         in_town: false,
+        age_years: None,
+        lives_in: None,
+        mother: None,
+        father: None,
     };
+    home.houses.clear();
     home.people = vec![brother(11, Some("weaver")), brother(12, None)];
     let (or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
     let (st, _, _) = populate(seed, &spec, &cfg, &d, &or).unwrap();

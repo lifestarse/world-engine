@@ -245,7 +245,8 @@ fn snow_pack_follows_snow_step() {
             day,
             &d,
         );
-        assert!((st.in3[2] - melt).abs() < 1e-9);
+        let last: f64 = st.rain72.iter().rev().take(24).sum();
+        assert!((last - melt).abs() < 1e-9);
         melted_seen |= st.snow_melted;
         if st.swe_mm == 0.0 {
             break;
@@ -630,17 +631,41 @@ fn thunder_of_the_weather_is_the_thunder_of_the_ledger() {
 
 fn river_site() -> Site {
     let mut s = Site::flat(Biome::Grassland);
-    s.river_q_m3s = Some(20.0);
+    s.river = Some(we_planet::RiverWater {
+        lat: s.lat,
+        lon: s.lon,
+        q_m3s: 20.0,
+        lag_days: 3.0,
+        sinks: 0.3,
+        springs_days: 100.0,
+        fall_mm: 3.0,
+        alike: 1.0,
+        dries: 1.0,
+        mean_mm: 1.0,
+        bank: 5.0,
+        most: 2.0,
+        year_days: 365.25,
+    });
     s.river_dist_km = Some(0.05);
+    s.over_river_m = Some(0.5);
     s.slope_deg = 0.5;
     s
+}
+
+/// The state after days of so much rain, mm, on the land of the river.
+fn after_rains(site: &Site, falls_mm: &[f64]) -> HazardState {
+    let mut st = new_state();
+    for mm in falls_mm {
+        step_river(&mut st, site, 15.0, *mm, 1440);
+    }
+    st
 }
 
 #[test]
 fn storm_and_flood() {
     let s = river_site();
     let t = no_tables();
-    let mut st = new_state();
+    let mut st = after_rains(&s, &[300.0; 3]);
     let d = dice(5);
     let mut evs = Vec::new();
     let wild = HazardHour {
@@ -668,65 +693,41 @@ fn storm_and_flood() {
 }
 
 #[test]
-fn flood_depth_matches_hourly_series() {
+fn a_flood_is_the_river_over_the_ground_of_the_town() {
     let s = river_site();
-    let t = no_tables();
-    let d = dice(5);
-    let mut st = new_state();
-    step(
-        &mut st,
-        &s,
-        &t,
-        &day_of(HazardHour {
-            rain_mm: 10.0,
-            ..hour(15.0, 95.0)
-        }),
-        &MonthClimate::default(),
-        0,
-        &d,
-    );
-    let prev = st.in3[1] + st.in3[2];
-    let hours: Vec<HazardHour> = (0..24)
-        .map(|i| HazardHour {
-            rain_mm: if i == 5 { 200.0 } else { 3.0 },
-            ..hour(15.0, 95.0)
-        })
-        .collect();
-    let evs = step(&mut st, &s, &t, &hours, &MonthClimate::default(), 1, &d);
-    let f = evs
-        .iter()
-        .find(|e| e.data.code() == "flood")
-        .expect("flood");
+    let r = s.river.unwrap();
+    let flood = |st: &mut HazardState| {
+        let calm = day_of(hour(15.0, 60.0));
+        let m = MonthClimate::default();
+        step(st, &s, &no_tables(), &calm, &m, 0, &dice(5))
+            .into_iter()
+            .find(|e| e.data.code() == "flood")
+    };
+    assert!(flood(&mut after_rains(&s, &[3.0; 30])).is_none());
+    let mut rains = vec![3.0; 30];
+    rains.extend([250.0, 250.0]);
+    let mut st = after_rains(&s, &rains);
+    let first = flood(&mut st).expect("flood");
     let HazardKind::Flood {
         depth_m,
         rise_m_h,
-        fast,
+        onset,
         ..
-    } = f.data
+    } = first.data
     else {
         panic!()
     };
-    // the river runs through the settlement: its lowest ground is the bank
-    let above = 0.0;
-    let inputs: Vec<f64> = hours.iter().map(|h| h.rain_mm).collect();
-    let series = flood_depths(
-        Some(20.0),
-        prev,
-        &inputs,
-        s.precip_mm,
-        above,
-        365.25,
-        &s.channel,
-    );
-    assert_eq!(series.len(), 25);
-    assert!((series[24] - depth_m).abs() < 0.006);
-    assert!((max_rise(&series) - rise_m_h).abs() < 6e-4);
-    assert_eq!(fast, flood_fast(rise_m_h, depth_m));
-    assert_eq!(f.minute, 5 * 60);
-    // one-row day rises from the zero point of the two previous days
-    let one = flood_depths(Some(20.0), 0.0, &[500.0], 800.0, 0.0, 365.25, &s.channel);
-    assert_eq!(one[0], 0.0);
-    assert!(max_rise(&one) == one[1]);
+    // the disc of 1 km reaches the river: its lowest ground is the bank
+    let over = |stage: f64| s.channel.over_banks_m(r.q_m3s, r.bank, stage);
+    assert!((depth_m - over(st.stage)).abs() < 0.006);
+    assert!((rise_m_h - (over(st.stage) - over(st.stage_before)) / 24.0).abs() < 6e-4);
+    assert_eq!(onset, st.stage_before <= 1.0);
+    assert_eq!(first.dur_min, 1440 - first.minute);
+    // the days after a flood it runs down
+    for _ in 0..5 {
+        step_river(&mut st, &s, 15.0, 0.0, 1440);
+    }
+    assert!(st.stage < st.stage_before);
 }
 
 #[test]
@@ -736,86 +737,25 @@ fn flood_fast_bounds() {
     assert!(!flood_fast(0.5, 2.0999999999));
 }
 
-#[test]
-fn routing_lowers_the_peak() {
-    let s = river_site();
-    let t = no_tables();
-    let hours: Vec<HazardHour> = (0..24)
-        .map(|i| HazardHour {
-            rain_mm: if i < 2 { 150.0 } else { 0.0 },
-            ..hour(15.0, 95.0)
-        })
-        .collect();
-    let depth = |p: HazardParams| {
-        let mut st = new_state();
-        let ev = step_day(
-            &mut st,
-            &s,
-            &t,
-            &hours.clone().into(),
-            &MonthClimate::default(),
-            0,
-            1440,
-            1.0,
-            &dice(1),
-            &p,
-        );
-        ev.iter()
-            .find_map(|e| {
-                if let HazardKind::Flood { rise_m_h, .. } = e.data {
-                    Some(rise_m_h)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0.0)
-    };
-    let raw = depth(HazardParams::default());
-    let routed = depth(HazardParams {
-        routing_lag_h: Some(12.0),
-        ..HazardParams::default()
-    });
-    assert!(raw > 0.0 && routed < raw, "{raw} {routed}");
-}
-
 /// The windows of 3 days are days of 24 hours, however long the world day is.
 #[test]
 fn windows_are_clock_days_on_any_planet() {
     let s = river_site();
     let t = no_tables();
     let d = dice(5);
-    // the same steady rain and the same clock time in days of 12, 24, 36 and 96 hours: the same stage
-    let stage = |h: usize| {
+    // the same steady rain in days of 12, 24, 36 and 96 hours: nearly the same river
+    let stage = |h: i64| {
         let mut st = new_state();
-        for day in 0..(288 / h) as i64 {
-            let hours = vec![
-                HazardHour {
-                    rain_mm: 2.0,
-                    ..hour(15.0, 95.0)
-                };
-                h
-            ];
-            step_day(
-                &mut st,
-                &s,
-                &t,
-                &hours.into(),
-                &MonthClimate::default(),
-                day,
-                h as i64 * 60,
-                1.0,
-                &d,
-                &HazardParams::default(),
-            );
+        for _ in 0..(2880 / h) {
+            step_river(&mut st, &s, 15.0, 2.0 * h as f64, h * 60);
         }
         st.stage
     };
-    let want = flood_stage(144.0, s.precip_mm, 365.25, &s.channel).0;
-    for h in [12, 24, 36, 96] {
+    for h in [12, 36, 96] {
+        let (got, want) = (stage(h), stage(24));
         assert!(
-            (stage(h) - want).abs() < 1e-9,
-            "a day of {h} h: {} against {want}",
-            stage(h)
+            (got / want - 1.0).abs() < 0.02,
+            "a day of {h} h: {got} against {want}"
         );
     }
     let snow = |h: usize| {
@@ -1174,8 +1114,8 @@ fn site_from_planet() {
     }
     assert!(s.quake_sources.iter().all(|q| q.dist_km <= FAR_KM));
     assert!(s
-        .river_q_m3s
-        .is_none_or(|q| q > 0.0 && s.river_dist_km.is_some()));
+        .river
+        .is_none_or(|r| r.q_m3s > 0.0 && s.river_dist_km.is_some() && s.over_river_m.is_some()));
     assert!(s.quake_sources.iter().all(|q| q.along.abs() <= 1.0));
     assert!(s.g_m_s2 > 5.0 && s.radius_km > 1000.0);
     let t = tables_for(&s, 1440.0);

@@ -292,6 +292,40 @@ impl LanguageTree {
     pub fn node(&self, id: LanguageId) -> Option<&SplitNode> {
         self.nodes.get(&id)
     }
+    /// \[NEW\] The languages of a map whose history is known: a row per language with its family, the row of its parent and
+    /// the centuries it has been apart from it. A row is found again by its number ([`Self::numbered`]).
+    pub fn of_rows(
+        world: we_core::id::WorldSeed,
+        at: Instant,
+        rows: &[(u32, Option<u32>, u16)],
+    ) -> LanguageTree {
+        let id = |n: u32, family: u32| LanguageId {
+            split: n + 1,
+            ..LanguageId::base(world, family * crate::key::FAMILY_SIZE)
+        };
+        let nodes = (0u32..).zip(rows).map(|(n, (family, parent, centuries))| {
+            let parent = parent.map_or(id(0, *family).base_of(), |p| id(p, *family));
+            let node = SplitNode {
+                parent,
+                at,
+                centuries: *centuries,
+                rules: Vec::new(),
+            };
+            (id(n, *family), node)
+        });
+        LanguageTree {
+            nodes: nodes.collect(),
+        }
+    }
+    /// \[NEW\] The language of a number of the map: its row in a tree of rows, else the base language of that number.
+    pub fn numbered(&self, world: we_core::id::WorldSeed, n: u32) -> LanguageId {
+        let row = |id: &&LanguageId| id.split == n + 1 && id.world == world;
+        self.nodes
+            .keys()
+            .find(row)
+            .copied()
+            .unwrap_or(LanguageId::base(world, n))
+    }
     /// True for base languages and known split daughters.
     pub fn contains(&self, id: LanguageId) -> bool {
         id.is_base() || self.nodes.contains_key(&id)

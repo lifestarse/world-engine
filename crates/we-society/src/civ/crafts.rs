@@ -87,11 +87,21 @@ pub struct Held {
     /// Better ways found at the work, by trade, of the best of its crafts; only trades that have any.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub better: BTreeMap<String, u8>,
+    /// The hardest metal the land around works; blades come from there. None = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub land_metal: Option<String>,
+}
+
+/// The hardest metal among these crafts.
+fn metal_of(crafts: KnowMask) -> Option<&'static str> {
+    let known = [(Node::Iron, "iron"), (Node::Bronze, "bronze"), (Node::Copper, "copper")];
+    let of = known.into_iter().find(|(n, _)| crafts & n.bit() != 0);
+    of.map(|(_, metal)| metal)
 }
 
 impl Held {
-    /// `finer` = the better ways by node.
-    pub fn of(crafts: KnowMask, finer: &[u8]) -> Held {
+    /// `known` = the crafts of the whole land, `finer` = their better ways by node.
+    pub fn of(crafts: KnowMask, known: KnowMask, finer: &[u8]) -> Held {
         let ways = |nodes: KnowMask| {
             let of = Node::ALL.iter().filter(|n| nodes & crafts & n.bit() != 0);
             of.filter_map(|n| finer.get(n.index())).max().copied()
@@ -101,14 +111,13 @@ impl Held {
         Held {
             crafts: M(crafts),
             better: better.collect(),
+            land_metal: metal_of(known).map(String::from),
         }
     }
 
-    /// The metal its smiths work, the hardest first; None = they know none.
+    /// The metal its own smiths work; None = they know none.
     pub fn metal(&self) -> Option<&'static str> {
-        let known = [(Node::Iron, "iron"), (Node::Bronze, "bronze"), (Node::Copper, "copper")];
-        let of = known.into_iter().find(|(n, _)| self.crafts.0 & n.bit() != 0);
-        of.map(|(_, metal)| metal)
+        metal_of(self.crafts.0)
     }
 
     /// What the better ways make of the work of a trade, 1 = none.
@@ -128,6 +137,11 @@ mod tests {
             assert!(c.steps > 0 && c.step_h > 0.0 && c.asked_h > 0.0 && c.thing_half_y > 0.0);
         }
         assert_ne!(of_trade("smith") & Node::Iron.bit(), 0);
+        // A village that knows copper in a land of bronze: its own knives are of copper, those it buys of bronze.
+        let copper = Node::Copper.bit() | Node::Firing.bit();
+        let held = Held::of(copper, copper | Node::Bronze.bit(), &[3; 81]);
+        assert_eq!((held.metal(), held.land_metal.as_deref()), (Some("copper"), Some("bronze")));
+        assert!(held.work("potter") > 1.0 && held.work("smith") == 1.0);
         assert_eq!(of_trade("programmer"), 0);
         assert!(trade_h("smith") > trade_h("farmer"));
         let pack = crate::household::HouseholdPack::builtin();

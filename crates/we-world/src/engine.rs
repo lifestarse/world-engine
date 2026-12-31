@@ -176,7 +176,9 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// 27 -> 28 (DECISIONS.md 162 to 165): the planet has hills and salt of the sea, the wild of a site is a stock (`WildSite.now`), field and
 /// herd have holders (`WorldState.holdings`), a settlement holds the crafts of its people (`SiteState.crafts`), a person the hours in each trade
 /// (`MindState.trades`), a made thing its stuff and work (`Item.made`).
-pub const SNAPSHOT_FORMAT: u32 = 28;
+/// 28 -> 29 (DECISIONS.md 169, 170): the hazards of a site hold its river, the height over it and the stage of the day before, the ground
+/// its place beside the river; wares keep their lots by maker, stuff and work.
+pub const SNAPSHOT_FORMAT: u32 = 29;
 
 /// \[NEW\] (DECISIONS 66) The longest span of one `advance` or `run_until_decision`, in standard years. A long skip
 /// keeps the rows of every site and every year in memory until its commit, so its length is bounded; a
@@ -453,6 +455,7 @@ const EMBEDDED_DATA: &[Embedded] = embedded_tables![
     "we-society/data/crafts.json",
     "we-society/data/households/modern.json",
     "we-society/data/households/premodern.json",
+    "we-society/data/tales.json",
 ];
 
 /// The embedded-data stamp of this build (`Versions::data`, ARCHITECTURE.md 10.1): the hash of the

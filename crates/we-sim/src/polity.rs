@@ -18,7 +18,6 @@ use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::time::{Instant, LocalDay, Span};
 use we_core::units::Money;
 use we_mind::agency::queue::WhereLabel;
-use we_mind::person::trades;
 use we_perception::knowledge::{Learn, PersonRef, Provenance, TellerRef, Value};
 
 /// Soldiers per unit (w1 test 28, muster.UNIT_SIZE).
@@ -644,7 +643,7 @@ pub fn leave_service(
 }
 
 /// \[NEW\] Gives `things` to a soldier, only those he does not own already: from the stock of `owner` as far as it goes,
-/// the rest from `Party::World` (made outside the modelled economy). Food comes out of the stores of the country and is
+/// the rest from `Party::World`, the stores of the nameless as far as these go (`trade`). Food comes out of the stores of the country and is
 /// his to eat: nobody gives it back. Nothing for who holds a kit already.
 pub fn issue_kit(
     st: &mut WorldState,
@@ -677,13 +676,13 @@ pub fn issue_kit(
     let site = p.core.site;
     let mut made: Vec<SpecKey> = Vec::new();
     for good in p.econ.stock.lacking(&want) {
-        // What a shop sells comes out of the stores of the nameless, and is not there when they have none.
+        // What the masters make comes out of the stores of the nameless, and is not there when they have none.
         if crate::trade::known(st, site) && store.count(&good) == 0 {
-            let ware = SpecKey::new(good.as_str()).ok();
-            if let Some((spec, row)) = ware.and_then(|k| Some((k, trades::ware(good.as_str())?))) {
+            let piece = crate::handmade::piece_kg(good.as_str());
+            if let Some((spec, piece_kg)) = SpecKey::new(good.as_str()).ok().zip(piece) {
                 made.push(spec.clone());
                 let pieces = made.iter().filter(|s| **s == spec).count() as f64;
-                if crate::trade::held_kg(st, site, &spec) < pieces * row.unit_kg {
+                if crate::trade::held_kg(st, site, &spec) < pieces * piece_kg {
                     made.pop();
                     continue;
                 }
@@ -729,7 +728,7 @@ pub fn issue_kit(
         }
     }
     for spec in made {
-        let kg = trades::ware(spec.as_str()).map_or(0.0, |w| w.unit_kg);
+        let kg = crate::handmade::piece_kg(spec.as_str()).unwrap_or(0.0);
         crate::trade::take_ware(st, site, &spec, kg, false);
     }
     if let Some(p) = st.people.get_mut(pid) {

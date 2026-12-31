@@ -1243,4 +1243,26 @@ mod tests {
         let grains = |s: &Stuff| s.values().map(|x| x.0).sum::<i128>();
         assert_eq!(grains(&left.stuff) + grains(&gained), grains(&tub.stuff));
     }
+
+    /// Wood that went through a burning room is char with a crumb of wood. The laws themselves put it out in the cold, else every hour of
+    /// the years after is worked out alone; and what is cold turns no wood to char.
+    #[test]
+    fn a_flame_on_cold_char_goes_out_and_chars_nothing() {
+        let (book, thing) = shipped();
+        let start = Instant::at_minute(0);
+        let mut wood = Lump::of_spec("firewood", 10.0, Some(287.15), start).unwrap();
+        let dry = Grain::from_kg(wood.dry_kg()).unwrap();
+        let left = dry.part(0.001);
+        wood.stuff.insert("dry_wood".into(), left);
+        wood.stuff.insert("char".into(), dry - left);
+        wood.alight = 0.8;
+        let day = [Cell {
+            until: start + Span(DAY),
+            around: air(287.15, 0.8),
+        }];
+        let (after, _) = run_through(&book, &thing, &wood, start, &day).unwrap();
+        assert_eq!(after.alight, 0.0);
+        let wood_kg = after.of("dry_wood") / wood.of("dry_wood");
+        assert!((wood_kg - 1.0).abs() < 1e-3, "{wood_kg}");
+    }
 }

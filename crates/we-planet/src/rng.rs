@@ -34,6 +34,8 @@ pub mod names {
     pub const RESOURCES: &str = "resources";
     pub const REFINE_WARP: &str = "refine-warp";
     pub const REFINE_DETAIL: &str = "refine-detail";
+    /// The weather of the years whose floods are remembered ([`crate::river_water`]).
+    pub const REMEMBERED: &str = "remembered";
 }
 
 /// The named generation stream of a planet.

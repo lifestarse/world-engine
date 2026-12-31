@@ -692,6 +692,41 @@ pub struct KnownPerson {
     pub age_years: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lives_in: Option<bool>,
+    /// \[NEW\] His parents, when they are people of the same record (`HomeSetup.people` or `HomeSetup.houses`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mother: Option<PersonId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub father: Option<PersonId>,
+}
+
+/// \[NEW\] Somebody under the roof of kin of the genesis head who live apart.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KinMember {
+    /// That of a `KnownPerson` when the genesis head counts him among his own kin.
+    pub person_id: PersonId,
+    /// What he is to the head of this house; "head" = the head himself.
+    pub relation: RelationKey,
+    pub sex: Sex,
+    /// Real years.
+    pub age_years: f64,
+    /// He goes to work, in the trade of the home.
+    pub works: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mother: Option<PersonId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub father: Option<PersonId>,
+}
+
+/// \[NEW\] A house of kin of the genesis head in his settlement, as the lived generations have it (we-society `village`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KinHouse {
+    /// Its part of the field, and of the food laid by, 1 = that of the mean house.
+    pub land: f64,
+    pub store: f64,
+    /// The head first.
+    pub members: Vec<KinMember>,
 }
 
 /// \[NEW\] What is fixed about the head of a genesis home before the home is drawn.
@@ -733,6 +768,12 @@ pub struct HomeSetup {
     /// \[NEW\] The part of the field of the settlement this house has: 1 = that of the mean house. None = nobody counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub land: Option<f64>,
+    /// \[NEW\] The part of the food laid by of the last harvest this house has: 1 = that of the mean house. None = nobody counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<f64>,
+    /// \[NEW\] The houses of the kin who live apart in the same settlement.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub houses: Vec<KinHouse>,
 }
 
 impl Record for HomeSetup {
@@ -1000,6 +1041,9 @@ pub struct PlanetColumns {
     pub flow_km3y: Vec<f64>,
     /// Downstream (flow receiver) cell, None at a sink or on the sea.
     pub next: Vec<Option<CellId>>,
+    /// \[NEW\] Where people build beside the river that leaves the cell: over the floods anybody remembers. None where no river
+    /// does.
+    pub stand: Vec<Option<GeoPoint>>,
     pub boundary: Vec<PlateBoundary>,
     /// Hotspot intensity 0..1.
     pub volcano: Vec<f64>,
@@ -1031,6 +1075,7 @@ impl Record for PlanetColumns {
             self.river.len(),
             self.flow_km3y.len(),
             self.next.len(),
+            self.stand.len(),
             self.boundary.len(),
             self.volcano.len(),
             self.fertile_soil.len(),

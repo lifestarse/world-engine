@@ -152,7 +152,7 @@ impl<S: EventStore> Engine<S> {
         }
         let at = self.st.now.minute().0;
         let key = we_core::rng::Stream::root(self.seed).sub(("said_daily", me, him, at));
-        take_text(kept, &own, &theirs, level, key)
+        take_text(kept, &own, &theirs, &self.or.told.tongues, level, key)
     }
 
     /// \[NEW\] A line said in a scene, for those who are in none: it goes from place to place like a line of the daily mode.

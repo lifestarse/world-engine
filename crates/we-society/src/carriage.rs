@@ -88,10 +88,10 @@ pub fn carriage(tier: TechTier, days: f64, by_water: f64) -> Carriage {
 }
 
 /// What the way leaves of the worth of a thing, 1 at the door to 0 where the way eats all of it.
-pub fn left_of_worth(tier: TechTier, days: f64, spec: &SpecKey) -> f64 {
+pub fn left_of_worth(tier: TechTier, days: f64, by_water: f64, spec: &SpecKey) -> f64 {
     let worth = work_in_kg(spec).unwrap_or(0.0);
     if worth > 0.0 {
-        (1.0 - carriage(tier, days, 0.0).work_s / worth).max(0.0)
+        (1.0 - carriage(tier, days, by_water).work_s / worth).max(0.0)
     } else {
         0.0
     }
@@ -103,8 +103,9 @@ mod tests {
 
     #[test]
     fn dear_things_go_farther_and_water_carries_them() {
-        let left =
-            |days: f64, s: &str| left_of_worth(TechTier::Medieval, days, &SpecKey::new(s).unwrap());
+        let left = |days: f64, s: &str| {
+            left_of_worth(TechTier::Medieval, days, 0.0, &SpecKey::new(s).unwrap())
+        };
         assert_eq!(left(0.0, "grain"), 1.0);
         assert!(left(2.0, "firewood") == 0.0 && left(2.0, "grain") > 0.5);
         assert!(left(30.0, "grain") == 0.0 && left(30.0, "cloth") > 0.9);

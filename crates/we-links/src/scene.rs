@@ -843,6 +843,10 @@ pub struct Scene {
     pub cp_j_kg_k: f64,
     /// It is the time of a meal here: the hearths are lit to cook.
     pub meal_time: bool,
+    /// \[NEW\] What the people of the world speak: how near their languages are to each other.
+    /// Not of the scene, so not kept with it: who loads one gives it back.
+    #[serde(skip)]
+    pub told: std::sync::Arc<we_contracts::polity::Tellings>,
     /// Technology tier of the place (hearths and lights).
     pub tech: we_contracts::genesis::TechTier,
     /// Settlement of the scene (hazard ledger lookups).
@@ -930,6 +934,7 @@ impl Scene {
             r_dry: physics.r_dry,
             cp_j_kg_k: physics.cp_j_kg_k,
             meal_time: false,
+            told: Default::default(),
             tech: we_contracts::genesis::TechTier::DEFAULT,
             site: None,
             place_tags: Default::default(),

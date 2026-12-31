@@ -13,6 +13,7 @@
 //! * `larder`: the food of households and of the market as matter: moving, cooking, eating and keeping it.
 //! * `fires`: the one store of fires and the hearths of the homes; `air`: the air around a person, by place and time;
 //!   `clothes`: what he wears out of what he has.
+//! * `handmade`: how the things are made that people have about them and no shop sells.
 //! * `home_goods`: the things of a home and its pile of wood; `wares`: what the trades make and the shop sells.
 //! * `illness`: first cases, contagion and foul water; `species`: the species of a settlement and the draw among them.
 //! * `care`: who heals, helps, presses, dresses, is woken for it and cries for it, in every mode of the world.
@@ -49,6 +50,7 @@ pub mod fabric;
 pub mod fires;
 pub mod flood;
 pub mod gear;
+mod handmade;
 pub mod hazards;
 pub mod hearing;
 pub mod holdings;

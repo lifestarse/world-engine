@@ -60,6 +60,9 @@ pub struct Round {
     pub ground_s: BTreeMap<String, f64>,
     /// The seconds of its busiest days: who works a ground stays with it through the season in which it asks for little.
     pub peak_s: BTreeMap<String, f64>,
+    /// Hands these grounds have room for; no entry = nobody knows a bound.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub room: BTreeMap<String, f64>,
 }
 
 impl Default for Round {
@@ -68,6 +71,7 @@ impl Default for Round {
             light: EVEN_LIGHT,
             ground_s: BTreeMap::new(),
             peak_s: BTreeMap::new(),
+            room: BTreeMap::new(),
         }
     }
 }
@@ -362,16 +366,27 @@ fn asked(
     // The grounds have told what they take (`ground_took`).
     for (trade, took) in &s.round.ground_s {
         if let Some(a) = out.get_mut(trade) {
+            let room = s.round.room.get(trade).map(|n| n * grown_day_s(s));
+            let took = room.map_or(*took, |most| took.min(most));
             *a = Asked {
-                s: *took,
-                serves_s: *took,
+                s: took,
+                serves_s: took,
                 hands: a.hands,
-                peak_s: s.round.peak_s.get(trade).copied().unwrap_or(0.0),
                 ..Asked::default()
             };
         }
     }
+    for (trade, peak) in &s.round.peak_s {
+        if let Some(a) = out.get_mut(trade) {
+            a.peak_s = *peak;
+        }
+    }
     out
+}
+
+/// Seconds a grown body works in a local day of a site.
+fn grown_day_s(s: &SiteState) -> f64 {
+    work_share(1.0 / 3.0) * f64::from(s.day_min()) * 60.0
 }
 
 /// Whether anybody knows what is asked of a trade: of those of the industrial tiers nobody does, and who has one gives it
@@ -414,7 +429,7 @@ pub(crate) fn lacking_trade(
     }
     let open = open_works(st, s, ids, at);
     let all = asked(st, or, s, ids, &open, at);
-    let day_s = work_share(1.0 / 3.0) * f64::from(s.day_min()) * 60.0;
+    let day_s = grown_day_s(s);
     let here = open.iter().filter_map(|j| {
         let a = all.get(&j.occupation)?;
         Some((unmet(a, day_s), &j.occupation))
@@ -424,18 +439,42 @@ pub(crate) fn lacking_trade(
         .map(|(_, t)| t.clone())
 }
 
-/// What a ground of a trade took of the seconds given to it: tomorrow it is given what it takes, and a little more.
-pub fn ground_took(st: &mut WorldState, site: SiteId, trade: &str, given: f64, left: f64) {
+/// What a ground of a trade took of the seconds given to it in so many days: tomorrow it is given what it takes in a day, and
+/// a little more; if it took all, more with each of these days, up to what the `room` hands it has room for can do.
+pub fn ground_took(
+    st: &mut WorldState,
+    site: SiteId,
+    trade: &str,
+    (given, left): (f64, f64),
+    days: f64,
+    room: Option<f64>,
+) {
+    let (given, left) = (given / days, left / days);
     let took = (given - left).max(0.0);
     let next = if left <= 0.05 * given {
-        given * MORE
+        given * math::powf(MORE, days)
     } else {
         took * A_LITTLE
     };
+    // Each of them looks around: a ground whose hands nobody sent out would never tell that it is ripe.
+    let looks = LOOK_S * crate::holdings::hands_of(st, site, trade).len().max(1) as f64;
     if let Some(s) = st.sites.get_mut(site) {
-        s.round.ground_s.insert(trade.to_string(), next + LOOK_S);
+        s.round.ground_s.insert(trade.to_string(), next + looks);
         let peak = s.round.peak_s.entry(trade.to_string()).or_default();
         *peak = (*peak * (1.0 - FORGOT)).max(given);
+        match room {
+            Some(n) => s.round.room.insert(trade.to_string(), n),
+            None => s.round.room.remove(trade),
+        };
+    }
+}
+
+/// \[NEW\] The busiest days of the years before anybody looked took all the hours of so many hands: they stay with their ground.
+pub fn worked_before(st: &mut WorldState, site: SiteId, trade: &str, hands: f64) {
+    if let Some(s) = st.sites.get_mut(site) {
+        let day_s = grown_day_s(s);
+        let peak = s.round.peak_s.entry(trade.to_string()).or_default();
+        *peak = peak.max(hands * day_s);
     }
 }
 
@@ -486,7 +525,7 @@ fn turns(
     if s.tech >= TechTier::Industrial {
         return None;
     }
-    let day_s = work_share(1.0 / 3.0) * f64::from(s.day_min()) * 60.0;
+    let day_s = grown_day_s(s);
     let (gain, to) = open
         .iter()
         .filter_map(|j| Some((unmet(all.get(&j.occupation)?, day_s), &j.occupation)))
@@ -667,9 +706,9 @@ mod tests {
             let job = st.people.get(me).unwrap().econ.job.as_ref().unwrap();
             job.shift.map_or(0, |h| h.len(s))
         };
-        ground_took(&mut st, site, "farmer", 40_000.0, 0.0);
+        ground_took(&mut st, site, "farmer", (40_000.0, 0.0), 1.0, None);
         let harvest = len(&mut st);
-        ground_took(&mut st, site, "farmer", 40_000.0, 40_000.0);
+        ground_took(&mut st, site, "farmer", (40_000.0, 40_000.0), 1.0, None);
         assert!(len(&mut st) < harvest);
     }
 

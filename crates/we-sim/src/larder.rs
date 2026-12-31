@@ -26,7 +26,7 @@ use we_contracts::scales::{ItemKind, ItemSize, PersonSlot, PlaceSlot};
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
 use we_core::math;
 use we_core::sched::Lod;
-use we_core::time::{Instant, LocalDay, Span, STD_DAY_MINUTES};
+use we_core::time::{Instant, LocalDay, Span, MINUTES_PER_YEAR, STD_DAY_MINUTES};
 use we_core::units::Money;
 use we_mind::person::money::{food_price, grams_for, main_ware, SitePrices};
 use we_mind::person::ties::TieAxis;
@@ -2097,6 +2097,47 @@ pub fn start(st: &mut WorldState, or: &WorldOracles, head: PersonId, at: Instant
             let lot = grown(st, spec, kg, at);
             lay(st, pool, lot.into_iter().collect());
         }
+    }
+}
+
+/// \[NEW\] What a new house has laid by of the last harvest: its part (1 = that of the mean house) of what the barns of the
+/// settlement still hold for so many heads, in grain, no more than it eats in a year. The barns have it no more. Before the
+/// place graph stands a roof is told by the relation.
+pub fn laid_by(st: &mut WorldState, or: &WorldOracles, head: PersonId, part: f64, at: Instant) {
+    let Some(site) = st.people.get(head).map(|h| h.core.site) else {
+        return;
+    };
+    crate::trade::live(st, or, site, at);
+    let Some(s) = st.sites.get(site) else { return };
+    let day_min = s.day_min();
+    let barns = s.around.places.first();
+    let a_head = barns.map_or(0.0, |p| p.barn / p.people.max(1.0));
+    let under = |id: PersonId, p: &Person| {
+        let c = &p.core;
+        let roof = |r| crate::homes::lives_with_head(r, c.lives_in);
+        c.alive
+            && c.site == site
+            && (id == head || c.head == Some(head) && c.relation.is_some_and(roof))
+    };
+    let house = st.people.iter().filter(|(id, p)| under(*id, p));
+    let (n, need) = house.fold((0.0, 0.0), |(n, all), (id, p)| {
+        (n + 1.0, all + table_need(st, id, p, day_min))
+    });
+    let year = MINUTES_PER_YEAR as f64 / f64::from(day_min.max(1));
+    // What lies till the next harvest is the food with the least water: the wet rots in days.
+    let wet = |s: &SpecKey| makeup::water_share(s.as_str());
+    let Some(spec) = market()
+        .sells
+        .keys()
+        .min_by(|a, b| wet(a).total_cmp(&wet(b)))
+    else {
+        return;
+    };
+    let kcal = (a_head * n * part.max(0.0)).min(need * year);
+    let kg = crate::trade::take_food(st, site, kcal) / makeup::kcal_per_kg(spec.as_str());
+    if kg * G_PER_KG >= GRAM {
+        let lot = grown(st, spec, kg, at);
+        lay(st, of(head), lot.into_iter().collect());
     }
 }
 

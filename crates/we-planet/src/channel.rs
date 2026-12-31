@@ -101,6 +101,15 @@ impl ChannelLaw {
         let x = width_m / self.width_k;
         x * x
     }
+    /// \[NEW\] Depth of the water over the banks, m, of a river of mean flow `q_mean`, m3/s, whose bed holds `bank` times that
+    /// flow, when it brings `stage` times what its bed holds; 0 when the bed holds it.
+    pub fn over_banks_m(&self, q_mean: f64, bank: f64, stage: f64) -> f64 {
+        if !(stage > 1.0) || !(q_mean > 0.0) {
+            return 0.0;
+        }
+        let full = q_mean * bank;
+        self.geometry(full * stage).depth_m - self.geometry(full).depth_m
+    }
     /// Mean flow speed at bankfull, m/s.
     pub fn speed(&self, q_bankfull_m3s: f64) -> f64 {
         if !(q_bankfull_m3s > 0.0) {

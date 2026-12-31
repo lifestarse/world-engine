@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::keys::LangId;
+use we_contracts::polity::Tongues;
 use we_contracts::scales::{HearLevel, LangLevel, Understand};
 use we_core::rng::{Domain, Stream};
 
@@ -52,6 +53,16 @@ impl LangDistance for FamilyDistance {
     }
 }
 
+/// \[NEW\] By the part of the words two languages have in common; where nobody knows how they came to be, by the family.
+impl LangDistance for Tongues {
+    fn distance(&self, a: LangId, b: LangId) -> f64 {
+        if self.is_empty() {
+            return FamilyDistance::default().distance(a, b);
+        }
+        1.0 - self.shared(a.0 as u32, b.0 as u32)
+    }
+}
+
 /// Mode when the listener knows the language itself (OWN_MODE \[REG\]).
 pub fn own_mode(l: LangLevel) -> Understand {
     match l {
@@ -63,7 +74,9 @@ pub fn own_mode(l: LangLevel) -> Understand {
 
 /// s08 3.18 `understood(level, dist)`.
 pub fn understood(level: Option<LangLevel>, dist: f64) -> Understand {
-    let Some(l) = level else { return Understand::Foreign };
+    let Some(l) = level else {
+        return Understand::Foreign;
+    };
     if dist <= 0.0 {
         return own_mode(l);
     }
@@ -107,7 +120,9 @@ fn level_in(rep: &Repertoire, l: LangId) -> Option<LangLevel> {
 /// Shared language minimising (max(rank_spk, rank_lis), rank_spk, lang).
 pub fn common_lang(spk: &Repertoire, lis: &Repertoire) -> Option<LangId> {
     spk.iter()
-        .filter_map(|(l, ls)| level_in(lis, *l).map(|ll| ((ls.index().max(ll.index()), ls.index(), *l), *l)))
+        .filter_map(|(l, ls)| {
+            level_in(lis, *l).map(|ll| ((ls.index().max(ll.index()), ls.index(), *l), *l))
+        })
         .min_by(|a, b| a.0.cmp(&b.0))
         .map(|(_, l)| l)
 }
@@ -140,32 +155,67 @@ pub fn tokens(text: &str) -> Vec<String> {
 }
 
 /// s08 3.18 `heard_text`. `seed_key` keys the sampled words (moment, speaker, listener).
-pub fn heard_text(text: &str, spk: &Repertoire, lis: &Repertoire, dist: &dyn LangDistance, level: HearLevel, lang: Option<LangId>, seed_key: Stream) -> HeardText {
+pub fn heard_text(
+    text: &str,
+    spk: &Repertoire,
+    lis: &Repertoire,
+    dist: &dyn LangDistance,
+    level: HearLevel,
+    lang: Option<LangId>,
+    seed_key: Stream,
+) -> HeardText {
     if level != HearLevel::Words {
-        return HeardText { mode: Understand::None, words: Vec::new(), accent: false, lang: None };
+        return HeardText {
+            mode: Understand::None,
+            words: Vec::new(),
+            accent: false,
+            lang: None,
+        };
     }
-    let Some(lang) = lang.or_else(|| common_lang(spk, lis)).or_else(|| spk.first().map(|x| x.0)) else {
-        return HeardText { mode: Understand::Foreign, words: Vec::new(), accent: false, lang: None };
+    let Some(lang) = lang
+        .or_else(|| common_lang(spk, lis))
+        .or_else(|| spk.first().map(|x| x.0))
+    else {
+        return HeardText {
+            mode: Understand::Foreign,
+            words: Vec::new(),
+            accent: false,
+            lang: None,
+        };
     };
     let mode = match level_in(lis, lang) {
         Some(l) => understood(Some(l), 0.0),
         None => {
             let mut ls: Vec<(LangId, LangLevel)> = lis.to_vec();
             ls.sort();
-            ls.iter().map(|(o, l)| understood(Some(*l), dist.distance(lang, *o))).min_by_key(|u| rank(*u)).unwrap_or(Understand::Foreign)
+            ls.iter()
+                .map(|(o, l)| understood(Some(*l), dist.distance(lang, *o)))
+                .min_by_key(|u| rank(*u))
+                .unwrap_or(Understand::Foreign)
         }
     };
-    let accent = level_in(spk, lang).is_some_and(|l| l != LangLevel::Native) && level_in(lis, lang).is_some_and(|l| l <= LangLevel::Daily);
+    let accent = level_in(spk, lang).is_some_and(|l| l != LangLevel::Native)
+        && level_in(lis, lang).is_some_and(|l| l <= LangLevel::Daily);
     let toks = tokens(text);
     let words = match mode {
         Understand::Full => toks,
         Understand::Words => {
             let s = seed_key.domain(D_WORDS);
-            toks.into_iter().enumerate().filter(|(i, t)| s.u64((*i as u64, t.as_str())).is_multiple_of(WORDS_SHARE)).map(|(_, t)| t).take(WORDS_MAX).collect()
+            toks.into_iter()
+                .enumerate()
+                .filter(|(i, t)| s.u64((*i as u64, t.as_str())).is_multiple_of(WORDS_SHARE))
+                .map(|(_, t)| t)
+                .take(WORDS_MAX)
+                .collect()
         }
         _ => Vec::new(),
     };
-    HeardText { mode, words, accent, lang: Some(lang) }
+    HeardText {
+        mode,
+        words,
+        accent,
+        lang: Some(lang),
+    }
 }
 
 #[cfg(test)]
@@ -184,20 +234,97 @@ mod tests {
     fn modes() {
         let d = FamilyDistance::default();
         let native = |l| vec![(l, LangLevel::Native)];
-        assert_eq!(heard_text("hello there", &native(L1), &native(L1), &d, HearLevel::Words, None, s()).mode, Understand::Full);
-        assert_eq!(heard_text("hello", &native(L1), &native(L2), &d, HearLevel::Words, None, s()).mode, Understand::Gist);
-        assert_eq!(heard_text("hello", &native(L1), &native(L9), &d, HearLevel::Words, None, s()).mode, Understand::Foreign);
-        assert_eq!(heard_text("hello", &native(L1), &[(L1, LangLevel::Daily)], &d, HearLevel::Words, None, s()).mode, Understand::Gist);
-        let h = heard_text("hello", &[(L1, LangLevel::Daily)], &native(L1), &d, HearLevel::Words, None, s());
+        assert_eq!(
+            heard_text(
+                "hello there",
+                &native(L1),
+                &native(L1),
+                &d,
+                HearLevel::Words,
+                None,
+                s()
+            )
+            .mode,
+            Understand::Full
+        );
+        assert_eq!(
+            heard_text(
+                "hello",
+                &native(L1),
+                &native(L2),
+                &d,
+                HearLevel::Words,
+                None,
+                s()
+            )
+            .mode,
+            Understand::Gist
+        );
+        assert_eq!(
+            heard_text(
+                "hello",
+                &native(L1),
+                &native(L9),
+                &d,
+                HearLevel::Words,
+                None,
+                s()
+            )
+            .mode,
+            Understand::Foreign
+        );
+        assert_eq!(
+            heard_text(
+                "hello",
+                &native(L1),
+                &[(L1, LangLevel::Daily)],
+                &d,
+                HearLevel::Words,
+                None,
+                s()
+            )
+            .mode,
+            Understand::Gist
+        );
+        let h = heard_text(
+            "hello",
+            &[(L1, LangLevel::Daily)],
+            &native(L1),
+            &d,
+            HearLevel::Words,
+            None,
+            s(),
+        );
         assert_eq!((h.mode, h.accent), (Understand::Full, true));
-        assert_eq!(heard_text("hello", &native(L1), &native(L1), &d, HearLevel::Voice, None, s()).mode, Understand::None);
+        assert_eq!(
+            heard_text(
+                "hello",
+                &native(L1),
+                &native(L1),
+                &d,
+                HearLevel::Voice,
+                None,
+                s()
+            )
+            .mode,
+            Understand::None
+        );
     }
 
     #[test]
     fn partial_words_come_from_the_text() {
         let d = FamilyDistance::default();
-        let text = "the quick brown fox jumps over the lazy dog near the old mill by the river bank today";
-        let h = heard_text(text, &[(L1, LangLevel::Native)], &[(L1, LangLevel::Words)], &d, HearLevel::Words, None, s());
+        let text =
+            "the quick brown fox jumps over the lazy dog near the old mill by the river bank today";
+        let h = heard_text(
+            text,
+            &[(L1, LangLevel::Native)],
+            &[(L1, LangLevel::Words)],
+            &d,
+            HearLevel::Words,
+            None,
+            s(),
+        );
         assert_eq!(h.mode, Understand::Words);
         assert!(h.words.len() <= WORDS_MAX);
         let all = tokens(text);

@@ -97,6 +97,19 @@ pub enum Kin {
     Other,
 }
 
+impl Kin {
+    /// The order in which people of a house are named.
+    pub fn rank(self) -> usize {
+        match self {
+            Kin::Head => 0,
+            Kin::Partner => 1,
+            Kin::Child => 2,
+            Kin::Parent => 3,
+            Kin::Sibling | Kin::Grandchild | Kin::Other => 4,
+        }
+    }
+}
+
 /// The people of one quarter of a settlement and their houses.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Quarter {
@@ -193,6 +206,45 @@ impl Quarter {
             Kin::Grandchild
         } else {
             Kin::Other
+        }
+    }
+
+    /// Everybody under the roof of a house with what he is to its head: the head first, then his partner, the children by age,
+    /// the parents and the others.
+    pub fn table(&self, house: u32) -> Vec<(u32, Kin)> {
+        let members = self.houses.get(house as usize).map(|h| &h.members[..]);
+        let mut rows: Vec<(u32, Kin)> = (members.into_iter().flatten())
+            .map(|m| (*m, self.kin(*m)))
+            .collect();
+        rows.sort_by_key(|(_, k)| k.rank());
+        rows
+    }
+
+    /// The word for what a member is to the head of his house. A child of nobody there is a child of the house.
+    pub fn word(&self, member: u32) -> &'static str {
+        let Some(p) = self.person(member) else {
+            return "acquaintance";
+        };
+        let by_sex = |f, m| if p.sex == Sex::Female { f } else { m };
+        match self.kin(member) {
+            Kin::Head => "head",
+            Kin::Partner => by_sex("wife", "husband"),
+            Kin::Child => by_sex("daughter", "son"),
+            Kin::Parent => by_sex("mother", "father"),
+            Kin::Sibling => by_sex("sister", "brother"),
+            Kin::Grandchild => by_sex("granddaughter", "grandson"),
+            Kin::Other if p.age < KEEPS_HOUSE_Y => by_sex("daughter", "son"),
+            Kin::Other => "cousin",
+        }
+    }
+
+    /// The food a house has laid by against that of the mean house. Where nobody has any all are alike.
+    pub fn stored(&self, house: u32) -> f64 {
+        let live = self.houses.iter().filter(|h| !h.members.is_empty());
+        let (n, all) = live.fold((0.0, 0.0), |(n, all), h| (n + 1.0, all + h.store));
+        match self.houses.get(house as usize) {
+            Some(h) if all > 0.0 => h.store * n / all,
+            _ => 1.0,
         }
     }
 
@@ -790,8 +842,13 @@ mod tests {
                 .map(|h| q.houses[*h as usize].members.len())
                 .sum();
             assert_eq!(housed, here.len());
+            let stored: f64 = row.iter().map(|h| q.stored(*h)).sum();
+            assert!((stored / row.len() as f64 - 1.0).abs() < 1e-9);
             for h in &row {
                 let house = &q.houses[*h as usize];
+                let table = q.table(*h);
+                assert_eq!((table[0].0, q.word(house.head)), (house.head, "head"));
+                assert_eq!(table.len(), house.members.len());
                 assert!(house.members.contains(&house.head));
                 assert!(q.people[house.head as usize].age >= KEEPS_HOUSE_Y);
                 assert!(house.land >= 0.0 && (0.0..=STORE_Y).contains(&house.store));

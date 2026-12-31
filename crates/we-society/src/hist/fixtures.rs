@@ -24,6 +24,7 @@ fn base(n: usize, adj: Vec<Vec<(u32, f64, f64)>>, seed: u64) -> HistInput {
         tech0: 3,
         changes: Vec::new(),
         shocks: Vec::new(),
+        told: None,
     }
 }
 

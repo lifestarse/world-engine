@@ -1,8 +1,8 @@
-//! Continuous state history (s04 part A, model "proto6-2"): a yearly, province-level, fully
-//! deterministic model of people, treasury and internal warfare (Turchin 2003, Historical Dynamics, ch. 7;
-//! Turchin & Korotayev 2006 - attribution provisional as in the spec), the germs of every
-//! province (`crate::plague`), wars by a ratio contest-success function (Tullock 1980;
-//! Hirshleifer 1989), unions, collapses, secessions, rulers, faith and kinship drift.
+//! Continuous state history (s04 part A): a yearly, province-level, fully deterministic model of people and of the germs of
+//! every province (`crate::plague`), of who feeds the armed and whom they obey (`crate::power`, `holding`), of wars by a ratio
+//! contest-success function (Tullock 1980; Hirshleifer 1989), unions, collapses, secessions, rulers, faith and kinship drift.
+//! An age of machines keeps its old tables: treasury and internal warfare after Turchin 2003, Historical Dynamics, ch. 7
+//! (attribution provisional as in the spec), and the army and reach of its tier.
 //!
 //! Every draw is addressed by (yearly stream key, entity, channel): no draw depends on iteration order.
 //! \[NEW\] (s04 8.2) the model steps without a fixed window. How many live follows from food: the land of a province keeps so
@@ -10,7 +10,8 @@
 //! takes from the harvest and kills. No series and no table says how many there are.
 
 use crate::plague::{self, Plague};
-use crate::rngx::{key, mix, pick, unit};
+use crate::power::{self, Hold};
+use crate::rngx::{key, mix, normal, pick, unit};
 use crate::tech::TIERS;
 use crate::{people, DOM_HIST};
 use serde::{Deserialize, Serialize};
@@ -20,7 +21,7 @@ use we_core::canon::{hash128_chain, Hash128};
 use we_core::math;
 
 pub type Year = i64;
-pub const VERSION: &str = "proto7-1";
+pub const VERSION: &str = "proto8-2";
 pub const WINDOW: Year = 1000;
 pub const NOEND: Year = Year::MIN;
 
@@ -147,6 +148,23 @@ pub struct HistInput {
     /// Sorted (year, tier) after start.
     pub changes: Vec<(Year, usize)>,
     pub shocks: Vec<(Year, ShockKind)>,
+    /// \[NEW\] What the people of the provinces tell; None = nobody knows, and the older rule holds.
+    pub told: Option<ToldFaith>,
+}
+
+/// \[NEW\] The faiths of the provinces as they were told by `crate::tales`, and how they go on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToldFaith {
+    /// Per province.
+    pub faith: Vec<u32>,
+    /// How many faiths there are: a faith that parts from another has its number and some times so many.
+    pub faiths: u32,
+    /// The year they were told in: what neighbours hear of each other is in them till then.
+    pub from: Year,
+    /// Per province and neighbour (as `adj`): the part of a year in which the neighbour's faith is taken over.
+    pub hears: Vec<Vec<f64>>,
+    /// The same for a faith of its own.
+    pub parts: f64,
 }
 
 /// One state (never reused; the initial states have id == province id).
@@ -182,6 +200,9 @@ pub struct HState {
     /// \[NEW\] the initial states of 'start' get start - 20, i.e. a fully grown capital (as B.4 genesis).
     #[serde(default)]
     pub cap_since: Year,
+    /// \[NEW\] The year its ruler came to rule, and the ratio of forces from which this one dares a war.
+    pub since: Year,
+    pub dares: f64,
 }
 
 /// Per-province state.
@@ -206,11 +227,17 @@ pub struct HProv {
     pub war_loss: f64,
     pub shock: f64,
     pub base: f64,
+    /// \[NEW\] Its armed, their barns and its robbers.
+    pub hold: Hold,
+    /// \[NEW\] Who lost it last, and when.
+    pub was: i64,
+    pub lost_at: Year,
 }
 
 struct Tables {
     mort: Vec<f64>,
-    f0: f64,
+    /// People against those the land keeps: by the law of power, and in an age of machines.
+    f0: [f64; 2],
 }
 
 /// What disorder `w` leaves of the land, of K_MAX.
@@ -270,17 +297,29 @@ fn tables() -> &'static Tables {
                 acc.push(p);
             }
         }
+        let mean = |v: &[f64]| math::round_to(math::sum_neumaier(v.iter().copied()) / 1000.0, 9);
+        let machines = mean(&acc);
+        acc.clear();
+        let (mut p, mut hold) = (0.5, Hold::settled());
+        for year in 1..=2000 {
+            let won = people::fed_on(p, 1.0, FREE_LAND, hold.order());
+            let y = hold.live(won, 0.0, 0.0, 0.0, 1.0);
+            p *= people::growth(y.fed, 1.0) * y.spared;
+            if year > 1000 {
+                acc.push(p);
+            }
+        }
         Tables {
             mort,
-            f0: math::round_to(math::sum_neumaier(acc.iter().copied()) / 1000.0, 9),
+            f0: [mean(&acc), machines],
         }
     })
 }
 
 /// People of one province that nobody attacks and no plague visits, against those its land keeps, on the mean of a thousand
-/// years: its own disorder holds it under them.
-pub fn f0() -> f64 {
-    tables().f0
+/// years, by the ways of a tier: its own armed and its own disorder hold it under them.
+pub fn f0(tier: usize) -> f64 {
+    tables().f0[usize::from(!power::holds_in(tier))]
 }
 
 const STREAMS: [&str; 6] = ["demo", "politics", "rule", "faith", "kin", "chron"];
@@ -422,9 +461,10 @@ pub fn params() -> BTreeMap<&'static str, f64> {
 /// BLAKE2b-64 of VERSION and the table of parameters, 16 hex digits.
 pub fn params_hash() -> String {
     let table = we_core::canon::to_canon_string(&params()).unwrap_or_default();
+    let power = include_str!("../data/power.json");
     format!(
         "{:016x}",
-        we_core::canon::blake2b64(format!("{VERSION}{table}").as_bytes())
+        we_core::canon::blake2b64(format!("{VERSION}{table}{power}").as_bytes())
     )
 }
 
@@ -501,5 +541,7 @@ pub mod fixtures;
 mod tests;
 
 mod yearly_run;
+
+mod holding;
 
 mod politics;

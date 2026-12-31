@@ -41,6 +41,8 @@ pub struct CardInput<'a> {
     pub food: f64,
     /// 0..1.
     pub stability: f64,
+    /// \[NEW\] The armed and the robbers of the province for each head, where the law of power says them (`crate::power`).
+    pub held: Option<(f64, f64)>,
     /// \[NEW\] s04 8.6: the province grain price index of the trade solve (1 = normal).
     pub grain_index: f64,
     /// \[NEW\] s04 8.6: the province price index of iron (1 = normal).
@@ -152,7 +154,13 @@ pub fn card(i: &CardInput<'_>) -> SettlementCard {
     };
     let walls = i.tier >= TechTier::Bronze
         && (i.capital
-            || (i.urban >= 5000 && (i.border_province || rngx::unit(k, u64::from(i.id), 5) < 0.5)));
+            || (i.urban >= 5000
+                && (i.border_province
+                    || i.held.is_none() && rngx::unit(k, u64::from(i.id), 5) < 0.5)));
+    let order = match i.held {
+        Some((_, robbers)) => 1000.0 * DEEDS_Y * robbers.max(0.0),
+        None => (1.2 + 0.9 * math::log10((i.urban as f64).max(10.0))) * (1.5 - stability),
+    };
     let authority = if i.stateless {
         Authority::Elders
     } else if i.capital {
@@ -170,11 +178,8 @@ pub fn card(i: &CardInput<'_>) -> SettlementCard {
         crafts,
         market,
         walls,
-        guard: guard_of(i.urban, stability),
-        crime_per_1000_y: ((1.2 + 0.9 * math::log10((i.urban as f64).max(10.0)))
-            * (1.5 - stability)
-            * (0.7 + 0.25 * sc))
-            .clamp(0.2, 40.0),
+        guard: guard_of(i.urban, stability, i.held.map(|x| x.0)),
+        crime_per_1000_y: (order * (0.7 + 0.25 * sc)).clamp(0.2, 40.0),
         authority,
         roads: i.roads,
         port: i
@@ -184,8 +189,15 @@ pub fn card(i: &CardInput<'_>) -> SettlementCard {
     }
 }
 
-/// Guards of a settlement (s04 B.5): floor(urban x (0.004 + 0.004 x stability)), stability clamped to 0..1.
-pub fn guard_of(urban: u64, stability: f64) -> u64 {
+/// \[A\] Deeds a year of one who lives by robbing that people get to know of.
+const DEEDS_Y: f64 = 1.0;
+
+/// Guards of a settlement: the armed that its dues feed (`armed`, for each head), one at least where there are any people of
+/// the town; with machines floor(urban x (0.004 + 0.004 x stability)) of s04 B.5, stability clamped to 0..1.
+pub fn guard_of(urban: u64, stability: f64, armed: Option<f64>) -> u64 {
+    if let Some(a) = armed {
+        return (urban as f64 * a.max(0.0)).round() as u64;
+    }
     let s = if stability.is_finite() {
         stability.clamp(0.0, 1.0)
     } else {
@@ -212,6 +224,7 @@ mod tests {
             roads: 3,
             food: 4.0,
             stability: 0.6,
+            held: None,
             grain_index: 1.0,
             iron_index: 1.0,
             res_salt: 0.5,
@@ -257,6 +270,15 @@ mod tests {
             .authority,
             Authority::Elders
         );
+        // By the law of power the guard is what the dues feed, and the robbers make the crime.
+        let held = |armed, robbers| {
+            card(&CardInput {
+                held: Some((armed, robbers)),
+                ..input(12_000)
+            })
+        };
+        assert_eq!(held(0.02, 0.004).guard, 240);
+        assert!(held(0.02, 0.01).crime_per_1000_y > held(0.02, 0.004).crime_per_1000_y);
         assert!(!card(&CardInput {
             fire: false,
             ..input(12_000)

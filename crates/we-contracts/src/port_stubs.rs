@@ -143,6 +143,7 @@ impl PlanetHandle for ToyPlanet {
             next: (0..n)
                 .map(|i| land[i].then(|| CellId(((i + 1) % n) as u32)))
                 .collect(),
+            stand: vec![None; n],
             boundary: vec![PlateBoundary::None; n],
             volcano: vec![0.0; n],
             fertile_soil: (0..n).map(|i| on(i, 0.6)).collect(),
@@ -818,12 +819,16 @@ impl Society for ToySociety {
                 in_town: false,
                 age_years: None,
                 lives_in: None,
+                mother: None,
+                father: None,
             }],
             belongings: vec![GoodId::new("knife").unwrap()],
             point,
             in_town: false,
             holder: None,
             land: None,
+            store: None,
+            houses: Vec::new(),
         };
         let lore = MapLore {
             species: Some(species.species_id),

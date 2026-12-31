@@ -330,6 +330,8 @@ struct FestDef {
     days: [u32; 2],
     acts: Vec<String>,
     kinds: Vec<String>,
+    /// \[NEW\] The things nobody can explain that it is kept for (`we_society/data/tales.json`).
+    of: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -346,6 +348,16 @@ struct FormSpace {
     act_steps: BTreeMap<String, ActStepDef>,
     passages: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     sacred_kinds: BTreeMap<String, Vec<String>>,
+    /// \[NEW\] The ways of burial that bring the dead to the power that has them.
+    dead_go_to: BTreeMap<String, Vec<String>>,
+}
+
+/// \[NEW\] What the people of a place tell and meet, and whether they keep one who knows the rites.
+#[derive(Copy, Clone, Debug)]
+pub struct Believes<'a> {
+    pub creed: &'a we_contracts::polity::Creed,
+    pub met: &'a BTreeMap<String, f64>,
+    pub priest: bool,
 }
 
 static FORMS: OnceLock<Option<FormSpace>> = OnceLock::new();

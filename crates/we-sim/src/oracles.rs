@@ -751,6 +751,10 @@ pub struct WorldOracles {
     pub roads: Option<Arc<dyn RoadOracle>>,
     /// The names generator (person names of the newborn and of materialised residents) \[NEW\].
     pub names: Arc<we_names::NameService>,
+    /// \[NEW\] What the people of the map speak and tell; empty = nobody knows how it came to be.
+    pub told: Arc<we_contracts::polity::Tellings>,
+    /// \[NEW\] The languages of `told` as the names are made of them (`with_told`).
+    pub speech: Arc<we_names::LanguageTree>,
     pub judge: we_checks::Judge,
     pub mind: we_mind::MindConfig,
     pub body: we_body::params::BodyParams,
@@ -777,6 +781,8 @@ impl WorldOracles {
             bare: BarePlace::default(),
             roads: None,
             names: Arc::new(we_names::NameService::default_service()),
+            told: Arc::default(),
+            speech: Arc::default(),
             judge: we_checks::Judge::standard(),
             mind: we_mind::MindConfig::default(),
             body: we_body::params::BodyParams::default(),

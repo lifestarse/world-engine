@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use we_contracts::control::CustodyView;
 use we_contracts::effect::{Effect, FoodAt, ObligationOp, OffenceKind, Party, Taken};
 use we_contracts::items::ItemAt;
-use we_contracts::keys::{FactId, GoodId, ObligationId, PolityId};
+use we_contracts::keys::{FactId, GoodId, ObligationId, PolityId, SpecKey, SpeciesId};
 use we_contracts::scales::{
     ItemState, MemorySource, PersonSlot, PlaceSlot, SentenceKind, TieScale,
 };
@@ -541,11 +541,8 @@ pub fn next_due(
         .iter()
         .filter(|c| !c.closed && c.site == site)
         .flat_map(|c| {
-            let way = st
-                .people
-                .get(c.raw.actor)
-                .and_then(to_be_found)
-                .and_then(|there| guard_delay(st, or, site, there));
+            let way =
+                to_be_taken(st, c.raw.actor).and_then(|there| guard_delay(st, or, site, there));
             c.steps
                 .iter()
                 .filter(|s| !c.done.contains(&s.kind))
@@ -1564,6 +1561,79 @@ fn to_be_found(p: &Person) -> Option<SiteId> {
     (p.core.alive && !p.on_road() && p.scene_held.is_none()).then_some(p.core.site)
 }
 
+/// \[NEW\] The guards of a settlement whose law is as strong as they are (`we_society::power`). None: machines keep the law
+/// there, or nobody knows how many guards there are.
+fn guards_by_force(st: &WorldState, site: SiteId) -> Option<f64> {
+    let s = st.sites.get(site)?;
+    let guard = f64::from(s.polity_now.as_ref()?.guard);
+    we_society::power::holds_in(s.tech.index()).then_some(guard)
+}
+
+/// \[NEW\] The settlement where the guards can take this person: where they find him and outweigh him with the grown people
+/// of his house who are at home. Else he stays wanted.
+fn to_be_taken(st: &WorldState, actor: PersonId) -> Option<SiteId> {
+    let there = to_be_found(st.people.get(actor)?)?;
+    let Some(guards) = guards_by_force(st, there) else {
+        return Some(there);
+    };
+    let head = crate::household::purse_head(st, actor).unwrap_or(actor);
+    let stands = st.people.iter().filter(|(id, p)| {
+        *id != actor
+            && (*id == head || p.core.head == Some(head))
+            && p.core.age_years(st.now) >= we_society::people::GROWN_Y
+            && to_be_found(p) == Some(there)
+            && !in_custody(st, *id)
+    });
+    let against = 1.0 + stands.count() as f64;
+    (guards * we_society::power::rules().worth >= against).then_some(there)
+}
+
+/// \[NEW\] Whether the guards let the prisoner of a case go before his day: each of them can watch no more prisoners than he
+/// outweighs, and those go first whose day comes first.
+fn too_many_held(st: &WorldState, case: &LawCase) -> bool {
+    let Some(mine) = case.release_day.filter(|_| case.held && !case.closed) else {
+        return false;
+    };
+    let Some(guards) = guards_by_force(st, case.site) else {
+        return false;
+    };
+    let later = st.society.cases.iter().filter(|c| {
+        c.site == case.site
+            && c.held
+            && !c.closed
+            && c.release_day.is_some_and(|d| (d, c.n) > (mine, case.n))
+    });
+    later.count() as f64 >= (guards * we_society::power::rules().worth).max(1.0)
+}
+
+/// \[NEW\] What a grown person is worth to his kin, in coin: the bread for the years in which another grows up.
+fn blood_price(or: &WorldOracles, species: Option<SpeciesId>) -> f64 {
+    let grain = SpecKey::new("grain").ok();
+    let work_s = grain.and_then(|k| we_mind::person::trades::work_in_kg(&k));
+    let kcal_kg = we_contracts::makeup::kcal_per_kg("grain").max(1.0);
+    let mass_kg = crate::life::kind_or_human(or, species).mass_kg();
+    let kg = crate::trade::head_kcal_day(mass_kg) * 365.0 / kcal_kg;
+    let market = we_contracts::larder::market();
+    let years = we_society::power::rules().raising_y;
+    kg * years * work_s.unwrap_or(0.0) / market.month_work_s * market.month_pay().0 as f64
+}
+
+/// \[NEW\] The part of their grudge that the kin of a killed person give up for what his killer paid them.
+fn atoned(st: &WorldState, or: &WorldOracles, case: &LawCase, code: LawCode) -> f64 {
+    let dead = case.raw.victim.and_then(|v| st.people.get(v));
+    let to_kin = case.raw.kind == OffenceKind::Killed
+        && matches!(
+            punishment_for(&case.raw, code),
+            Some(PunishmentKind::Compensation | PunishmentKind::FeudOrCompensation)
+        );
+    match case.fine {
+        Some(paid) if to_kin && paid.0 > 0 => (paid.0 as f64
+            / blood_price(or, dead.and_then(|p| p.core.species)).max(1.0))
+        .clamp(0.0, 1.0),
+        _ => 0.0,
+    }
+}
+
 /// Whether nothing is left to be told of the deed.
 fn all_told(case: &LawCase) -> bool {
     case.steps
@@ -1598,9 +1668,7 @@ pub(crate) fn is_due(st: &WorldState, site: SiteId, day: LocalDay, at: Instant) 
     let due = |c: &LawCase| {
         let actor = st.people.get(c.raw.actor);
         let dead = !actor.is_some_and(|p| p.core.alive);
-        let found = actor
-            .and_then(to_be_found)
-            .is_some_and(|there| guards_serve(st, site, there));
+        let found = to_be_taken(st, c.raw.actor).is_some_and(|there| guards_serve(st, site, there));
         let step_due = c.steps.iter().any(|s| {
             let waits = s.kind == LawStepKind::Guard && !c.held && !found;
             !waits
@@ -1612,6 +1680,7 @@ pub(crate) fn is_due(st: &WorldState, site: SiteId, day: LocalDay, at: Instant) 
             || (dead && (c.held || all_told(c)))
             || (c.held && c.sentence.is_none() && c.held_day.is_some_and(|d| day > d))
             || (c.held && c.release_day.is_some_and(|d| day >= d))
+            || too_many_held(st, c)
             || (!c.held && (ends_as_told(c) || at >= lapses(&c.raw)))
     };
     st.society
@@ -1644,11 +1713,7 @@ pub fn step(
         }
         let actor = case.raw.actor;
         let alive = st.people.get(actor).is_some_and(|p| p.core.alive);
-        let reach = st
-            .people
-            .get(actor)
-            .and_then(to_be_found)
-            .and_then(|there| guard_delay(st, or, site, there));
+        let reach = to_be_taken(st, actor).and_then(|there| guard_delay(st, or, site, there));
         if std::mem::take(&mut case.untold) {
             tell_deed(st, &mut out, &case.raw, at);
         }
@@ -1758,6 +1823,23 @@ pub fn step(
                         out.extend(ev);
                         case.fine = Some(paid);
                         case.closed = true;
+                        let part = atoned(st, or, &case, code);
+                        if let Some(dead) = case.raw.victim.filter(|_| part > 0.0) {
+                            let kin = case.grudged.iter();
+                            let kin: Vec<_> = kin
+                                .filter(|k| st.people.get(**k).is_some_and(|p| p.core.alive))
+                                .map(|k| (*k, crate::kin::pair_bases(st, *k, dead)))
+                                .collect();
+                            bear_grudge(
+                                st,
+                                or,
+                                (dead, actor),
+                                &kin,
+                                -part,
+                                (day_min, at),
+                                &mut out,
+                            );
+                        }
                         if free(st, i, at) {
                             news(
                                 st,
@@ -1798,8 +1880,9 @@ pub fn step(
                 );
             }
         }
-        // Custody has a duration [NEW].
-        if case.held && !case.closed && case.release_day.is_some_and(|d| day >= d) {
+        // Custody has a duration [NEW], and it takes guards.
+        let ends = case.release_day.is_some_and(|d| day >= d) || too_many_held(st, &case);
+        if case.held && !case.closed && ends {
             case.closed = true;
             if free(st, i, at) {
                 out.push(SimEvent::Law {
@@ -1885,35 +1968,47 @@ fn kin_of_the_killed(
         let Some(dead) = st.society.cases[i].raw.victim.filter(|_| !new.is_empty()) else {
             continue;
         };
-        let mut fx = Vec::new();
-        for (k, bases) in &new {
-            let close = st.ties.value(
-                *k,
-                dead,
-                TieAxis::Close,
-                at.minute().0,
-                bases,
-                day_min,
-                &or.mind.ties,
-            );
-            let delta = close.max(0) / 2;
-            if delta > 0 {
-                fx.push(Effect::Tie {
-                    a: *k,
-                    b: killer,
-                    scale: TieScale::Grudge,
-                    delta,
-                });
-            }
-        }
         st.society.cases[i]
             .grudged
             .extend(new.iter().map(|(k, _)| *k));
-        if !fx.is_empty() {
-            match apply_effects(st, or, &fx, None, at) {
-                Ok(ev) => out.extend(ev),
-                Err(e) => out.extend(st.gap("sim.law.kin_grudge", e)),
-            }
+        let left = 1.0 - atoned(st, or, &st.society.cases[i], code_of(st, site));
+        bear_grudge(st, or, (dead, killer), &new, left, (day_min, at), out);
+    }
+}
+
+/// \[NEW\] The grudge of the kin of `pair.0` against `pair.1` changes by so much of half their closeness to the dead: it grows
+/// when they learn of the deed, and falls when the killer pays them.
+fn bear_grudge(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    (dead, killer): (PersonId, PersonId),
+    kin: &[(PersonId, Bases)],
+    part: f64,
+    (day_min, at): (u32, Instant),
+    out: &mut Vec<SimEvent>,
+) {
+    let mut fx = Vec::new();
+    for (k, bases) in kin {
+        let now = at.minute().0;
+        let ties = &or.mind.ties;
+        let close = st
+            .ties
+            .value(*k, dead, TieAxis::Close, now, bases, day_min, ties);
+        let half = f64::from(close.max(0) / 2).min(f64::from(ties.max_step));
+        let delta = we_core::math::round_to(half * part, 0) as i8;
+        if delta != 0 {
+            fx.push(Effect::Tie {
+                a: *k,
+                b: killer,
+                scale: TieScale::Grudge,
+                delta,
+            });
+        }
+    }
+    if !fx.is_empty() {
+        match apply_effects(st, or, &fx, None, at) {
+            Ok(ev) => out.extend(ev),
+            Err(e) => out.extend(st.gap("sim.law.kin_grudge", e)),
         }
     }
 }

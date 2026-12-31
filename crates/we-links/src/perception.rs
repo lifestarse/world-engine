@@ -381,7 +381,8 @@ pub fn pass(s: &mut Scene) -> Percepts {
                 let Some(mut t) = crate::attend::words_reach(s, o, me, *v, bg) else {
                     continue;
                 };
-                if t.level == HearLevel::Words && crate::attend::foreign(&o.langs, &me.langs, s.rng)
+                if t.level == HearLevel::Words
+                    && crate::attend::foreign(&o.langs, &me.langs, &s.told.tongues, s.rng)
                 {
                     t.level = HearLevel::Voice;
                     if let PerceptLevel::Hearing(l) = &mut t.percept {

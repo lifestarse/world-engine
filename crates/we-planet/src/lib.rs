@@ -38,6 +38,7 @@ pub mod planet;
 pub mod records;
 pub mod refine;
 pub mod relief;
+pub mod river_water;
 pub mod rng;
 pub mod stellar;
 pub mod surface;
@@ -56,6 +57,7 @@ pub use hydrology::{build_rivers, components, make_hydrology, Hydrology, Lake, R
 pub use matter::{Solids, StarMatter, GATHERED};
 pub use noise::Noise;
 pub use overrides::{MoonSpec, PlanetOverrides};
+pub use river_water::{Basin, RiverNear, RiverWater};
 pub use planet::{
     describe, generate, may_have_life, CellView, Col, Columns, FarCard, Planet, PlanetCard,
     PlanetData, Recipe, SurfaceSummary, Volcano, VolcanoKind, PLATE_POLE_DEG_MYR, VOLCANO_CALDERA,

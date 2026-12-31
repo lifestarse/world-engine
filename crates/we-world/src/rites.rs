@@ -8,7 +8,7 @@ use crate::engine::Engine;
 use crate::places::{mean_distance_m, FIELD_M2, FIELD_ROAD_M};
 use we_acts_material::elements::ElFacts;
 use we_acts_material::grave;
-use we_acts_social::paf::{self, Customs};
+use we_acts_social::paf::{self, Believes, Customs};
 use we_contracts::lump::Lump;
 use we_contracts::makeup;
 use we_contracts::scales::PlaceMedium;
@@ -18,8 +18,9 @@ use we_core::record::EventStore;
 use we_core::time::Instant;
 pub(crate) use we_sim::burial::WAYS;
 use we_sim::oracles::{GroundNow, RiteNeed, RiteOracle};
-use we_sim::state::Way;
+use we_sim::state::{SiteState, Way};
 use we_sim::{WorldOracles, WorldState};
+use we_society::civ::crafts::of_trade;
 
 /// The class of the play/art/faith table whose variants are the ways.
 pub(crate) const BURY: &str = "bury";
@@ -31,6 +32,10 @@ const EARTH: &str = "earth";
 const STONES: &str = "stones";
 const BRANCHES: &str = "branches";
 const S_PER_H: f64 = 3600.0;
+/// Whom custom has in mind: a grown body, those who bring it and what they dig with. \[A\]
+const GROWN_KG: f64 = 60.0;
+const BEARERS: u32 = 2;
+const DIGGER: &str = "dig_stick";
 
 /// The name of a way in the tables of custom and of the act.
 pub(crate) fn mode_of(way: Way) -> &'static str {
@@ -54,13 +59,37 @@ pub(crate) fn customs_at(st: &WorldState, or: &WorldOracles, site: SiteId) -> Op
     let s = st.sites.get(site)?;
     let x = s.society.as_ref()?;
     let (year_days, _) = crate::stage::year_at(or, st.epoch, s.lon, st.now)?;
-    paf::customs_of(
-        &format!("f{}", x.faith),
-        &x.faith_kind,
-        st.lang_seed.0,
-        None,
-        year_days,
-    )
+    let (faith, seed) = (format!("f{}", x.faith), st.lang_seed.0);
+    let told = &or.told;
+    // A faith that parted from another tells what that one told (`hist::ToldFaith`).
+    let creed = (x.faith as usize)
+        .checked_rem(told.creeds.len())
+        .map(|f| &told.creeds[f]);
+    let met = s.province.and_then(|p| told.met.get(p.0 as usize));
+    let (Some(creed), Some(met)) = (creed, met) else {
+        return paf::customs_of(&faith, &x.faith_kind, seed, None, year_days);
+    };
+    let priest = (s.crafts.as_ref()).is_none_or(|c| c.crafts.0 & of_trade("priest") != 0);
+    let b = Believes { creed, met, priest };
+    let mut c = paf::customs_told(&faith, seed, year_days, &b)?;
+    by_the_ground(&mut c.burial, s);
+    Some(c)
+}
+
+/// Of the ways that bring the dead where they go, custom has first the one that asks the least work on the ground of the
+/// place in an ordinary season; those it does not allow come last.
+fn by_the_ground(ways: &mut [String], s: &SiteState) {
+    let ground = we_sim::burial::ground_of(s);
+    let over = Over {
+        body_m: FIELD_ROAD_M,
+        wood_m: Some(FIELD_ROAD_M),
+    };
+    let work = |m: &String| {
+        let need = need_over(way_of(m)?, GROWN_KG, &ground, DIGGER, BEARERS, over);
+        need.ok().map(|n| n.hours)
+    };
+    let hours = |m: &String| work(m).unwrap_or(f64::INFINITY);
+    ways.sort_by(|a, b| hours(a).total_cmp(&hours(b)));
 }
 
 /// How far the body and the fuel are brought.
@@ -82,13 +111,12 @@ fn wood_hours(kg: f64, dist_m: f64) -> Option<f64> {
 /// this tool can open), "stones", "wood", "water", "open" (no open ground), "hands" (too few to move the body).
 pub(crate) fn need_over(
     way: Way,
-    body: &Lump,
+    kg: f64,
     ground: &GroundNow,
     tool: &str,
     hands: u32,
     over: Over,
 ) -> Result<RiteNeed, &'static str> {
-    let kg = body.kg();
     let bury = paf::class(BURY);
     let met = bury.and_then(|c| c.variants.get(mode_of(way))?.met.or(Some(c.met)));
     let mut out = RiteNeed {
@@ -158,7 +186,7 @@ impl RiteOracle for Rites {
             body_m: FIELD_ROAD_M,
             wood_m: Some(FIELD_ROAD_M),
         };
-        need_over(way, body, ground, tool, hands, over)
+        need_over(way, body.kg(), ground, tool, hands, over)
     }
 }
 

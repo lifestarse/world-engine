@@ -536,12 +536,16 @@ pub(crate) mod tests {
                 in_town: false,
                 age_years: None,
                 lives_in: None,
+                mother: None,
+                father: None,
             }],
             belongings: vec![GoodId::new("knife").unwrap()],
             point: point(site(1)),
             in_town: false,
             holder: None,
             land: None,
+            store: None,
+            houses: Vec::new(),
         }
     }
 

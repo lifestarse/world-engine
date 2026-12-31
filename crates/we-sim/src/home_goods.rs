@@ -467,7 +467,16 @@ pub fn furnish_new(st: &mut WorldState, or: &WorldOracles, at: Instant) {
                 let had = have.get(&(*home, row.spec.clone())).copied().unwrap_or(0);
                 for _ in had..row.count {
                     // What the country has no wood or fuel for the home does without.
-                    let won = crate::raw::win(st, site, &row.spec, row.mass_kg, true, at);
+                    // What a trade makes was made by the masters of the settlement.
+                    let masters = crate::trade::known(st, site)
+                        && trades::ware(row.spec.as_str())
+                            .is_some_and(|_| row.spec.as_str() != FIREWOOD);
+                    let won = if masters {
+                        crate::trade::take_ware(st, site, &row.spec, row.mass_kg, false)
+                    } else {
+                        let from = crate::raw::Inputs::Country;
+                        crate::raw::win(st, site, &row.spec, row.mass_kg, from, at)
+                    };
                     if won < 0.5 * row.mass_kg {
                         break;
                     }

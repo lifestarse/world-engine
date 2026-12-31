@@ -53,7 +53,7 @@ const HUNGER_BARS: f64 = 0.4;
 /// Fertile years of a woman.
 pub const FERTILE_Y: (f64, f64) = (16.0, 45.0);
 /// Age at which a human is grown, years: the unit of [`pace`].
-const GROWN_Y: f64 = 18.0;
+pub const GROWN_Y: f64 = 18.0;
 
 /// The part of a people that gets less than its need, and the part that starves, where a head gets on average so many times
 /// its need.
@@ -63,6 +63,11 @@ fn hungry(fed: f64) -> (f64, f64) {
     }
     let below = |x: f64| math::norm_cdf(math::ln(x / fed) / SPREAD + 0.5 * SPREAD);
     (below(1.0), below(STARVES))
+}
+
+/// The part of a people that starves where a head gets so many times its need.
+pub fn starving(fed: f64) -> f64 {
+    hungry(fed).1
 }
 
 /// The mortality of a people that is fed so.

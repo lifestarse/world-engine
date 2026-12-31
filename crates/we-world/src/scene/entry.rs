@@ -159,6 +159,7 @@ impl<S: EventStore> Engine<S> {
         if place_air.is_none() {
             (s.o2_bar, s.air_bar) = (None, None);
         }
+        s.told = self.or.told.clone();
         s.config.rules = self.or.judge.rules;
         s.config.rumor = self.or.cfg.rumor.clone();
         s.place_kind = Some(place_kind);

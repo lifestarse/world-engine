@@ -7,7 +7,7 @@ use we_mind::person::work::GivenHome;
 use we_sim::det::person_id;
 use we_sim::life::{child_parents, contact_years, kin_age, Family, KinAge};
 use we_sim::state::Means;
-use we_society::household::{has_money, open_reasons, HouseholdPack, JobSite};
+use we_society::household::{has_money, on_others_ground, open_reasons, HouseholdPack, JobSite};
 use we_society::tech::tier_of;
 
 impl JobPlace {
@@ -598,21 +598,8 @@ pub fn materialise_household(
         if n == 0 {
             init.relation = Some(Relation::Head);
             init.lives_in = false;
-            if let (Some(h), Some(s)) = (&holds, st.sites.get(roster.epoch.site)) {
-                let month = s.ref_income;
-                let month = if has_money(tech) { month } else { Money::ZERO };
-                let saved = h.saved_months * month.0 as f64;
-                let rent = if h.rents && month > Money::ZERO {
-                    home_rent(month, 1.0).map_err(|e| GenesisError::Sim(e.to_string()))?
-                } else {
-                    Money::ZERO
-                };
-                init.means = Means::Home(GivenHome {
-                    income: month,
-                    rent,
-                    landlord: Party::Place(st.yard(roster.epoch.site)),
-                    savings: Money(saved as i64),
-                });
+            if let Some(h) = &holds {
+                init.means = lived_home(st, roster.epoch.site, tech, h.land)?;
             }
         } else {
             init.head = Some(head).filter(|h| st.people.contains(*h));
@@ -641,7 +628,33 @@ pub fn materialise_household(
         }
         added.push(id);
     }
+    if let Some(h) = holds.filter(|_| added.contains(&head)) {
+        we_sim::larder::laid_by(st, or, head, h.store, now);
+    }
     Ok(added)
+}
+
+/// The means of a house of the lived generations: the pay of its place, and rent when it lives on the ground of others. What
+/// it has laid by is food (`we_sim::larder::laid_by`).
+fn lived_home(
+    st: &WorldState,
+    site: SiteId,
+    tech: TechTier,
+    land: f64,
+) -> Result<Means, GenesisError> {
+    let month = st.sites.get(site).map(|s| s.ref_income);
+    let income = month.filter(|_| has_money(tech)).unwrap_or(Money::ZERO);
+    let rent = if on_others_ground(land) && income > Money::ZERO {
+        home_rent(income, 1.0).map_err(|e| GenesisError::Sim(e.to_string()))?
+    } else {
+        Money::ZERO
+    };
+    Ok(Means::Home(GivenHome {
+        income,
+        rent,
+        landlord: Party::Place(st.yard(site)),
+        savings: Money::ZERO,
+    }))
 }
 
 /// \[NEW\] Gives every listed person without a name one from the names generator, in the language of the settlement.
@@ -832,7 +845,7 @@ pub fn settle_new(
             continue;
         };
         let tech_k = st.sites.get(site).and_then(|s| s.tech_k);
-        let langs = we_sim::langs::langs_of(st, *pid, now);
+        let langs = we_sim::langs::langs_of(st, or, *pid, now);
         let lit = we_sim::langs::literacy_of(st, or, *pid, tech_k, now);
         if let Some(p) = st.people.get_mut(*pid) {
             p.langs = langs;
@@ -1248,10 +1261,17 @@ fn home_people(
             top
         }
     };
+    let trade = (home.occupation.as_str(), home.in_town);
     if let Some(land) = home.land {
-        let of = (home.occupation.as_str(), home.in_town);
-        we_sim::holdings::enter(st, home.city_id, of, top, land);
+        we_sim::holdings::enter(st, home.city_id, trade, top, land);
     }
+    // Everybody of the record by his id in the world.
+    let world_id = |id: PersonId| person_id(seed, &format!("{KIN_KEY}{}", id.0));
+    let houses = home.houses.iter().flat_map(|h| &h.members);
+    let housed: BTreeSet<PersonId> = houses.map(|m| m.person_id).collect();
+    let (apart, living): (Vec<Kin>, Vec<Kin>) = living
+        .into_iter()
+        .partition(|k| housed.contains(&k.known.person_id));
 
     // The colleague and the boss work where the head does (DECISIONS 52), whatever their own trade:
     // the place graph has one workplace per occupation, so they get the head's here.
@@ -1297,12 +1317,14 @@ fn home_people(
             Relation::Mother | Relation::Father => {
                 init.lives_in = same_town
                     && (holder.is_some() || kind.human_years(head_age) < LEAVES_PARENTS_Y);
+                (init.mother, init.father) =
+                    (k.known.mother.map(world_id), k.known.father.map(world_id));
             }
             _ => {}
         }
         if let Some(lives_in) = k.known.lives_in.filter(|_| same_town) {
             init.lives_in = lives_in;
-            // A child who has left keeps a house of his own.
+            // A child whose house nobody counted keeps one of his own.
             let word = init.relation.unwrap_or(k.rel);
             if !lives_in && we_sim::homes::lives_with_head(word, false) {
                 (init.relation, init.head) = (Some(Relation::Head), None);
@@ -1325,11 +1347,51 @@ fn home_people(
             }
         }
     }
+    if let Some(store) = home.store {
+        we_sim::larder::laid_by(st, or, top, store, st.now);
+    }
+    // Kin who live apart, each with his own house.
+    for h in &home.houses {
+        let mut head = None;
+        for m in &h.members {
+            let natural = format!("{KIN_KEY}{}", m.person_id.0);
+            let mut init = PersonInit::new(natural, home.city_id);
+            let word = relation_of(m.relation.as_str());
+            init.relation = Some(kind.relation(word));
+            init.head = head;
+            init.lives_in = head.is_some() && !we_sim::homes::lives_with_head(word, false);
+            init.age = Some(m.age_years);
+            init.sex = Some(kind.body_sex(m.sex));
+            init.species = d.species;
+            init.in_town = Some(home.in_town);
+            if m.works && m.age_years >= work_age {
+                init.occupation = Some(home.occupation.as_str().to_string());
+                init.belongings =
+                    HouseholdPack::builtin().outfit(tech.index() as u8, init.occupation.as_deref());
+            }
+            if head.is_none() {
+                init.means = lived_home(st, home.city_id, tech, h.land)?;
+            }
+            let of_head = apart.iter().find(|k| k.known.person_id == m.person_id);
+            (init.mother, init.father) = match of_head.map(|k| k.rel) {
+                Some(Relation::Son | Relation::Daughter) => children_of,
+                Some(Relation::Brother | Relation::Sister) => parents_of_head,
+                _ => (m.mother.map(world_id), m.father.map(world_id)),
+            };
+            let id = add(st, or, init, events)?;
+            head = head.or(Some(id));
+        }
+        if let Some(top) = head {
+            we_sim::holdings::enter(st, home.city_id, trade, top, h.land);
+            we_sim::larder::laid_by(st, or, top, h.store, st.now);
+        }
+    }
     Ok(head_id)
 }
 
 pub(super) fn relation_of(key: &str) -> Relation {
     match key {
+        "head" => Relation::Head,
         "mother" => Relation::Mother,
         "father" => Relation::Father,
         "brother" => Relation::Brother,

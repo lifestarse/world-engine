@@ -711,7 +711,7 @@ impl<S: EventStore> Engine<S> {
         self.work_fields(at, day);
         self.tend_herds();
         self.tell_plants();
-        self.keep_herds(at);
+        self.keep_herds(at, day);
         self.far_ground(day);
         match acts.registry.families() {
             Ok(fams) => {

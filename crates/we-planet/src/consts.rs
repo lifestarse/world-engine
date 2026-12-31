@@ -22,7 +22,8 @@
 /// people live, and minds, trades and prices follow from the kind and its work (DECISIONS.md 148 to 155).
 /// 14: rain brings no vapour of its own, scarce food is shared by need, crafts live in heads, the sea carries
 /// heat, ice counts its snow, ores come out of the rock, the country is a stock, families are lived (DECISIONS.md 158 to 165).
-pub const MODEL_VERSION: u32 = 14;
+/// 15: rivers carry the water of their own land and towns stand above it, crafts are kept by circles, flames go out (DECISIONS.md 168 to 171).
+pub const MODEL_VERSION: u32 = 15;
 /// Gravitational constant, m3 kg-1 s-2 (model value, s03 2.1).
 pub const G: f64 = 6.674e-11;
 /// Stefan-Boltzmann constant, W m-2 K-4.
