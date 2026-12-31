@@ -144,17 +144,15 @@ impl PolitySim {
     /// (urban, rural) of a settlement (B.3): capitals ramp to clamp(2.2 f + 0.05, 0, 0.85) over 20 years.
     pub fn urban_rural(&self, i: usize) -> (u64, u64) {
         let pop = self.pop(i);
-        let mut f = self.geo.sites[i].uf;
-        if let Some(o) = self.settlement_owner(i) {
+        let seat = self.settlement_owner(i).and_then(|o| {
             let s = &self.st.states[o as usize];
-            if s.capital as usize == i {
-                let ramp = ((self.st.year - s.cap_since) as f64 / CAPITAL_RAMP_YEARS as f64)
-                    .clamp(0.0, 1.0);
-                f += ((2.2 * f + 0.05).clamp(0.0, 0.85) - f) * ramp;
-            }
-        }
-        let urban = pop
-            .min(math::round_half_even((pop as f64 * f).min(self.tech().max_city as f64)) as u64);
+            let grown = (self.st.year - s.cap_since) as f64 / CAPITAL_RAMP_YEARS as f64;
+            (s.capital as usize == i).then(|| {
+                let days = |p| self.days(p, self.geo.sites[i].prov);
+                (grown, self.bread_of_seat(o, pop as f64, days))
+            })
+        });
+        let urban = self.geo.townspeople(i, pop, seat, self.tech().max_city);
         (urban, pop - urban)
     }
 

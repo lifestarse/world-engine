@@ -224,7 +224,7 @@ pub struct Solution {
 const BARE: f64 = 0.25;
 
 /// Carbon dioxide of the air of the Earth before its smoke, bar, and how weathering follows it.
-const EARTH_CO2: f64 = 2.8e-4;
+pub(crate) const EARTH_CO2: f64 = 2.8e-4;
 const BY_CO2: f64 = 0.3;
 
 /// Light over which no pole is ever cold enough for frost of carbon dioxide, the Earth = 1.

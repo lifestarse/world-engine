@@ -187,6 +187,11 @@ impl Hold {
         }
     }
 
+    /// \[NEW\] What of the dues of a head goes on to a seat that the land `obeys` so far: its own armed eat first.
+    pub fn sends(&self, obeys: f64) -> f64 {
+        obeys.clamp(0.0, 1.0) * (self.dues - rules().keeps_armed * self.armed).max(0.0)
+    }
+
     /// The dues of a harvest that gives a head so many needs: what is over the need of a house, as far as the grip goes.
     pub fn dues_of(&self, won: f64, help: f64) -> f64 {
         (self.grip(help) * rules().takes_most * (won - 1.0).max(0.0)).min(self.asks * won.max(0.0))
@@ -515,6 +520,23 @@ pub trait Realm {
             days,
             home: p == to,
         }))
+    }
+
+    /// Needs a year that the lands of a state bring to the gates of its seat, those apart who live inside; what their own armed
+    /// eat stays there, and the way takes its part (`days` from a land to the seat).
+    fn bread_of_seat(&self, state: u32, inside: f64, days: impl Fn(u32) -> f64) -> f64 {
+        let seat = self.seat(state);
+        let fed = self.lands(state).filter(|p| holds_in(self.tier(*p)));
+        let brings = |p: u32| {
+            let (hold, heads) = (self.hold(p), self.heads(p));
+            if p == seat {
+                hold.dues * (heads - inside).max(0.0)
+            } else {
+                let left = 1.0 - eaten(self.tier(p), days(p));
+                hold.sends(self.follows(p)) * heads * left
+            }
+        };
+        fed.map(brings).sum()
     }
 
     /// What a state brings behind the walls of a land.

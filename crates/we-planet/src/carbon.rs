@@ -45,10 +45,10 @@ const BURIES: f64 = 42.0;
 const LAID_BARE: f64 = 3.8;
 const MOST_BURIED: f64 = 0.5;
 /// Sea against the air: gas dissolved at one bar (Henry, 288 K), and carbon bound by the salts of the sea of the Earth, bar, under
-/// so much gas, bar.
+/// the gas of the air of the Earth.
 const DISSOLVES: f64 = 0.4;
 const SALTS_BIND: f64 = 0.027;
-const SALTS_UNDER: f64 = 2.8e-4;
+const SALTS_UNDER: f64 = crate::atmosphere::EARTH_CO2;
 /// Rivers bring lime until the sea can hold no more. More gas sours the sea, so it holds more lime, and each lime binds two
 /// parts of gas: of the lime of the sea of the Earth, 10.3 mmol/kg, a tenth stands against the 2.1 of bound carbon.
 const LIME_BOUND: f64 = 0.1;

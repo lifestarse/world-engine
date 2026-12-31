@@ -54,6 +54,10 @@ pub struct Site {
     pub ks: f64,
     /// Urban fraction.
     pub uf: f64,
+    /// \[NEW\] The land its people live on, km2: its part of the catchment `ks` is counted for.
+    pub km2: f64,
+    /// \[NEW\] The most of its people that this land can feed in a town (`town_fed`).
+    pub town: f64,
     pub prov: u32,
     pub roads: u32,
 }
@@ -229,6 +233,17 @@ impl Ord for Dist {
     fn cmp(&self, o: &Dist) -> std::cmp::Ordering {
         self.0.total_cmp(&o.0)
     }
+}
+
+/// \[NEW\] The mean way from the middle of a round land to all of it, for a side of 1.
+const MEAN_WAY: f64 = 0.376;
+
+/// \[NEW\] The part of a people that can live in a town where a head on the land wins `most` needs at best and the way eats the
+/// part `eaten` of what is brought: whoever sows no field eats what the others have over, and the carters and their beasts
+/// eat first.
+pub fn town_fed(most: f64, eaten: f64) -> f64 {
+    let over = (most - 1.0).max(0.0) * (1.0 - eaten.clamp(0.0, 1.0));
+    over / (1.0 + over)
 }
 
 /// Multi-source Dijkstra. Ties: smaller distance, then smaller node; a node keeps its first label.
@@ -576,8 +591,9 @@ impl PolityGeo {
         let n = s.n;
         let h = |name: &'static str, a: u64, b: u64| stream(seed, DOM_SITE).unit((name, a, b));
         // 2. capacity
-        let (boards, terr): (Vec<_>, Vec<_>) = (0..n).map(|i| cell_board(s, sp, out, i)).unzip();
-        let k: Vec<f64> = boards.iter().map(|b| b[tier.index()].keeps).collect();
+        let (mut boards, terr): (Vec<_>, Vec<_>) =
+            (0..n).map(|i| cell_board(s, sp, out, i)).unzip();
+        let mut k: Vec<f64> = boards.iter().map(|b| b[tier.index()].keeps).collect();
         // 3. travel and hard weights per (cell, neighbour slot)
         let tf: Vec<f64> = (0..n).map(|i| travel_factor(s, sp, t, i)).collect();
         let along = |i: usize, j: usize| s.next[i] == j as i32 || s.next[j] == i as i32;
@@ -699,6 +715,8 @@ impl PolityGeo {
                 reasons: r.clone(),
                 ks: 0.0,
                 uf: 0.0,
+                km2: 0.0,
+                town: 1.0,
                 prov: 0,
                 roads: 0,
             })
@@ -715,6 +733,8 @@ impl PolityGeo {
                     reasons: vec![Reason::Farmland],
                     ks: 0.0,
                     uf: 0.0,
+                    km2: 0.0,
+                    town: 1.0,
                     prov: 0,
                     roads: 0,
                 });
@@ -734,10 +754,50 @@ impl PolityGeo {
         };
         let sources: Vec<(u32, u32)> = (0..n_prim).map(|i| (sites[i].cell, i as u32)).collect();
         let (cdist, catch_of, cparent) = dijkstra(n, &sources, f64::INFINITY, &hard_edges);
+        // The bread of the townspeople comes over that land, and those who bring it eat of it: so many fewer live on it.
+        let mut fed = vec![[(0.0, 0.0, 0.0); FED_TIERS]; n_prim];
+        let kmd = |at: usize| tech(crate::tech::tier_at(at)).kmd;
+        for i in (0..n).filter(|i| catch_of[*i] >= 0) {
+            let inside = MEAN_WAY * math::sqrt(s.cell_area_km2(i)) * tf[i];
+            let km = cdist[i] * t.kmd + inside;
+            for (at, sum) in fed[catch_of[i] as usize].iter_mut().enumerate() {
+                let b = boards[i][at];
+                sum.0 += b.keeps;
+                sum.1 += b.keeps * b.most;
+                sum.2 += b.keeps * crate::power::eaten(at, km / kmd(at));
+            }
+        }
+        // By tier: the most of the people that can live in the town, and the part of the food left by the way.
+        let fed: Vec<[(f64, f64); FED_TIERS]> = (fed.into_iter())
+            .map(|tiers| {
+                std::array::from_fn(|at| {
+                    let (keeps, most, eaten) = tiers[at];
+                    if !(keeps > 0.0) {
+                        return (0.0, 1.0);
+                    }
+                    let way = eaten / keeps;
+                    let town = town_fed(most / keeps, way);
+                    let live = tech(crate::tech::tier_at(at)).urban.min(town);
+                    // To bring one need so many set out; where nothing is left of them there is no town.
+                    let carts = if way < 1.0 { way / (1.0 - way) } else { 0.0 };
+                    (town, 1.0 / (1.0 + live * carts))
+                })
+            })
+            .collect();
+        for i in (0..n).filter(|i| catch_of[*i] >= 0) {
+            for (b, (_, left)) in boards[i].iter_mut().zip(fed[catch_of[i] as usize]) {
+                b.keeps *= left;
+            }
+            k[i] = boards[i][tier.index()].keeps;
+        }
         let mut base = vec![0.0; n_prim];
+        let mut land = vec![0.0; n_prim];
         for i in 0..n {
             if catch_of[i] >= 0 {
                 base[catch_of[i] as usize] += k[i];
+                if terr[i] {
+                    land[catch_of[i] as usize] += s.cell_area_km2(i);
+                }
             }
         }
         let mut wsum: BTreeMap<u32, f64> = BTreeMap::new();
@@ -746,7 +806,12 @@ impl PolityGeo {
         }
         let prim_of: BTreeMap<u32, usize> = (0..n_prim).map(|i| (sites[i].cell, i)).collect();
         for st in sites.iter_mut() {
-            st.ks = base[prim_of[&st.cell]] * st.weight / wsum[&st.cell];
+            let (at, part) = (prim_of[&st.cell], st.weight / wsum[&st.cell]);
+            st.ks = base[at] * part;
+            st.km2 = land[at] * part;
+            if let Some((town, _)) = fed[at].get(tier.index()) {
+                st.town = *town;
+            }
         }
         let sum_ks = math::sum_neumaier(sites.iter().map(|x| x.ks));
         let m = sites.len();
@@ -760,7 +825,8 @@ impl PolityGeo {
         };
         for (r, st) in sites.iter_mut().enumerate() {
             let size = top * math::powf(r as f64 + 1.0, -0.85) * (0.8 + 0.4 * h("uf", r as u64, 0));
-            st.uf = (size / (fill * st.ks).max(1.0)).clamp(0.0005, 0.9);
+            let f = (size / (fill * st.ks).max(1.0)).clamp(0.0005, 0.9);
+            st.uf = f.min(st.town);
         }
         // 6. provinces
         let comp = |c: u32| {
@@ -1044,7 +1110,7 @@ impl PolityGeo {
         }
         for st in sites.iter_mut().filter(|x| x.roads >= 3) {
             st.reasons.push(Reason::Trade);
-            st.uf = (st.uf * 1.35).clamp(0.002, 0.9);
+            st.uf = (st.uf * 1.35).clamp(0.002, 0.9).min(st.town);
         }
         // 8. cultures
         let shuffled = |name: &'static str| {
@@ -1147,6 +1213,24 @@ impl PolityGeo {
         Arc::new(g)
     }
 
+    /// \[NEW\] Days of way from a province to every other, no farther than `far`.
+    pub fn ways_from(&self, p: u32, far: f64) -> Vec<f64> {
+        let edges = |p: usize, out: &mut Vec<(u32, f64)>| out.extend(self.padj[p].iter());
+        dijkstra(self.provs.len(), &[(p, 0)], far, &edges).0
+    }
+
+    /// The townspeople of a settlement of so many, `most` of them at most. `seat`: for a capital, how far it has grown into one
+    /// (0..1), and the needs a year that the lands that obey it bring to its gates: a court is as large as its bread.
+    pub fn townspeople(&self, i: usize, people: u64, seat: Option<(f64, f64)>, most: u64) -> u64 {
+        let st = &self.sites[i];
+        let mut f = st.uf;
+        if let Some((grown, sent)) = seat {
+            f += ((2.2 * f + 0.05).clamp(0.0, 0.85) - f) * grown.clamp(0.0, 1.0);
+            f = f.min(st.town + sent.max(0.0) / (people as f64).max(1.0));
+        }
+        people.min(math::round_half_even((people as f64 * f).min(most as f64)) as u64)
+    }
+
     pub fn has_sites(&self) -> bool {
         !self.sites.is_empty()
     }
@@ -1220,6 +1304,28 @@ pub(crate) mod tests {
         let s = crate::surface::tests::earth_surface();
         let g = PolityGeo::build(&s, 5, &Species::human(), tier, fixtures::EVEN);
         (s, g)
+    }
+
+    /// A town eats what the others have over, less what the way takes; its people live on the land they are counted for.
+    #[test]
+    fn a_town_is_as_large_as_its_bread() {
+        assert_eq!(town_fed(0.9, 0.0), 0.0);
+        assert_eq!(town_fed(1.5, 1.0), 0.0);
+        assert!((town_fed(1.5, 0.0) - 1.0 / 3.0).abs() < 1e-12);
+        let (s, g) = geo(TechTier::Bronze);
+        let mut land = 0.0;
+        for x in &g.sites {
+            assert!(x.uf <= x.town && x.town < town_fed(1.6, 0.0), "{x:?}");
+            land += x.km2;
+        }
+        let caught = (0..s.n).filter(|i| g.terr[*i] && g.catch_of[*i] >= 0);
+        let all: f64 = caught.map(|i| s.cell_area_km2(i)).sum();
+        assert!((land - all).abs() < 1e-6 * all, "{land} of {all}");
+        // No lands that obey: no larger than its own bread allows.
+        let i = (g.sites.iter()).position(|x| x.ks > 1000.0).unwrap();
+        let most = (1000.0 * g.sites[i].town).round() as u64;
+        assert!(g.townspeople(i, 1000, Some((1.0, 0.0)), u64::MAX) <= most);
+        assert!(g.townspeople(i, 1000, Some((1.0, 1e9)), u64::MAX) <= 1000);
     }
 
     #[test]

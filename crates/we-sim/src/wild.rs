@@ -114,8 +114,8 @@ pub struct WildSite {
     /// \[NEW\] The plants that grow there by name, those of the land and of the water, each with its card and what grows of it:
     /// together they are `eco`.
     pub flora: BTreeMap<String, PlantStand>,
-    /// \[NEW\] The land the people of the site live on, km2: that of its cell of the planet, as far as the country around
-    /// is no water. 0 = not known.
+    /// \[NEW\] The land the people of the site live on, km2: the one they are counted for (`NearSite::land_km2`), else that of
+    /// its cell of the planet, as far as the country around is no water. 0 = not known.
     pub land_km2: f64,
     /// \[NEW\] How many of a kind there are now around the settlement against `fauna`; one that is not named is whole.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -652,13 +652,18 @@ pub fn wild_site(st: &WorldState, or: &WorldOracles, site: SiteId) -> SimResult<
         air_kg_m3: air.pressure_bar * 1.0e5 / (air.gas_constant() * (t_c + 273.15).max(1.0)),
     };
     let land_km2 = cell_km2 * dry.len() as f64 / all;
+    // Its people live on the land they are counted for; where nobody counts them, on that of the cell.
+    let theirs = (or.polity.as_ref())
+        .and_then(|p| p.near(site, st.now.year(), 0.0).ok())
+        .and_then(|rows| rows.into_iter().find(|n| n.site == site))
+        .map(|n| n.land_km2 * n.people.max(1) as f64);
     let mut out = WildSite {
         eco: None,
         biome,
         country,
         fauna: BTreeMap::new(),
         flora: BTreeMap::new(),
-        land_km2,
+        land_km2: theirs.filter(|x| *x > 0.0).unwrap_or(land_km2),
         now: BTreeMap::new(),
         picked: 0.0,
         harvests: 0.0,

@@ -236,7 +236,8 @@ impl SocietyEngine {
     /// The home of the genesis species of 'spec', for the head the caller makes of that species ('head').
     ///
     /// \[NEW\] The map leaves out the cells whose worst spells kill the species (`geo::ClimateTest`); the caller asks
-    /// the same bodies once more about the real year and the very spot, and knows the water ('test'). The first settlement
+    /// the same bodies once more about the real year and the very spot, and knows the water ('test'). No place is a home whose
+    /// land feeds a head less than its need (`Reading::fed`). The first settlement
     /// in draw order that passes for `test.days` days is the home; `MapLore.home_days` has its days. A relative lives in
     /// a town of the map that passes the same test, the next one where the drawn one does not, or at home. The harbour of
     /// the map is a sea cell beside this one: the trades of the water open only where 'test.water' finds water.
@@ -260,8 +261,15 @@ impl SocietyEngine {
             .find(|p| p.species_id == species)
             .ok_or(SocietyError::SpeciesMissing)?;
         let facts = head(profile).map_err(SocietyError::Head)?;
-        let (map, mut lore) = self.map_with(&w, year, year.0.floor() as Year, Some(sp))?;
+        let read = self.reading(&w, year, year.0.floor() as Year, Some(sp))?;
+        let (map, mut lore) = self.assemble(&w, year, &read);
         lore.species = Some(species);
+        // Nobody settles where the land does not feed those who are there: the count that says how many live says this too.
+        let hungry: BTreeSet<SiteId> = (map.settlements.iter().enumerate())
+            .filter(|(i, s)| read.fed(*i, s.population).is_some_and(|fed| fed < 1.0))
+            .map(|(_, s)| s.settlement_id)
+            .collect();
+        let feeds = |s: &Settlement| !hungry.contains(&s.settlement_id);
         let seed = w.seed;
         let st = stream(seed, DOM_HOME);
         let in_town = st.unit("in-town") < tech(map.tech).urban;
@@ -278,6 +286,7 @@ impl SocietyEngine {
                 s.country_id.is_some()
                     && weight(s) > 0.0
                     && has(s)
+                    && feeds(s)
                     && h.cell(s.cell).is_some_and(|c| c.is_land)
             })
             .map(|s| {
@@ -355,7 +364,9 @@ impl SocietyEngine {
         let mut cand: Vec<&Settlement> = map
             .settlements
             .iter()
-            .filter(|s| s.population > 0 && has(s) && s.settlement_id != home.settlement_id)
+            .filter(|s| {
+                s.population > 0 && has(s) && feeds(s) && s.settlement_id != home.settlement_id
+            })
             .collect();
         cand.sort_by(|a, b| {
             (a.country_id != home.country_id)

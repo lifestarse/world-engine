@@ -105,10 +105,7 @@ impl PolitySim {
         self.ways.get_or_init(|| {
             let n = self.geo.provs.len();
             let far = 0.5 * rules().season_d;
-            let edges = |p: usize, out: &mut Vec<(u32, f64)>| out.extend(self.geo.padj[p].iter());
-            (0..n as u32)
-                .map(|p| crate::geo::dijkstra(n, &[(p, 0)], far, &edges).0)
-                .collect()
+            (0..n as u32).map(|p| self.geo.ways_from(p, far)).collect()
         })
     }
 
@@ -118,11 +115,12 @@ impl PolitySim {
         Some((h.armed, h.robbers))
     }
 
-    /// Needs a head that the holder of a province took in the last year. None where nobody rules, or machines work.
-    pub(super) fn dues_at(&self, p: u32) -> Option<f64> {
-        let p = p as usize;
-        let held = self.by_food() && self.st.own[p].is_some();
-        held.then(|| self.st.holds[p].dues)
+    /// Needs a head that the holder of a province takes of a harvest that gives a head `won` of them, as in his own year. None
+    /// where nobody rules, or machines work.
+    pub(super) fn dues_at(&self, p: u32, won: f64) -> Option<f64> {
+        let id = self.st.own[p as usize].filter(|_| self.by_food())?;
+        let help = self.host(id, p).others() / rules().arms[self.tier(p)] / self.heads(p).max(1.0);
+        Some(self.hold(p).dues_of(won, help))
     }
 
     /// Whether a province was lost to another state within memory.

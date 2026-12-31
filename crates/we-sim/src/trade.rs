@@ -442,8 +442,6 @@ impl Place {
 
     /// Food it cannot count on before the next harvest beside its barns, kcal, and the days until then.
     fn wants(&self, day: &Day) -> (f64, f64) {
-        let sown = !day.season.reaps.is_empty();
-        let daily = self.near.fed * if sown { 1.0 - REAPED } else { 1.0 };
         let until = day
             .season
             .between(day.now)
@@ -451,8 +449,21 @@ impl Place {
         let days = until.max(1.0);
         let need = self.people * day.kcal;
         // What comes in over the need of a day does not lie in the barn yet.
-        let lacks = (need * (1.0 - daily) + self.named).max(0.0);
-        (lacks * days, days)
+        let lacks = (need + self.named - self.daily(day)).max(0.0);
+        // Who waits for no harvest keeps the food of some days all the same: nobody takes it from him.
+        let kept = if day.season.reaps.is_empty() {
+            need * HAND_TO_MOUTH_D
+        } else {
+            0.0
+        };
+        (lacks * days + kept, days)
+    }
+
+    /// \[NEW\] What comes in on a day beside the harvest, kcal: of the grass and the milk a drought takes less.
+    fn daily(&self, day: &Day) -> f64 {
+        let found = crate::prices::food_left(self.crop);
+        let sown = !day.season.reaps.is_empty();
+        self.people * day.kcal * self.near.fed * found * if sown { 1.0 - REAPED } else { 1.0 }
     }
 
     /// The crop grows, is reaped, and they eat, so much that it lasts until the next one.
@@ -472,9 +483,7 @@ impl Place {
                 self.barn += std::mem::take(&mut self.field);
             }
         }
-        // Of the grass and the milk a drought takes less.
-        let found = crate::prices::food_left(self.crop);
-        let daily = need * self.near.fed * found * if sown { 1.0 - REAPED } else { 1.0 };
+        let daily = self.daily(day);
         let (_, days) = self.wants(day);
         let all = need + self.named;
         // The followed people get their part of it when they ask for it.
@@ -1502,6 +1511,31 @@ mod tests {
                 assert!(came < 0.1 * owed, "the hungry gave {came}");
             }
         }
+    }
+
+    /// Who sows nothing keeps the food of some days in a drought too: the holder gets what is over that day, no more.
+    #[test]
+    fn dues_leave_the_store_of_those_who_sow_nothing() {
+        let none = BTreeSet::new();
+        let today = day(&[], 0.0, &none);
+        let begin = |nth| {
+            let near = near(nth, f64::from(nth), 1.2, 0.0);
+            Place::begin(near, 1000.0, 10.0, Rain::default(), 1.0, &today)
+        };
+        let mut both = vec![begin(0), begin(1)];
+        let seat = both[0].near.site;
+        for p in &mut both {
+            (p.near.dues, p.near.seat, p.crop) = (0.2, Some(seat), 0.9);
+        }
+        let mut road = Vec::new();
+        for _ in 0..365 {
+            both[1].eat(&today);
+            let at = Instant::at_minute(0);
+            pay_dues(&mut both, TechTier::Bronze, &today, at, &mut road);
+        }
+        let need = 1000.0 * today.kcal;
+        assert!(both[1].barn >= (1.0 - 1e-9) * need * HAND_TO_MOUTH_D);
+        assert!(!road.is_empty());
     }
 
     /// Knives go to those who have no ore, against coin, and what is sent is gone at home.

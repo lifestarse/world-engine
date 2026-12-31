@@ -518,13 +518,15 @@ impl PolitySim {
             let p = x.prov as usize;
             let people = self.pop(j as usize);
             // By the law of power the land gives its whole harvest, and the holder takes his part of it.
-            let dues = self.dues_at(x.prov);
             let keeps = x.ks * self.lift(p);
             let keeps = if self.by_food() {
                 keeps * self.st.holds[p].order()
             } else {
                 self.lives_on(keeps)
             };
+            let fed = people::fed_on(people as f64, keeps, self.most(&[x.prov]), 1.0);
+            let harvest = self.st.yields[p];
+            let dues = self.dues_at(x.prov, fed * harvest);
             let id = |x: &crate::geo::Site| SiteId {
                 cell: CellId(x.cell),
                 nth: x.slot,
@@ -538,10 +540,10 @@ impl PolitySim {
                     0.0
                 },
                 people,
-                fed: people::fed_on(people as f64, keeps, self.most(&[x.prov]), 1.0),
-                harvest: self.st.yields[p],
+                fed,
+                harvest,
                 ores: ores(j),
-                land_km2: geo.provs[p].area_km2 / self.province_people(p).max(1.0),
+                land_km2: x.km2 / (people as f64).max(1.0),
                 dues: dues.unwrap_or(0.0),
                 seat: dues.map(|_| id(&geo.sites[geo.provs[p].main as usize])),
             }

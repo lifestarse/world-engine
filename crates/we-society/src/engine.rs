@@ -17,6 +17,8 @@ use crate::civ::{civ_people, Civ, CivMode, CivWorld};
 use crate::geo::{settles, ClimateTest, FoodTest, Land, Outside, PolityGeo, Reason};
 use crate::hist::{Hist, HistInput, ShockKind, Year, WINDOW};
 use crate::household::KinFacts;
+use crate::people;
+use crate::power::{holds_in, rules, Realm};
 use crate::rngx;
 use crate::surface::{arc, xyz_of, Surface};
 use crate::tales::{languages, told, Sky, Tellers, FORGOTTEN_Y};
@@ -239,16 +241,15 @@ impl Reading {
             .iter()
             .enumerate()
             .map(|(i, st)| {
-                let mut f = st.uf;
-                if let Some(sid) = capital_of.get(&(i as u32)) {
+                let seat = capital_of.get(&(i as u32)).map(|sid| {
                     // B.3: the capital bonus ramps in over CAP_RAMP years from cap_since.
-                    let ramp = ((hist.year - hist.states[*sid as usize].cap_since) as f64
-                        / crate::hist::CAP_RAMP as f64)
-                        .clamp(0.0, 1.0);
-                    f += ((2.2 * f + 0.05).clamp(0.0, 0.85) - f) * ramp;
-                }
-                let pop = people[i];
-                pop.min(math::round_half_even((pop as f64 * f).min(t.max_city as f64)) as u64)
+                    let s = &hist.states[*sid as usize];
+                    let grown = (hist.year - s.cap_since) as f64 / crate::hist::CAP_RAMP as f64;
+                    let way = geo.ways_from(st.prov, 0.5 * rules().season_d);
+                    let bread = hist.bread_of_seat(*sid, people[i] as f64, |p| way[p as usize]);
+                    (grown, bread)
+                });
+                geo.townspeople(i, people[i], seat, t.max_city)
             })
             .collect();
         // Species.
@@ -276,6 +277,20 @@ impl Reading {
             capital_of,
             species: rows,
         }
+    }
+
+    /// \[NEW\] What a head of a settlement of so many gets of its need in a usual year, by the count that says how many live there.
+    /// None in an age of machines.
+    fn fed(&self, i: usize, people: u64) -> Option<f64> {
+        let st = &self.geo.sites[i];
+        let pr = self.hist.prov.get(st.prov as usize)?;
+        let land = &self.geo.provs[st.prov as usize];
+        let then = land.keeps[self.geo.tier.index()];
+        if !holds_in(pr.tk) || !(then > 0.0) {
+            return None;
+        }
+        let keeps = st.ks * land.keeps[pr.tk] / then * pr.hold.order();
+        Some(people::fed_on(people as f64, keeps, land.most[pr.tk], 1.0))
     }
 
     fn site_id(&self, i: usize) -> SiteId {
