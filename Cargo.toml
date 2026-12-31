@@ -110,6 +110,10 @@ opt-level = 3
 [profile.quick.package.we-checks]
 opt-level = 1
 
+# The herd of a new settlement lives eight years, beast by beast and day by day, before anybody looks.
+[profile.quick.package.we-acts-material]
+opt-level = 1
+
 [profile.quick.package.we-hazards]
 opt-level = 1
 

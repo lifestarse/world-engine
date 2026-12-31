@@ -3,7 +3,7 @@
 //! seconds are those of the acts of the same name (`land_classes.json`).
 
 use super::*;
-use we_contracts::animals::table;
+use we_contracts::animals::{table, GREEN};
 use we_core::rng::Stream;
 
 /// \[A\] Milk of one milking of the length the table gives, kg: less goes faster; and to catch the beast, s.
@@ -38,6 +38,8 @@ pub struct Kept {
     pub slain: Vec<(EntityId, HerdBody)>,
     /// Seconds for which nothing was left to do.
     pub left_s: f64,
+    /// \[NEW\] Seconds a day that those who are left ask for.
+    pub asks_s: f64,
 }
 
 /// The seconds of an act of the table for one job, or for a unit with a tool.
@@ -64,7 +66,8 @@ impl LandStore {
 }
 
 /// So many seconds of hands go into the beasts that stand on a ground: milk first, then wool, then hay for the days in
-/// which nothing green is left outside, carried home over `road_m`.
+/// which nothing green is left outside, carried home over `road_m`. The hours in which nothing of this is to be done go into
+/// the watch over them (`asks`).
 pub fn keep_herd(store: &mut LandStore, yard: &EntityId, seconds: f64, road_m: f64) -> Kept {
     let mut out = Kept {
         left_s: seconds.max(0.0),
@@ -90,7 +93,8 @@ pub fn keep_herd(store: &mut LandStore, yard: &EntityId, seconds: f64, road_m: f
             jobs.push((id.clone(), b.udder_kg * part, shorn, nest, hard));
             if !b.card.hunts() && !b.card.in_water() {
                 let at = b.range.as_ref().unwrap_or(&b.stands);
-                let c_day = b.need_kcal(false) / herd::kcal_g_c() / table().web.digests_plants;
+                let green = b.need_kcal(false) * b.card.food[GREEN];
+                let c_day = green / herd::kcal_g_c() / table().web.digests_plants;
                 lean_c += c_day * store.lean_days(at);
                 range = Some(store.ground_of(at).clone());
             }
@@ -112,12 +116,13 @@ pub fn keep_herd(store: &mut LandStore, yard: &EntityId, seconds: f64, road_m: f
     let today = store.last_day.unwrap_or_default();
     let yard = store.ground_of(yard).clone();
     let mut care = store.care.remove(&yard).unwrap_or_default();
-    care.worked(seconds.max(0.0), today);
+    let days = care.worked(seconds.max(0.0), today);
     let rested = (care.named).is_none_or(|d| (today - d) as f64 > 0.5 * store.year());
     // Of those that breed fast some go whenever they are far too many for the hands.
     let month = (care.named).is_none_or(|d| today - d > MONTH_D);
     let most = care.hands_s / DAY_S * HERD_KG;
-    let load: f64 = store.kept_on(&yard).iter().map(|(_, b)| asks(b)).sum();
+    let load_of = |x: &LandStore| -> f64 { x.kept_on(&yard).iter().map(|(_, b)| asks(b)).sum() };
+    let load = load_of(store);
     let lean = rested && range.as_ref().is_some_and(|r| store.grows_lean(r, today));
     if lean || (month && load > OVER * most) {
         care.doomed = too_many(store, &yard, most);
@@ -156,12 +161,17 @@ pub fn keep_herd(store: &mut LandStore, yard: &EntityId, seconds: f64, road_m: f
             out.left_s -= s;
         }
     }
+    out.asks_s = load_of(store) / HERD_KG * DAY_S;
+    let done = |mut out: Kept| {
+        out.left_s = out.left_s.min((seconds - days * out.asks_s).max(0.0));
+        out
+    };
     let Some(range) = range.filter(|_| grass_c >= MOWN_FROM_C) else {
-        return out;
+        return done(out);
     };
     let has = store.hay.get(&yard).map_or(0.0, |h| h.c);
     let (Some(one), carry) = (Matter::in_spec("hay", 1.0), &data().ground.carry) else {
-        return out;
+        return done(out);
     };
     // A square metre is cut and its hay carried home.
     let kg_m2 = (grass_c - MOWN_TO_C) / one.c;
@@ -178,7 +188,7 @@ pub fn keep_herd(store: &mut LandStore, yard: &EntityId, seconds: f64, road_m: f
         store.hay.entry(yard).or_default().add(got);
         out.left_s -= kg * s_kg;
     }
-    out
+    done(out)
 }
 
 /// The part of its life that one has behind it.
@@ -195,7 +205,39 @@ const OVER: f64 = 1.5;
 const MONTH_D: i64 = 30;
 /// What a beast asks of the hands, kg of a herd.
 fn asks(b: &HerdBody) -> f64 {
-    b.kg().max(HERD_KG / HEADS)
+    asks_kg(b.kg())
+}
+fn asks_kg(kg: f64) -> f64 {
+    kg.max(HERD_KG / HEADS)
+}
+/// Seconds of the hands that it takes to catch one of a kind in the wild and to tame it. None = it never is tame.
+fn tames_s(of: &WildStock) -> Option<f64> {
+    let search_s = 3600.0 / (of.card.swept_km2_h() * of.per_km2).max(1e-9);
+    Some(search_s + of.card.tame_sessions()? * act_s("tame", None))
+}
+
+/// \[NEW\] Food that a herd of a kind gives for an hour of its keepers, kcal: the new flesh or the eggs, and the milk
+/// that the young leave.
+pub fn herd_gives(c: &AnimalCard) -> f64 {
+    let milk =
+        (1.0 - YOUNG_PART) * herd::milk_mean_kg(c) * we_contracts::makeup::kcal_per_kg("milk");
+    let hours = asks_kg(c.kg) / HERD_KG * DAY_S / 3600.0;
+    (c.makes_kcal_day(c.kg) + milk) / hours
+}
+
+/// \[NEW\] The same with the hours in which the first of the herd are caught and tamed, over the years a herd takes
+/// to grow. None where it does not give `need_kcal_h`, or where `hands` cannot hold as many as a herd begins with:
+/// nobody keeps such a kind.
+pub fn herd_pays(of: &WildStock, hands: f64, need_kcal_h: f64) -> Option<f64> {
+    let c = &of.card;
+    let first = (FOUNDERS + 1) as f64;
+    // What lives on flesh would have to be fed by the hunt.
+    if c.hunts() || first * c.kg > HERD_KG * hands {
+        return None;
+    }
+    let begins = first * tames_s(of)? / (HERD_YEARS as f64 * 365.25 * DAY_S * hands);
+    let gives = herd_gives(c) * (1.0 - begins);
+    (gives >= need_kcal_h).then_some(gives)
 }
 const DAY_S: f64 = 8.0 * 3600.0;
 const HANDS_DAYS: f64 = 30.0;
@@ -217,7 +259,8 @@ pub struct Care {
 }
 
 impl Care {
-    fn worked(&mut self, seconds: f64, today: i64) {
+    /// So many seconds came to the beasts since the last time. Gives the days that is.
+    fn worked(&mut self, seconds: f64, today: i64) -> f64 {
         let days = self.up_to.map_or(1, |d| (today - d).max(1)) as f64;
         let part = if self.up_to.is_none() {
             1.0
@@ -226,6 +269,7 @@ impl Care {
         };
         self.hands_s += (seconds / days - self.hands_s) * part;
         self.up_to = Some(today);
+        days
     }
 }
 
@@ -276,11 +320,18 @@ pub fn too_many(store: &LandStore, yard: &EntityId, most_kg: f64) -> Vec<EntityI
         let mut kg: f64 = (herd.iter().filter(|r| !go.contains(&r.0)))
             .map(|r| asks(r.1))
             .sum();
+        // Of the young males as many grow up as the mothers need sires; they go before any female.
+        let mut boys: Vec<_> = (herd.iter())
+            .filter(|(_, b)| !b.female && !b.grown())
+            .collect();
         let mut rest: Vec<_> = (herd.iter())
             .filter(|r| r.1.female && !stay.contains(&r.0))
             .collect();
-        rest.sort_by(|a, b| a.1.worth().total_cmp(&b.1.worth()).then(a.0.cmp(&b.0)));
-        for r in rest {
+        for rows in [&mut boys, &mut rest] {
+            rows.sort_by(|a, b| a.1.worth().total_cmp(&b.1.worth()).then(a.0.cmp(&b.0)));
+        }
+        let spare = boys.len().saturating_sub(need);
+        for r in boys.into_iter().take(spare).chain(rest) {
             if kg <= share {
                 break;
             }
@@ -315,12 +366,11 @@ pub fn tame_one(
     if kg > FEW * care.hands_s / DAY_S * HERD_KG || !(seconds > 0.0) {
         return (None, seconds.max(0.0));
     }
-    let Some(times) = of.card.tame_sessions() else {
+    let Some(whole_s) = tames_s(of) else {
         return (None, seconds);
     };
-    let search_s = 3600.0 / (of.card.swept_km2_h() * of.per_km2).max(1e-9);
     care.taming_s += seconds;
-    if care.taming_s < search_s + times * act_s("tame", None) {
+    if care.taming_s < whole_s {
         return (None, 0.0);
     }
     care.taming_s = 0.0;
@@ -368,6 +418,7 @@ impl LandStore {
         self.herd.extend(o.herd);
         self.hay.extend(o.hay);
         self.care.extend(o.care);
+        self.last_day = self.last_day.or(o.last_day);
         let (b, more) = (&mut self.herd_book, o.herd_book);
         for (to, m) in [
             (&mut b.came, more.came),

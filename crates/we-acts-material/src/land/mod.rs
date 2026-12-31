@@ -21,7 +21,9 @@ pub mod tick;
 pub use data::{data, LaClass, ToolAlt};
 pub use ground::{End, Ground, GroundDay, Matter, Standing};
 pub use herd::{beast_number, HerdBody, HerdBook, HerdNews};
-pub use keep::{keep_herd, past_herd, tame_one, too_many, Care, Herders, Kept};
+pub use keep::{
+    herd_gives, herd_pays, keep_herd, past_herd, tame_one, too_many, Care, Herders, Kept,
+};
 pub use kinds::Wild;
 pub use ops::{run_step, StepEnv, StepResult};
 pub use tick::{
@@ -526,13 +528,18 @@ impl Plot {
         if self.green.len() != GREEN_PARTS || self.green.iter().any(|c| *c < 0.0) {
             return 1.0;
         }
-        let half = |from: usize| {
-            let of = (0..GREEN_PARTS / 2).map(|k| self.green[(from + k) % GREEN_PARTS]);
-            of.sum::<f64>()
-        };
-        let most = (0..GREEN_PARTS).map(half).fold(0.0, f64::max);
+        let at = Plot::green_part(day, year_d);
+        let mut half: f64 = self.green[..GREEN_PARTS / 2].iter().sum();
+        let (mut most, mut now) = (half, half);
+        for from in 1..GREEN_PARTS {
+            half += self.green[(from + GREEN_PARTS / 2 - 1) % GREEN_PARTS] - self.green[from - 1];
+            most = most.max(half);
+            if from == at {
+                now = half;
+            }
+        }
         if most > 0.0 {
-            half(Plot::green_part(day, year_d)) / most
+            now / most
         } else {
             1.0
         }

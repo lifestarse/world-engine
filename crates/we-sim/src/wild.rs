@@ -5,7 +5,7 @@
 use crate::det::{stream, D_WILD};
 use crate::error::{bad, SimResult};
 use crate::oracles::WorldOracles;
-use crate::state::WorldState;
+use crate::state::{SiteState, WorldState};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_body::animals::{in_beasts, left_under, live_on, Country, Pasture, BEASTS_ILL};
@@ -32,6 +32,8 @@ const TAKES_KM2: f64 = 0.01;
 /// anybody looked.
 const DAY_S: f64 = 8.0 * 3600.0;
 const HUNTED_YEARS: f64 = 30.0;
+/// \[NEW\] \[A\] Hours a year that the hands of a people have for its food, for each head, beside house, fire and cloth.
+pub const FOOD_HOURS: f64 = 900.0;
 /// \[A\] The part of the fruit of a year that people come by before it rots, falls or is eaten by others.
 pub const FINDS: f64 = 0.01;
 /// \[A\] What one picks in an hour where it hangs thick, kg, and how thick it stands where he finds half of that, g/m2.
@@ -138,11 +140,11 @@ impl WildSite {
     fn reach_km2(&self) -> f64 {
         (std::f64::consts::PI * REACH_KM * REACH_KM).min(self.land_km2)
     }
-    /// \[NEW\] The part of it that people left to the wild.
-    fn wild_part(&self, people: u64) -> f64 {
+    /// \[NEW\] The part of it that the `people` who live there (`people_near`) left to the wild.
+    fn wild_part(&self, people: f64) -> f64 {
         let km2 = self.reach_km2();
         if km2 > 0.0 {
-            (1.0 - people as f64 * TAKES_KM2 / km2).max(0.0)
+            (1.0 - people * TAKES_KM2 / km2).max(0.0)
         } else {
             1.0
         }
@@ -211,10 +213,20 @@ pub fn biome_of(b: we_planet::records::Biome) -> PatchBiome {
     }
 }
 
-/// \[NEW\] The animals of the open country (or of its waters) around a settlement of `people` that somebody hunts, traps or
-/// meets, by name, as many as are there now: worms and flies are food of others and no game. Empty where no life is known.
-/// What flies is over the land. Nobody lives wild where the fields and yards of the people lie.
-pub fn game(wild: &WildSite, people: u64, water: bool) -> BTreeMap<String, WildStock> {
+/// \[NEW\] How many live within the reach of a settlement: its town, and of those who live on the land, each on his
+/// own of it all over `land_km2`, as many as that reach holds.
+pub fn people_near(s: &SiteState) -> f64 {
+    let town = s.urban_people() as f64;
+    let part =
+        (s.wild.as_ref().filter(|w| w.land_km2 > 0.0)).map_or(1.0, |w| w.reach_km2() / w.land_km2);
+    town + (s.population as f64 - town).max(0.0) * part
+}
+
+/// \[NEW\] The animals of the open country (or of its waters) around a settlement with `people` near it
+/// (`people_near`) that somebody hunts, traps or meets, by name, as many as are there now: worms and flies are food
+/// of others and no game. Empty where no life is known. What flies is over the land. Nobody lives wild where the
+/// fields and yards of the people lie.
+pub fn game(wild: &WildSite, people: f64, water: bool) -> BTreeMap<String, WildStock> {
     let part = if water { 1.0 } else { wild.wild_part(people) };
     let here = |c: &AnimalCard| c.is_game() && c.in_water() == water;
     wild.fauna
@@ -233,13 +245,14 @@ pub fn game(wild: &WildSite, people: u64, water: bool) -> BTreeMap<String, WildS
         .collect()
 }
 
-/// The country around a site that falls to its followed people, km2: their share of what all of them reach.
+/// The country around a site that falls to its followed people, km2: their share of what all who live near reach.
 fn share_km2(st: &WorldState, site: SiteId) -> Option<f64> {
     let s = st.sites.get(site)?;
     let wild = s.wild.as_ref()?;
     let heads = st.residents(site).len().max(1) as f64;
-    let part = (heads / s.population.max(1) as f64).min(1.0);
-    let km2 = wild.reach_km2() * wild.wild_part(s.population) * part;
+    let near = people_near(s);
+    let part = (heads / near.max(1.0)).min(1.0);
+    let km2 = wild.reach_km2() * wild.wild_part(near) * part;
     (km2 > 0.0).then_some(km2)
 }
 
@@ -277,13 +290,13 @@ fn wins(st: &WorldState, site: SiteId, goes: Goes, seconds: f64) -> Option<BTree
     let s = st.sites.get(site)?;
     let (wild, km2) = (s.wild.as_ref()?, share_km2(st, site).unwrap_or(0.0));
     let hours = seconds.max(0.0) / 3600.0;
+    let near = people_near(s);
     Some(match goes {
-        Goes::Game { water } => (game(wild, s.population, water).into_iter())
+        Goes::Game { water } => (game(wild, near, water).into_iter())
             .map(|(name, of)| {
                 let there = of.per_km2 * km2;
                 // One hour after the other finds less.
-                let swept =
-                    of.card.swept_km2_h() * hours / km2.max(1e-9) * wild.wild_part(s.population);
+                let swept = of.card.swept_km2_h() * hours / km2.max(1e-9) * wild.wild_part(near);
                 (name, there * (1.0 - we_core::math::exp(-swept)))
             })
             .filter(|(_, n)| *n > 0.0)
@@ -371,8 +384,50 @@ pub(crate) fn kcal_h(st: &WorldState, site: SiteId, trade: &str) -> Option<f64> 
     Some(kg * feeds_kcal_kg(water))
 }
 
-/// \[NEW\] Before anybody looked the hunters and fishers of a site went out as they do now, for a generation: the country is what they
-/// left of it.
+/// \[NEW\] What an hour that a head of a site spends on food must bring, kcal: they are `FOOD_HOURS` a year. None =
+/// nobody lives there.
+pub fn need_kcal_h(st: &WorldState, site: SiteId) -> Option<f64> {
+    let day_min = st.sites.get(site)?.day_min();
+    let ids = st.residents(site);
+    let rows = ids.iter().filter_map(|p| st.people.get(*p));
+    let day: f64 = rows.map(|p| crate::larder::need_day(p, day_min)).sum();
+    let std = f64::from(day_min) / we_core::time::STD_DAY_MINUTES as f64;
+    (!ids.is_empty()).then(|| day / std / ids.len() as f64 * YEAR_DAYS / FOOD_HOURS)
+}
+
+/// \[NEW\] Seconds a day in which a work that wins `kcal_h` in an hour feeds all the followed people of a site.
+pub fn feeds_all_s(st: &WorldState, site: SiteId, kcal_h: f64) -> f64 {
+    let heads = st.residents(site).len() as f64;
+    let day = need_kcal_h(st, site).unwrap_or(0.0) * FOOD_HOURS / YEAR_DAYS * heads;
+    day / kcal_h.max(1e-9) * 3600.0
+}
+
+/// Hours a day on a km2 that a people goes on to hunt such beasts of the land (or of the water), of the `hours` its
+/// hunters have: one more would bring less than `need_kcal_h`. `part`: that of the country that is wild.
+fn worth_hours(wild: &WildSite, water: bool, part: f64, hours: f64, need_kcal_h: f64) -> f64 {
+    let kcal_h = |hours: f64| {
+        let rows = wild.fauna.values().filter(|s| s.card.in_water() == water);
+        let kg_h =
+            rows.map(|s| s.per_km2 * s.card.swept_km2_h() * s.card.kg * left_under(s, hours));
+        kg_h.sum::<f64>() * part * feeds_kcal_kg(water)
+    };
+    if kcal_h(hours) >= need_kcal_h {
+        return hours;
+    }
+    let (mut lo, mut hi) = (0.0, hours);
+    for _ in 0..30 {
+        let mid = 0.5 * (lo + hi);
+        if kcal_h(mid) >= need_kcal_h {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// \[NEW\] Before anybody looked the hunters and fishers of a site went out as they do now, for a generation, but no
+/// more of them than it fed: the country is what they left of it.
 pub fn hunted_before(st: &mut WorldState, site: SiteId) {
     let mut hands: BTreeMap<String, f64> = BTreeMap::new();
     for p in st.people.values().filter(|p| p.core.alive && p.is_at(site)) {
@@ -380,14 +435,19 @@ pub fn hunted_before(st: &mut WorldState, site: SiteId) {
             *hands.entry(j.occupation.clone()).or_default() += 1.0;
         }
     }
-    let Some(km2) = share_km2(st, site) else {
+    let (Some(km2), Some(need)) = (share_km2(st, site), need_kcal_h(st, site)) else {
         return;
     };
+    let near = st.sites.get(site).map_or(0.0, people_near);
     let Some(wild) = st.sites.get_mut(site).and_then(|s| s.wild.as_mut()) else {
         return;
     };
-    let hours = |trade: &str| hands.get(trade).copied().unwrap_or(0.0) * DAY_S / 3600.0 / km2;
-    let (land, water) = (hours("hunter"), hours("fisher"));
+    let hours = |trade: &str, water: bool| {
+        let has = hands.get(trade).copied().unwrap_or(0.0) * DAY_S / 3600.0 / km2;
+        let part = if water { 1.0 } else { wild.wild_part(near) };
+        worth_hours(wild, water, part, has, need)
+    };
+    let (land, water) = (hours("hunter", false), hours("fisher", true));
     for (name, of) in &wild.fauna {
         let left = left_under(of, if of.card.in_water() { water } else { land });
         if left < 1.0 && of.card.is_game() {
@@ -434,7 +494,7 @@ pub fn live(st: &mut WorldState, or: &WorldOracles, at: Instant) -> Vec<(SiteId,
         let Some(s) = st.sites.get_mut(site) else {
             continue;
         };
-        let (people, beasts) = (s.population, s.sick.beasts);
+        let (people, beasts) = (people_near(s), s.sick.beasts);
         let Some(wild) = s.wild.as_mut() else {
             continue;
         };
@@ -701,19 +761,19 @@ mod tests {
             sick: BTreeMap::new(),
             herd_sick: BTreeMap::new(),
         };
-        let land = game(&wild, 0, false);
+        let land = game(&wild, 0.0, false);
         assert_eq!(land.len(), 2, "no fish and no ants");
         assert_eq!(
             (land["rodent"].per_km2, land["predator"].per_km2),
             (300.0, 0.3)
         );
-        let water = game(&wild, 0, true);
+        let water = game(&wild, 0.0, true);
         assert_eq!((water.len(), water["fish"].per_km2), (1, 800.0));
         // Half of the country within reach is fields and yards.
-        let town = game(&wild, 5000, false);
+        let town = game(&wild, 5000.0, false);
         assert!((town["rodent"].per_km2 - 150.0).abs() < 1e-9);
         wild.now.insert("rodent".into(), 0.5);
-        let after = game(&wild, 0, false)["rodent"];
+        let after = game(&wild, 0.0, false)["rodent"];
         assert_eq!((after.per_km2, after.full_km2), (150.0, 300.0));
         // They grow back by their own young, and nobody comes from nothing.
         live_on(&wild.fauna, &mut wild.now, 3650.0, None);

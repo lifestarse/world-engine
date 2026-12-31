@@ -129,7 +129,7 @@ impl Waking {
 /// twilight and snow, where the sun hardly rises.
 const BY_THE_FIRE: f64 = 1.0 / 3.0;
 /// Work shorter than this nobody sets out for \[A\].
-const LEAST_WORK: i32 = 30;
+pub const LEAST_WORK: i32 = 30;
 
 /// What a body spends over the day at most, year in, year out, in times its rest: more it cannot digest \[A\].
 const LASTING: f64 = 2.2;

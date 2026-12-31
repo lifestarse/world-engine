@@ -441,7 +441,7 @@ impl<S: EventStore> Engine<S> {
         };
         s.wild
             .as_ref()
-            .map(|w| we_sim::wild::game(w, s.population, water))
+            .map(|w| we_sim::wild::game(w, we_sim::wild::people_near(s), water))
             .unwrap_or_default()
     }
 

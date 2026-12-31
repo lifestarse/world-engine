@@ -1761,6 +1761,20 @@ fn a_herd_lives_on_the_ground_it_stands_on() {
     assert!(narrow.herd.values().all(|r| r.dead));
 }
 
+/// \[NEW\] What a kind gives for the hours it takes says whether it is herded, not its size or its food.
+#[test]
+fn a_kind_is_herded_when_it_pays_for_its_keepers() {
+    let of = |sp: &str| stock(sp, 10.0, 0.0, 1.0);
+    let cow = of("ungulate");
+    let gives = herd_gives(&cow.card);
+    let pays = herd_pays(&cow, 2.0, 0.5 * gives).unwrap();
+    assert!(pays > 0.5 * gives && pays < gives, "{pays} of {gives}");
+    assert!(herd_pays(&cow, 2.0, 1.1 * gives).is_none());
+    // Too heavy for few hands; and who lives on flesh is fed by nobody.
+    assert!(herd_pays(&cow, 0.1, 0.5 * gives).is_none());
+    assert!(herd_pays(&of("predator"), 2.0, 0.0).is_none());
+}
+
 /// What a plant gives a field and a hand is read off its card.
 #[test]
 fn crops_and_forage_follow_from_the_plants_of_the_place() {

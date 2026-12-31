@@ -17,7 +17,8 @@ use we_core::id::{PersonId, SiteId};
 use we_core::math;
 use we_core::time::{Instant, LocalDay, Span, STD_YEAR_MIN};
 use we_mind::agency::schedule::{
-    in_window, sleep_cycle, sleep_len, work_share, Light, Waking, DAY, EVEN_LIGHT, MEAL_MIN,
+    in_window, sleep_cycle, sleep_len, work_share, Light, Waking, DAY, EVEN_LIGHT, LEAST_WORK,
+    MEAL_MIN,
 };
 use we_mind::person::trades::{self, Work};
 use we_mind::person::work::{clock_shift, pick_occupation, Job, Shift};
@@ -47,6 +48,8 @@ const LOOK_S: f64 = 1800.0;
 const FORGOT: f64 = 0.001;
 /// \[A\] Nobody goes out for food for longer than so many times the usual hours: then he looks for other work.
 const LONG_HUNT: f64 = 4.0;
+/// \[A\] What a herd gives is known by the mean of so many days.
+const HERD_DAYS: f64 = 30.0;
 /// Wares lie at most so deep in one another.
 const DEEP: u8 = 6;
 
@@ -60,6 +63,8 @@ pub struct Round {
     pub ground_s: BTreeMap<String, f64>,
     /// The seconds of its busiest days: who works a ground stays with it through the season in which it asks for little.
     pub peak_s: BTreeMap<String, f64>,
+    /// \[NEW\] Food that the beasts of the settlement gave in a day of late, kcal (`herd_fed`).
+    pub herd_kcal: f64,
     /// Hands these grounds have room for; no entry = nobody knows a bound.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub room: BTreeMap<String, f64>,
@@ -71,6 +76,7 @@ impl Default for Round {
             light: EVEN_LIGHT,
             ground_s: BTreeMap::new(),
             peak_s: BTreeMap::new(),
+            herd_kcal: 0.0,
             room: BTreeMap::new(),
         }
     }
@@ -317,9 +323,12 @@ fn asked(
         }
     }
     // The food of the day, by the hours it takes those who look for it outside the fields.
-    let feeds = |t: &str| open.iter().any(|j| j.food && j.occupation == t);
+    // What the beasts give is known, once their keepers have told of a day; the rest is looked for by the others.
+    let known = |t: &str| trades::in_herds(t) && s.round.ground_s.contains_key(t);
+    let feeds = |t: &str| !known(t) && open.iter().any(|j| j.food && j.occupation == t);
     let need = ids.iter().filter_map(|p| st.people.get(*p));
     let need: f64 = need.map(|p| crate::larder::need_day(p, s.day_min())).sum();
+    let need = (need - s.round.herd_kcal).max(0.0);
     let found = uses()
         .iter()
         .find(|(spec, _)| makeup::is_food(spec.as_str()) && trades::ware(spec.as_str()).is_none());
@@ -456,16 +465,38 @@ pub fn ground_took(
     } else {
         took * A_LITTLE
     };
-    // Each of them looks around: a ground whose hands nobody sent out would never tell that it is ripe.
-    let looks = LOOK_S * crate::holdings::hands_of(st, site, trade).len().max(1) as f64;
+    let looks = looks_s(st, site, trade);
     if let Some(s) = st.sites.get_mut(site) {
         s.round.ground_s.insert(trade.to_string(), next + looks);
         let peak = s.round.peak_s.entry(trade.to_string()).or_default();
-        *peak = (*peak * (1.0 - FORGOT)).max(given);
+        *peak = (*peak * (1.0 - FORGOT)).max(took);
         match room {
             Some(n) => s.round.room.insert(trade.to_string(), n),
             None => s.round.room.remove(trade),
         };
+    }
+}
+
+/// Each of them looks around: a ground whose hands nobody sent out would never tell that it is ripe.
+fn looks_s(st: &WorldState, site: SiteId, trade: &str) -> f64 {
+    LOOK_S * crate::holdings::hands_of(st, site, trade).len().max(1) as f64
+}
+
+/// \[NEW\] The beasts of a trade ask for so many seconds a day, whoever came to them; they took so many.
+pub fn beasts_ask(st: &mut WorldState, site: SiteId, trade: &str, asks: f64, took: f64) {
+    let looks = looks_s(st, site, trade);
+    if let Some(s) = st.sites.get_mut(site) {
+        s.round.ground_s.insert(trade.to_string(), asks + looks);
+        let peak = s.round.peak_s.entry(trade.to_string()).or_default();
+        *peak = (*peak * (1.0 - FORGOT)).max(took);
+    }
+}
+
+/// \[NEW\] The beasts of a settlement gave so much food in so many days, kcal.
+pub fn herd_fed(st: &mut WorldState, site: SiteId, kcal: f64, days: f64) {
+    if let Some(s) = st.sites.get_mut(site) {
+        let part = (days / HERD_DAYS).min(1.0);
+        s.round.herd_kcal += (kcal / days - s.round.herd_kcal) * part;
     }
 }
 
@@ -483,7 +514,7 @@ pub(crate) fn by_the_clock(s: &SiteState) -> bool {
     s.tech >= TechTier::Industrial
 }
 
-/// The hours of a person on `day`, by what is asked of his trade. None = nothing to do.
+/// The hours of a person, the `nth` of his trade, on the day `day_no`, by what is asked of it. None = nothing to do.
 fn hours(
     st: &WorldState,
     or: &WorldOracles,
@@ -491,6 +522,7 @@ fn hours(
     pid: PersonId,
     job: &Job,
     a: &Asked,
+    (nth, day_no): (u32, i64),
     at: Instant,
 ) -> Option<Shift> {
     let day_s = capacity_s(st, or, s, pid, at);
@@ -506,7 +538,19 @@ fn hours(
     } else {
         1.0
     };
-    let std_min = part.min(1.0) * day_s / 60.0 * f64::from(DAY) / f64::from(s.day_min());
+    let all_min = part * day_s / 60.0 * f64::from(DAY) / f64::from(s.day_min());
+    let mut std_min = all_min.min(day_s / 60.0 * f64::from(DAY) / f64::from(s.day_min()));
+    let least = f64::from(LEAST_WORK);
+    if std_min > 0.0 && std_min < least {
+        // Too little for all of them to set out for: they go by turns.
+        let hands = a.hands.max(1);
+        let go = (all_min * f64::from(hands) / least).round() as u32;
+        std_min = if (nth + day_no.rem_euclid(i64::from(hands)) as u32) % hands < go {
+            least
+        } else {
+            0.0
+        };
+    }
     let day = waking(st, or, pid, at);
     let hours = day.work_hours(std_min as i32, s.round.light, sees_by_night(st, or, pid))?;
     Shift::of_std(hours, s.day_min())
@@ -610,16 +654,19 @@ pub(crate) fn set_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day:
         }
     }
     let Some(s) = st.sites.get(site) else { return };
+    let mut came: BTreeMap<&str, u32> = BTreeMap::new();
     let set: Vec<(PersonId, Option<Shift>)> = ids
         .iter()
         .filter_map(|pid| {
             let job = st.people.get(*pid)?.econ.job.as_ref()?;
             let a = all.get(&job.occupation).copied().unwrap_or_default();
+            let nth = came.entry(job.occupation.as_str()).or_default();
+            let turn = (std::mem::replace(nth, *nth + 1), day.0);
             let h = job.employed().then(|| {
                 if by_the_clock(s) {
                     clock_shift(st.seed, *pid, day, s.day_min())
                 } else {
-                    hours(st, or, s, *pid, job, &a, at)
+                    hours(st, or, s, *pid, job, &a, turn, at)
                 }
             });
             Some((*pid, h.flatten()))

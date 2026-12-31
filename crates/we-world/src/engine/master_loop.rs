@@ -2,8 +2,9 @@
 
 use super::*;
 
-/// \[A\] In a long skip the ground and the herds have the hours of so many days at once: no crop waits longer for its reapers.
-const TENDED_DAYS: i64 = 5;
+/// \[A\] In a long skip the ground and the herds have the hours of so many days at once: no crop waits longer for its
+/// reapers, and an udder holds the milk of one day.
+const TENDED_DAYS: i64 = 1;
 
 impl<S: EventStore> Engine<S> {
     /// Adds or removes a watch point; a watched site is Active (ARCHITECTURE.md 9.3 `watch`).

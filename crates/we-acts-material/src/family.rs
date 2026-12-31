@@ -163,6 +163,9 @@ pub struct MaterialFamily {
     /// [NEW] A stored state that did not decode, kept as it was so that taking the state back
     /// ('ActFamily::state') does not lose it.
     undecoded: Mutex<Option<we_contracts::simple::SimpleValue>>,
+    /// [NEW] The land store that was read last, or kept, and the value it stands for: what did not change is neither
+    /// read nor written again.
+    known: Mutex<Option<(we_contracts::simple::SimpleValue, crate::land::LandStore)>>,
     /// [NEW] The last encode or decode failure of the family state ('take_state_fault').
     state_fault: Mutex<Option<String>>,
 }
@@ -179,6 +182,7 @@ impl Clone for MaterialFamily {
             errors: Mutex::new(lock(&self.errors).clone()),
             land: Mutex::new(lock(&self.land).clone()),
             undecoded: Mutex::new(lock(&self.undecoded).clone()),
+            known: Mutex::new(lock(&self.known).clone()),
             state_fault: Mutex::new(lock(&self.state_fault).clone()),
         }
     }
@@ -450,6 +454,7 @@ impl MaterialFamily {
             errors: Mutex::new(Vec::new()),
             land: Mutex::new(crate::land::LandStore::default()),
             undecoded: Mutex::new(None),
+            known: Mutex::new(None),
             state_fault: Mutex::new(None),
         })
     }
@@ -1187,8 +1192,15 @@ impl ActFamily for MaterialFamily {
         if *land == crate::land::LandStore::default() {
             return Some(we_contracts::simple::SimpleValue::NULL);
         }
+        let mut known = lock(&self.known);
+        if let Some((v, _)) = known.as_ref().filter(|(_, was)| *was == *land) {
+            return Some(v.clone());
+        }
         match we_contracts::simple::SimpleValue::of(&*land) {
-            Ok(v) => Some(v),
+            Ok(v) => {
+                *known = Some((v.clone(), land.clone()));
+                Some(v)
+            }
             Err(e) => {
                 *lock(&self.state_fault) =
                     Some(format!("{}: land store does not encode: {e}", self.id));
@@ -1208,8 +1220,16 @@ impl ActFamily for MaterialFamily {
             *lock(&self.land) = crate::land::LandStore::default();
             return;
         }
+        let mut known = lock(&self.known);
+        if let Some((_, was)) = known.as_ref().filter(|(v, _)| v.same(state)) {
+            *lock(&self.land) = was.clone();
+            return;
+        }
         match serde_json::from_value::<crate::land::LandStore>(state.get().clone()) {
-            Ok(st) => *lock(&self.land) = st,
+            Ok(st) => {
+                *known = Some((state.clone(), st.clone()));
+                *lock(&self.land) = st;
+            }
             Err(e) => {
                 *lock(&self.land) = crate::land::LandStore::default();
                 *lock(&self.undecoded) = Some(state.clone());

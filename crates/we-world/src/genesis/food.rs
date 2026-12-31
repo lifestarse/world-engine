@@ -19,15 +19,13 @@ use we_contracts::world::SpeciesProfile;
 use we_core::math;
 use we_planet::records::SoilTexture;
 use we_planet::Planet;
-use we_sim::wild::{feeds_kcal_kg, FINDS};
+use we_sim::wild::{feeds_kcal_kg, FINDS, FOOD_HOURS as HOURS};
 use we_society::geo::{Board, FoodTest, FED_TIERS};
 use we_society::people::even_fed;
 
 const YEAR_DAYS: f64 = 365.25;
 const M2_KM2: f64 = 1.0e6;
-/// \[A\] Hours a year that the hands of a people have for its food, for each head, beside house, fire and cloth; and the hours
-/// of a harvest that does not wait: a month of ten hours, six hands of ten heads.
-const HOURS: f64 = 900.0;
+/// \[A\] The hours of a harvest that does not wait, for each head: a month of ten hours, six hands of ten heads.
 const REAP_HOURS: f64 = 180.0;
 /// \[A\] Who finds free land takes the rested ground first: it gives so much more.
 const FRESH: f64 = 1.5;

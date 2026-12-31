@@ -5,20 +5,57 @@
 use crate::error::ContractError;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use we_core::error::InvalidReason;
 
-/// A JSON value restricted to simple data. Default: null.
-#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct SimpleValue(serde_json::Value);
+/// A JSON value restricted to simple data. Default: null. Copies share the value, so a large state is handed on for nothing.
+#[derive(Clone, Default)]
+pub struct SimpleValue(Option<Arc<serde_json::Value>>);
+
+static NOTHING: serde_json::Value = serde_json::Value::Null;
+
+impl PartialEq for SimpleValue {
+    fn eq(&self, other: &SimpleValue) -> bool {
+        self.same(other) || self.get() == other.get()
+    }
+}
+
+impl std::fmt::Debug for SimpleValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SimpleValue").field(self.get()).finish()
+    }
+}
+
+impl Serialize for SimpleValue {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.get().serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for SimpleValue {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<SimpleValue, D::Error> {
+        serde_json::Value::deserialize(d).map(SimpleValue::wrap)
+    }
+}
 
 impl SimpleValue {
-    pub const NULL: SimpleValue = SimpleValue(serde_json::Value::Null);
+    pub const NULL: SimpleValue = SimpleValue(None);
+
+    fn wrap(v: serde_json::Value) -> SimpleValue {
+        SimpleValue((!v.is_null()).then(|| Arc::new(v)))
+    }
+    /// \[NEW\] Both are copies of one value. False does not say that they differ.
+    pub fn same(&self, other: &SimpleValue) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
 
     /// Wrap a value after checking it (s01 3.2).
     pub fn new(v: serde_json::Value) -> Result<SimpleValue, ContractError> {
         if we_core::canon::is_simple(&v) {
-            Ok(SimpleValue(v))
+            Ok(SimpleValue::wrap(v))
         } else {
             Err(ContractError::invalid("simple_value", InvalidReason::NonFinite))
         }
@@ -26,17 +63,17 @@ impl SimpleValue {
     /// A float; NaN and infinities are refused.
     pub fn number(x: f64) -> Result<SimpleValue, ContractError> {
         serde_json::Number::from_f64(x)
-            .map(|n| SimpleValue(serde_json::Value::Number(n)))
+            .map(|n| SimpleValue::wrap(serde_json::Value::Number(n)))
             .ok_or_else(|| ContractError::invalid("simple_value", InvalidReason::NonFinite))
     }
     pub fn int(x: i64) -> SimpleValue {
-        SimpleValue(serde_json::Value::from(x))
+        SimpleValue::wrap(serde_json::Value::from(x))
     }
     pub fn text(s: impl Into<String>) -> SimpleValue {
-        SimpleValue(serde_json::Value::String(s.into()))
+        SimpleValue::wrap(serde_json::Value::String(s.into()))
     }
     pub fn flag(b: bool) -> SimpleValue {
-        SimpleValue(serde_json::Value::Bool(b))
+        SimpleValue::wrap(serde_json::Value::Bool(b))
     }
     /// Serialize any value into simple data (canonical form).
     pub fn of<T: Serialize + ?Sized>(x: &T) -> Result<SimpleValue, ContractError> {
@@ -44,17 +81,17 @@ impl SimpleValue {
         SimpleValue::new(v)
     }
     pub fn get(&self) -> &serde_json::Value {
-        &self.0
+        self.0.as_deref().unwrap_or(&NOTHING)
     }
     pub fn into_inner(self) -> serde_json::Value {
-        self.0
+        self.0.map_or(serde_json::Value::Null, Arc::unwrap_or_clone)
     }
     pub fn is_null(&self) -> bool {
-        self.0.is_null()
+        self.0.is_none()
     }
     /// Still simple (always true for values built through this type; kept for deserialised data).
     pub fn is_simple(&self) -> bool {
-        we_core::canon::is_simple(&self.0)
+        we_core::canon::is_simple(self.get())
     }
 }
 

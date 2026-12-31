@@ -137,6 +137,9 @@ const ALONE_HARDER: f64 = 2.5;
 const HUNTER_HARDER: f64 = 1.5;
 /// \[A\] With less brain than this nothing is learnt about a man.
 const LEARNS: f64 = 0.1;
+/// \[A\] What is cast with so many others at a time was led by nobody, and is twice as slow to follow a man; with
+/// more, slower still.
+const LED: f64 = 20.0;
 /// \[A\] Distance at which a beast of 1 kg flees from a man, m, and its power of the mass: the greater ones see farther and
 /// are worth more to him (Blumstein 2006 has such a slope for birds) \[unverified\]. In water nobody sees far.
 const FLEE_M: f64 = 20.0;
@@ -250,15 +253,20 @@ impl AnimalCard {
         if self.inside >= 0.5 || !(kg > 0.0) {
             return None;
         }
+        let kcal_kg = crate::makeup::kcal_per_kg("egg").max(1.0);
+        let day = self.makes_kcal_day(kg) / kcal_kg;
+        // Who lays thousands lays small ones.
+        let one = (EGG_KG * math::powf(kg, EGG_EXP)).min(day * 365.0 / self.litter.max(1.0));
+        Some((day, one))
+    }
+    /// \[NEW\] Food for others that one of so many kg makes of its own in a day, the mean of its life, kcal: new
+    /// flesh or eggs.
+    pub fn makes_kcal_day(&self, kg: f64) -> f64 {
         let web = &table().web;
         let blood = self.warm + (1.0 - self.warm) * web.cold_need;
         let burns = REST_KCAL * math::powf(kg, REST_EXP) * web.active * blood * self.costs;
         let grows = web.grows(self.warm);
-        let kcal_kg = crate::makeup::kcal_per_kg("egg").max(1.0);
-        let day = burns * grows / (1.0 - grows) / kcal_kg;
-        // Who lays thousands lays small ones.
-        let one = (EGG_KG * math::powf(kg, EGG_EXP)).min(day * 365.0 / self.litter.max(1.0));
-        Some((day, one))
+        burns * grows / (1.0 - grows)
     }
     /// How often one must come to it until it is tame. None = it never is: it learns nothing or lives in the water.
     pub fn tame_sessions(&self) -> Option<f64> {
@@ -267,7 +275,8 @@ impl AnimalCard {
         }
         let alone = if self.herd < 2.0 { ALONE_HARDER } else { 1.0 };
         let hunter = if self.hunts() { HUNTER_HARDER } else { 1.0 };
-        Some((TAME_TIMES / math::sqrt(self.quotient) * alone * hunter).max(1.0))
+        let led = 1.0 + self.litter / LED;
+        Some((TAME_TIMES / math::sqrt(self.quotient) * alone * hunter * led).max(1.0))
     }
     /// It goes on a rope.
     pub fn leads(&self) -> bool {

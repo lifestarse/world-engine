@@ -102,7 +102,7 @@ fn crowd_of(
         thrift += (p.body.as_ref()).map_or(0.0, |b| b.needs.reserves.thrift());
     }
     let wild = s.wild.as_ref().map_or(0.0, |w| {
-        crate::wild::game(w, people, false)
+        crate::wild::game(w, crate::wild::people_near(s), false)
             .values()
             .map(|k| k.per_km2 * k.card.warm)
             .sum::<f64>()

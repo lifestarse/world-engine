@@ -4,10 +4,10 @@
 
 use super::*;
 use std::sync::OnceLock;
-use we_contracts::animals::{table, FLEECE_DAYS};
+use we_contracts::animals::{table, Web, DEAD, FLEECE_DAYS, FLESH, FOODS, GREEN, RICH};
 use we_core::id::{CreatureId, WorldSeed};
 use we_core::math;
-use we_core::rng::{Domain, Stream};
+use we_core::rng::{mix64, Domain, Stream, GOLDEN};
 
 const BORN: Domain = Domain("land.herd.born");
 /// Newborn animals have their number from a draw: this bit keeps it apart from what the world counts and from the wild.
@@ -38,6 +38,8 @@ pub const WEAK: f64 = 0.8;
 /// within reach in a day \[A\].
 const STUBBLE_C: f64 = 15.0;
 const TWIGS_A_DAY: f64 = 0.001;
+/// \[A\] Seeds, buds and what creeps among them, that a beast comes by in a day, against the leaves they grow among.
+const SEEDS_A_DAY: f64 = 0.0002;
 /// Milk is digested nearly whole \[A\].
 const MILK_DIGESTS: f64 = 0.95;
 /// Days a mother of 1 kg carries, and the power of the mass; mass of all young at birth, kg, the same way \[A\] (after
@@ -190,6 +192,18 @@ fn milk_kcal_kg() -> f64 {
     of.map_or(0.0, |of| of.iter().map(kcal).sum())
 }
 
+/// Days that a mother of so many kg carries.
+fn carries_days(kg: f64) -> f64 {
+    CARRIES_D * math::powf(kg, CARRIES_EXP)
+}
+/// \[NEW\] Milk of a day, the mean over the herd and its years, half of them males, kg.
+pub(super) fn milk_mean_kg(card: &AnimalCard) -> f64 {
+    let carries = carries_days(card.kg);
+    let gives = MILK_TIMES * carries;
+    let round = (carries + 0.5 * gives).max(365.25);
+    0.5 * card.milk_kg_day(card.kg) * (gives / round).min(1.0)
+}
+
 impl HerdBody {
     /// One of so many kg as it comes to people: neither fat nor thin.
     pub fn of(sp: &str, card: AnimalCard, kg: f64, age_y: f64, stands: EntityId) -> HerdBody {
@@ -261,11 +275,10 @@ impl HerdBody {
     pub fn grown(&self) -> bool {
         self.lean_kg >= 0.8 * self.full_kg()
     }
-    /// Whether one dies of its age today, by a draw of 0..1.
-    fn worn_out(&self, draw: f64) -> bool {
+    /// Whether one is dead of its age: so many of a hundred like it are by now, and `lot`, 0..1, says which of them it is.
+    fn worn_out(&self, lot: f64) -> bool {
         let life = self.card.life_y.max(0.01) * 365.25;
-        let past = |d: f64| math::powf(d / life, AGE_POWER);
-        draw < 1.0 - math::exp(past(self.age_d - 1.0) - past(self.age_d))
+        lot < 1.0 - math::exp(-math::powf(self.age_d / life, AGE_POWER))
     }
     /// What it burns in a day, kcal. Cold blood burns less, whatever the weather \[A\].
     pub(super) fn need_kcal(&self, harnessed: bool) -> f64 {
@@ -275,7 +288,7 @@ impl HerdBody {
         REST_KCAL * math::powf(self.kg(), REST_EXP) * web.active * way * self.card.costs * blood
     }
     fn carries_days(&self) -> f64 {
-        CARRIES_D * math::powf(self.card.kg, CARRIES_EXP)
+        carries_days(self.card.kg)
     }
     fn litter_kg(&self) -> f64 {
         (LITTER_KG * math::powf(self.card.kg, LITTER_EXP)).min(LITTER_MOST * self.card.kg)
@@ -325,6 +338,10 @@ enum Bite {
     Grass,
     /// Low leaves of trees and bushes.
     Twigs,
+    /// Seeds, buds and what creeps among the plants.
+    Seeds,
+    /// What lies rotting on the ground, with what lives in it.
+    Litter,
     /// The hay that people stacked where it stands.
     Stack,
     /// Dead stalks, when there is nothing better.
@@ -440,18 +457,28 @@ impl LandStore {
         if !self.plots.contains_key(self.ground_of(place)) {
             return Matter::NONE;
         }
+        let lies = self.ground_of(place);
+        let lies = self
+            .plots
+            .get(lies)
+            .map_or(Matter::NONE, |p| p.ground.litter);
+        let want = match what {
+            Bite::Litter if lies.c > 0.0 => lies.times(want.c / lies.c),
+            _ => want,
+        };
         let got = self.draw(place, want, |g, m| {
             let most = match what {
                 Bite::Grass => g.grass.leaf.c - STUBBLE_C,
                 Bite::Twigs => TWIGS_A_DAY * g.trees.leaf.c,
-                Bite::Stack | Bite::Dry => f64::INFINITY,
+                Bite::Seeds => SEEDS_A_DAY * (g.trees.leaf.c + g.grass.leaf.c),
+                Bite::Stack | Bite::Litter | Bite::Dry => f64::INFINITY,
             };
             let part = (most.max(0.0) / m.c.max(1e-12)).min(1.0);
             let m = m.times(part);
             part * match what {
                 Bite::Grass => g.pick(m, false),
-                Bite::Twigs => g.pick(m, true),
-                Bite::Stack | Bite::Dry => earth::dry_stalks(g, m),
+                Bite::Twigs | Bite::Seeds => g.pick(m, true),
+                Bite::Stack | Bite::Litter | Bite::Dry => earth::dry_stalks(g, m),
             }
         });
         want.times(got)
@@ -538,15 +565,13 @@ pub fn herd_day(store: &mut LandStore, day: i64) {
             continue;
         };
         let there = sires.get(&(b.stands.clone(), b.sp.clone())).copied();
-        let sire = there.is_some() && store.time_to_conceive(b, day);
-        let own = Stream::root(WorldSeed(number(&id))).domain(BORN);
-        let burns = 1.0 + DIFFER * (2.0 * own.unit("burns") - 1.0);
-        let draw = own.sub(day);
-        let young = body_day(store, b, burns, rec.harnessed, sire);
+        let (more, lot) = lots(number(&id));
+        let burns = 1.0 + DIFFER * (2.0 * more - 1.0);
+        let young = body_day(store, b, burns, rec.harnessed, there.map(|_| day));
         let dies = if b.lean_kg < DIES * b.best_kg {
             Some("hunger")
         } else {
-            b.worn_out(draw.unit("age")).then_some("age")
+            b.worn_out(lot).then_some("age")
         };
         let mother = b.clone();
         let (n, gives, calm) = there.unwrap_or((1.0, b.gives, b.calm));
@@ -554,8 +579,12 @@ pub fn herd_day(store: &mut LandStore, day: i64) {
         let owner = rec.owner;
         rec.dead = dies.is_some();
         store.herd.insert(id.clone(), rec);
+        let draw = |n: u64| {
+            let own = Stream::root(WorldSeed(number(&id))).domain(BORN);
+            own.sub(day).sub(n)
+        };
         for (n, kg) in young.into_iter().enumerate() {
-            let key = draw.sub(n as u64);
+            let key = draw(n as u64);
             let one = beast_number(key);
             let child = EntityId::Actor(ActorId::Creature(one));
             let body = HerdBody {
@@ -600,10 +629,30 @@ pub fn herd_day(store: &mut LandStore, day: i64) {
     }
 }
 
+/// Two draws of 0..1 that a beast has for life. Its number was drawn itself, so its bits, well mixed, are enough:
+/// thousands of beasts live thousands of days before anybody looks.
+fn lots(number: u64) -> (f64, f64) {
+    let lot = |n: u64| {
+        (mix64(number.wrapping_add(n.wrapping_mul(GOLDEN))) >> 11) as f64 / (1u64 << 53) as f64
+    };
+    (lot(1), lot(2))
+}
+
 fn number(id: &EntityId) -> u64 {
     match id {
         EntityId::Actor(ActorId::Creature(c)) => c.0,
         _ => 0,
+    }
+}
+
+/// The part that is digested of what a kind finds itself, the mean of its foods.
+fn digests_mean(web: &Web, card: &AnimalCard) -> f64 {
+    let own = || (0..FOODS).filter(|f| *f != FLESH);
+    let all: f64 = own().map(|f| card.food[f]).sum();
+    if all > 0.0 {
+        own().map(|f| card.food[f] * web.digests(f)).sum::<f64>() / all
+    } else {
+        web.digests_plants
     }
 }
 
@@ -613,7 +662,7 @@ fn body_day(
     b: &mut HerdBody,
     burns: f64,
     harnessed: bool,
-    sire: bool,
+    sire: Option<i64>,
 ) -> Vec<f64> {
     let web = &table().web;
     let need = burns * b.need_kcal(harnessed);
@@ -633,7 +682,8 @@ fn body_day(
         0.0
     };
     let nest = b.lays().map_or(0.0, |(day, _)| day);
-    let egg_kcal = we_contracts::makeup::kcal_per_kg("egg") / TO_FLESH;
+    static EGG: OnceLock<f64> = OnceLock::new();
+    let egg_kcal = *EGG.get_or_init(|| we_contracts::makeup::kcal_per_kg("egg") / TO_FLESH);
     let lean = (b.full_kg() - b.lean_kg).max(0.0);
     let fatter = (FAT_FULL * b.lean_kg - b.fat_kg).max(0.0);
     let more =
@@ -642,7 +692,7 @@ fn body_day(
         kcal: 0.0,
         waste_c: 0.0,
         eaten: Matter::NONE,
-        room_c: GUT * need / unit / web.digests_plants,
+        room_c: GUT * need / unit / digests_mean(web, &b.card),
         want: need + more.min((GUT - 1.0) * need),
     };
     // Out of a hand, then from the mother, then what grows, then what lies dry.
@@ -658,21 +708,29 @@ fn body_day(
             _ => b.mother = None,
         }
     }
-    let (mut out_c, grazes) = (0.0, !b.card.hunts() && !b.card.in_water());
-    static DRY: OnceLock<[Option<Matter>; 2]> = OnceLock::new();
-    let dry = DRY.get_or_init(|| ["hay", "straw"].map(|k| Matter::in_spec(k, 1.0)));
-    let [hay, straw] = dry.map(|one| one.filter(|_| grazes));
-    for (feed, digests, what) in [
-        (hay, web.digests_plants, Bite::Grass),
-        (hay, web.digests_plants, Bite::Twigs),
-        (hay, web.digests_plants, Bite::Stack),
-        (straw, web.digests_dead, Bite::Dry),
+    // What it looks for is how it spends its day: of each food it finds at most that part of what its gut takes. Flesh it
+    // does not find with people.
+    let mut out_c = 0.0;
+    static FEED: OnceLock<[Option<Matter>; 3]> = OnceLock::new();
+    let feed = FEED.get_or_init(|| ["hay", "straw", "grain"].map(|k| Matter::in_spec(k, 1.0)));
+    let [hay, straw, grain] = feed.map(|one| one.filter(|_| !b.card.in_water()));
+    let mut finds = b.card.food.map(|part| GUT * need * part);
+    for (feed, food, digests, what) in [
+        (hay, GREEN, web.digests_plants, Bite::Grass),
+        (hay, GREEN, web.digests_plants, Bite::Twigs),
+        (grain, RICH, web.digests(RICH), Bite::Seeds),
+        (straw, DEAD, web.digests_dead, Bite::Litter),
+        (hay, GREEN, web.digests_plants, Bite::Stack),
+        (straw, GREEN, web.digests_dead, Bite::Dry),
     ] {
-        let Some(one) = feed else { continue };
+        let Some(one) = feed.filter(|_| meals.want.min(finds[food]) > 0.0) else {
+            continue;
+        };
         let grounds = [Some(b.stands.clone()), b.range.clone()];
         for (n, place) in grounds.into_iter().enumerate() {
             let Some(place) = place else { continue };
-            let kg = (meals.want / (one.c * unit * digests)).min(meals.room_c / one.c);
+            let want = meals.want.min(finds[food]);
+            let kg = (want / (one.c * unit * digests)).min(meals.room_c / one.c);
             if kg <= 0.0 {
                 continue;
             }
@@ -684,6 +742,7 @@ fn body_day(
             if n > 0 {
                 out_c += got.c;
             }
+            finds[food] = (finds[food] - got.c * unit * digests).max(0.0);
             meals.eat(got, digests);
         }
     }
@@ -781,7 +840,7 @@ fn body_day(
                 b.milk_d = MILK_TIMES * b.carries_days();
             }
         }
-    } else if sire && b.ready() {
+    } else if b.ready() && sire.is_some_and(|day| store.time_to_conceive(b, day)) {
         b.carried_d = 1.0;
     }
     // It leaves its dung where it grazes and where it stands, half and half of what it fetched outside \[A\].
