@@ -1262,7 +1262,7 @@ Known limits of fire:
 
 * **Little wood does too much to a body.** 14 kg of wood burn one of 60 kg to bones and char within 3 h, for its fat burns with all the skin that is alight and one node knows no wet core. In nature a pyre needs far more [unverified]. This is a fault and not solved.
 * Near the edge between burning on and going out the result hangs on `view`, `mixes`, the thickness of the sticks and the numbers of `flames.spread`. They were fitted to what is plausible, not measured [unverified].
-* `alight` stays as it was when all fuel is gone. Whether something burns is `alight` and fuel together.
+* `alight` stays as it was on char in a space that is still hot, and falls when the space cools. Whether something burns is `alight` and fuel together.
 * There is no tar, no soot and no sulphur, ash does not melt and bone loses no carbon dioxide.
 
 ### Known limits of matter

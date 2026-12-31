@@ -2183,11 +2183,11 @@
    "do": [
     {
      "state": "a.alight",
-     "by": "((a.alight+seed*hot)*max(0,1.02-a.alight)*max(0,j)+slow*a.alight*min(0,j))*f/a.kindles"
+     "by": "((a.alight+seed*hot)*max(0,1.02-a.alight)*max(0,j)*f+slow*a.alight*min(0,j))/a.kindles"
     }
    ],
    "status": "estimate",
-   "note": "net heat J on the skin that burns: what its own flame gives back, the rays and the air of the space, less what the cold inside takes. alight grows e-fold in kindles while J > 0 and falls five times slower while J < 0; above Ton it takes by itself. Moisture is the water of the piece and nothing else. All numbers [unverified]"
+   "note": "net heat J on the skin that burns: what its own flame gives back, the rays and the air of the space, less what the cold inside takes. alight grows e-fold in kindles while J > 0, only over what is not char yet (f), and falls five times slower while J < 0, whatever is left to burn; above Ton it takes by itself. Moisture is the water of the piece and nothing else. All numbers [unverified]"
   },
   {
    "id": "heat.chars",
@@ -2221,7 +2221,7 @@
     "S": "a.skin*min(1,(a.m/a.kg0)^(2/3))",
     "own": "h/cp*f*Lv*ln(1+Yo*Ef/Lv)",
     "J": "own+l.view*eps*sb*(b.T^4-Tc^4)+h*(b.T-Tc)-max(0*Ton,Ton-a.T)*6*a.inner_k/a.thick",
-    "rate": "l.touch*a.alight*S*0.5*(J+sqrt(J*J+(300*J0)^2))/Lv*left/(a.kg.burnable+1e-3*a.kg0)",
+    "rate": "l.touch*a.alight*S*max(0*J0,J)/Lv*left/(a.kg.burnable+1e-3*a.kg0)",
     "X": "min(3,a.kg.water/(a.kg.burnable+1e-3*a.kg0))",
     "Ef": "E*max(0,1-X*Lst/qv)"
    },
@@ -2239,7 +2239,7 @@
    ],
    "path": "flame",
    "status": "model",
-   "note": "the skin that burns gives off gases by the heat J of flames.spread; the space pays that heat. Without the row for energy a cold piece stands still in the solver. All numbers [unverified]"
+   "note": "the skin that burns gives off gases by the heat J of flames.spread, and none where it loses more than it gets; the space pays that heat. Without the row for energy a cold piece stands still in the solver. All numbers [unverified]"
   },
   {
    "id": "char.glows",
@@ -2591,7 +2591,7 @@
     "S": "a.skin*min(1,(a.m/a.kg0)^(2/3))",
     "own": "h/cp*f*Lv*ln(1+Yo*Ef/Lv)",
     "J": "own+l.view*eps*sb*(b.T^4-Tc^4)+h*(b.T-Tc)-max(0*Ton,Ton-a.T)*6*a.inner_k/a.thick",
-    "rate": "l.touch*a.alight*S*0.5*(J+sqrt(J*J+(300*J0)^2))/Lv*X*max(0,min(1,(b.T-a.T)/(100*k1)))*a.kg.burnable/(a.kg.burnable+0.01*a.kg0)",
+    "rate": "l.touch*a.alight*S*max(0*J0,J)/Lv*X*max(0,min(1,(b.T-a.T)/(100*k1)))*a.kg.burnable/(a.kg.burnable+0.01*a.kg0)",
     "X": "min(3,a.kg.water/(a.kg.burnable+1e-3*a.kg0))",
     "Ef": "E*max(0,1-X*Lst/qv)"
    },
