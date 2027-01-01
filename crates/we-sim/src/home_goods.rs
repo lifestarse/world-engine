@@ -253,7 +253,7 @@ fn need_day_kg(
 // ---------------------------------------------------------------------------------------------- the household
 
 /// The homes of a site with who lives in them, in id order.
-fn homes(st: &WorldState, site: SiteId) -> BTreeMap<PlaceId, Vec<PersonId>> {
+pub(crate) fn homes(st: &WorldState, site: SiteId) -> BTreeMap<PlaceId, Vec<PersonId>> {
     let mut out: BTreeMap<PlaceId, Vec<PersonId>> = BTreeMap::new();
     for (id, p) in st.people.living() {
         if let Some(home) = p.ext.home.filter(|_| p.core.alive && p.is_at(site)) {
@@ -287,12 +287,9 @@ fn grown_m(st: &WorldState, people: &[PersonId]) -> f64 {
     grown.reduce(f64::max).unwrap_or(ADULT_HEIGHT_M)
 }
 
-/// \[NEW\] The house these people live in. The grown build it for the grown of their kind, so a child lowers no ceiling, and
-/// the house is as high as before when the tallest of them moves out or dies.
-pub fn build_of(st: &WorldState, site: SiteId, people: &[PersonId]) -> Option<Build> {
-    let s = st.sites.get(site)?;
-    let climate = s
-        .hazard_site
+/// \[NEW\] The country the houses of a site are built for.
+pub(crate) fn country_of(s: &crate::state::SiteState) -> DwellingClimate {
+    s.hazard_site
         .as_ref()
         .map_or_else(DwellingClimate::default, |h| DwellingClimate {
             t_mean_c: Some(h.t_mean_c),
@@ -300,22 +297,46 @@ pub fn build_of(st: &WorldState, site: SiteId, people: &[PersonId]) -> Option<Bu
             precip_mm: Some(h.precip_mm),
             biome: Some(h.biome),
             slope_deg: Some(h.slope_deg),
-        });
+        })
+}
+
+/// \[NEW\] What tells the house of these people from another house of their site.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct HouseFor {
+    flat: bool,
+    heads: usize,
+    grown_m: f64,
+}
+
+/// \[NEW\] The house these people ask for. None: nobody knows the site.
+pub(crate) fn house_for(st: &WorldState, site: SiteId, people: &[PersonId]) -> Option<HouseFor> {
+    let s = st.sites.get(site)?;
     let first = people.first().and_then(|p| st.people.get(*p));
-    let flat = first
-        .and_then(|p| p.ext.address.as_ref())
-        .map_or(s.town(), |a| a.flat.is_some());
+    Some(HouseFor {
+        flat: first
+            .and_then(|p| p.ext.address.as_ref())
+            .map_or(s.town(), |a| a.flat.is_some()),
+        heads: people.len(),
+        grown_m: grown_m(st, people),
+    })
+}
+
+/// \[NEW\] The house these people live in. The grown build it for the grown of their kind, so a child lowers no ceiling, and
+/// the house is as high as before when the tallest of them moves out or dies.
+pub fn build_of(st: &WorldState, site: SiteId, people: &[PersonId]) -> Option<Build> {
+    let s = st.sites.get(site)?;
+    let house = house_for(st, site, people)?;
     Some(build_dwelling(
-        if flat {
+        if house.flat {
             HousingClass::Flat
         } else {
             HousingClass::House
         },
         s.tech,
-        &climate,
-        people.len() as u32,
+        &country_of(s),
+        house.heads as u32,
         Some(u32::try_from(s.population).unwrap_or(u32::MAX)),
-        grown_m(st, people),
+        house.grown_m,
     ))
 }
 

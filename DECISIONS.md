@@ -1633,3 +1633,7 @@ The owner, 2026-12-28, after live trials of entries 108 to 117: food, the dead a
     - `ahead.rs`: for the households somebody looks at, what stands at home is run up to each ten minutes ahead, and each cooking of `doings` is worked out before its end (`larder::cook_ahead`).
     - No answer and no fingerprint changes. Measured with 100 ms between steps, longest `observe`: world 306 33 ms, world 21 44 ms, world 5 26 ms, the first look after opening left out.
     - **Left:** the first look after opening takes 70-100 ms in worlds 306 and 21, the first step 55-105 ms (cause not found); a step of 75-145 ms in world 306 where the table of a household cooks two lots one after the other.
+217. **A hearth warms the house that its people built [NEW]** (extends 211, 213).
+    - `fires::heat_of_house` built a house of its own for the count of the heat, 1.71 m high for every kind. Now `fires` takes the house of `home_goods::build_of`, the one the map shows and the stock of a home is counted for. `heat_in` is the one law for the heat of a given house; hearths of like houses are counted once.
+    - World 5 (people of mass 1.0) keeps its fingerprint by this law, world 306 (0.703) gets another.
+    - **Left:** the test of genesis for a place to live (`daily/livable.rs`) still asks by the height of man: `PersonKind` has no height.
