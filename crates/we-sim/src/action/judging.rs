@@ -158,8 +158,12 @@ pub fn decide(entry: Option<&CatalogEntry>, f: &Facts) -> Result<Option<CheckSpe
         }
     }
     // body. Who is unconscious lies there: he can only wait, and a pure check changes nothing.
-    if f.senseless && !matches!(entry.handler, Handler::None | Handler::Wait) {
+    let waits = matches!(entry.handler, Handler::None | Handler::Wait);
+    if f.senseless && !waits {
         return Err(RefusalCode::BodySenseless);
+    }
+    if f.asleep && !(waits || entry.asleep) {
+        return Err(RefusalCode::BodyAsleep);
     }
     if !f.hands_ok {
         return Err(RefusalCode::BodyNeeds);
@@ -457,6 +461,7 @@ pub(super) fn facts_of(
     f.has_sheet = sheet.is_some();
     f.custody = crate::law::in_custody(st, pid);
     f.senseless = person.body.as_ref().is_some_and(|b| !b.vit.conscious());
+    f.asleep = crate::daily::sleeps_on(person, start);
     f.on_road = person.on_road();
     f.target_known = entry.target_kind.map(|k| match (&req.target, k) {
         (Some(TargetRef::Actor(ActorId::Person(t))), ActTargetKind::Person) => {

@@ -1318,6 +1318,11 @@ fn apply_batch(
                 if let (Some(id), Some(by)) = (id, src) {
                     note_wound(st, by.actor, *pid, id, at);
                 }
+                // Nobody sleeps through a wound but who has lost his senses.
+                let slept = |p: &crate::state::Person| crate::contacts::abed(p, at);
+                if id.is_some() && st.people.get(*pid).is_some_and(slept) {
+                    crate::care::rouse(st, or, *pid, at, &mut out);
+                }
                 if !ok {
                     out.push(SimEvent::Routed {
                         owner: "body".to_string(),
@@ -1484,6 +1489,15 @@ fn apply_batch(
                 who: ActorId::Person(pid),
                 to,
             } => {
+                // Who gets up is awake.
+                if *to == Posture::Stand
+                    && st
+                        .people
+                        .get(*pid)
+                        .is_some_and(|p| crate::contacts::abed(p, at))
+                {
+                    crate::care::rouse(st, or, *pid, at, &mut out);
+                }
                 // Without a body, unconscious or in water he takes none.
                 let taken = st
                     .people

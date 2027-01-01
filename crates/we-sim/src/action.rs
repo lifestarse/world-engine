@@ -64,6 +64,8 @@ pub enum RefusalCode {
     VersusSheet,
     /// \[NEW\] The actor is unconscious.
     BodySenseless,
+    /// \[NEW\] The actor sleeps.
+    BodyAsleep,
     BodyNeeds,
     BodyUsing,
     BodyImpossible,
@@ -109,6 +111,7 @@ impl RefusalCode {
             RefusalCode::VersusNone => "versus.none",
             RefusalCode::VersusSheet => "versus.sheet",
             RefusalCode::BodySenseless => "body.senseless",
+            RefusalCode::BodyAsleep => "body.asleep",
             RefusalCode::BodyNeeds => "body.needs",
             RefusalCode::BodyUsing => "body.using",
             RefusalCode::BodyImpossible => "body.impossible",
@@ -145,6 +148,7 @@ impl RefusalCode {
             | RefusalCode::VersusNone
             | RefusalCode::VersusSheet => "integrity",
             RefusalCode::BodySenseless
+            | RefusalCode::BodyAsleep
             | RefusalCode::BodyNeeds
             | RefusalCode::BodyUsing
             | RefusalCode::BodyImpossible
@@ -208,9 +212,8 @@ pub fn refuse_reason(v: &Verdict) -> Result<Option<RefuseReason>, String> {
         "place.closed" => R::PlaceClosed,
         "place.no_road" | "place.unknown" | "no_such_place" | "flee.nowhere" => R::PlaceNoRoad,
         "door.locked" => R::PlaceLocked,
-        "body.senseless" | "body.needs" | "body.impossible" | "actor.dead" | "actor.sheet" => {
-            R::BodyDown
-        }
+        "body.senseless" | "body.asleep" | "body.needs" | "body.impossible" | "actor.dead"
+        | "actor.sheet" => R::BodyDown,
         "body.held" => R::BodyHeld,
         "body.using" => R::BodyNoHands,
         "body.exhausted" => R::BodyTired,
@@ -300,6 +303,8 @@ pub struct CatalogEntry {
     pub looks: u32,
     /// \[NEW\] Needs a fine grip (manipulator >= `we_contracts::world::FINE_GRIP`).
     pub fine: bool,
+    /// \[NEW\] A sleeper does it: he sleeps on, or ends his sleep by it.
+    pub asleep: bool,
 }
 
 const fn e(verb: &'static str, handler: Handler) -> CatalogEntry {
@@ -316,6 +321,7 @@ const fn e(verb: &'static str, handler: Handler) -> CatalogEntry {
         restore: false,
         looks: 0,
         fine: false,
+        asleep: false,
     }
 }
 const fn port(
@@ -452,7 +458,10 @@ pub static CATALOG: &[CatalogEntry] = &[
     // household (we-mind verbs)
     house("eat", true),
     house("drink", true),
-    house("sleep", true),
+    CatalogEntry {
+        asleep: true,
+        ..house("sleep", true)
+    },
     house("wash", true),
     CatalogEntry {
         // The daily dish (`cook`): what he makes of it hangs on his eyes, not on his fingers.
@@ -481,7 +490,10 @@ pub static CATALOG: &[CatalogEntry] = &[
     port("turn", "arena.posture", "turn", 0, None, None),
     port("kneel", "arena.posture", "kneel", 0, None, None),
     port("sit", "arena.posture", "sit", 0, None, None),
-    port("stand", "arena.posture", "stand", 0, None, Some("stand")),
+    CatalogEntry {
+        asleep: true,
+        ..port("stand", "arena.posture", "stand", 0, None, Some("stand"))
+    },
     port("lie_down", "arena.posture", "lie", 0, None, None),
     port("gesture", "signal", "gesture", 0, None, None),
     port("nod", "signal", "nod", 0, None, None),
@@ -664,6 +676,8 @@ pub struct Facts {
     pub custody: bool,
     /// \[NEW\] He is unconscious.
     pub senseless: bool,
+    /// \[NEW\] He sleeps, and not only through the night he leaves off when he is asked (`daily::sleeps_on`).
+    pub asleep: bool,
     /// \[NEW\] Somebody holds him and the act leads elsewhere.
     pub held: bool,
     /// \[NEW\] He is under way between two settlements.

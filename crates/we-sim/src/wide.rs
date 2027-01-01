@@ -1022,6 +1022,97 @@ mod tests {
         assert!(scared > 0, "who gets out of his burning home is frightened");
     }
 
+    /// The heat of a burning house wakes who sleeps in it, and he gets out; whom it does not wake, drunk or full of smoke, lies
+    /// there and does nothing.
+    #[test]
+    fn a_sleeper_wakes_and_leaves_a_burning_house_and_the_senseless_does_not() {
+        use we_body::types::LocCause;
+        let or = fire_oracles();
+        let (mut out_of_it, mut left_in) = (0, 0);
+        for seed in 0..60u64 {
+            let (mut st, _) = world(seed, &or);
+            ready(&mut st);
+            let ids = st.residents(site_a());
+            let now = st.now;
+            for (i, pid) in ids.iter().enumerate() {
+                stand(&mut st, *pid, At::Place(ROOM));
+                let ctx = st.step_ctx(*pid, now);
+                let p = st.people.get_mut(*pid).expect("p");
+                p.ext.home = Some(HOUSE);
+                let until = now.minute().0 + 600;
+                (p.plan.busy_until, p.ext.woke) = (until, until);
+                let b = p.body.as_mut().expect("body");
+                b.fall_asleep(Some(600.0), None, &ctx, &mut Vec::new());
+                b.vit.loc_cause = [
+                    None,
+                    None,
+                    None,
+                    Some(LocCause::Alcohol),
+                    Some(LocCause::Co),
+                ][i];
+            }
+            let start = st
+                .site(site_a())
+                .expect("a")
+                .clock(st.epoch)
+                .ledger_minute(now);
+            let day = st
+                .site(site_a())
+                .expect("a")
+                .clock(st.epoch)
+                .local(now)
+                .day
+                .0;
+            let fire = hz::HazardEvent {
+                id: "house_fire.test".to_string(),
+                day,
+                minute: 0,
+                dur_min: 60,
+                near: true,
+                start,
+                data: hz::HazardKind::HouseFire { place: HOUSE },
+            };
+            let site = st.sites.get_mut(site_a()).expect("a");
+            site.hazards.events.push(fire.clone());
+            let mut ev = crate::hazards::strike_one(&mut st, &or, site_a(), &fire, now, true, true);
+            // Before he chooses anew, for he may lie down again elsewhere.
+            let up: Vec<bool> = ids
+                .iter()
+                .map(|pid| crate::contacts::awake_at(&st, *pid, now))
+                .collect();
+            let later = now.saturating_add(Span::minutes(5));
+            let exec = &mut crate::action::NoExecutor;
+            ev.extend(crate::agents::run_npcs(&mut st, &or, exec, later, 1000).1);
+            for (i, pid) in ids.iter().enumerate() {
+                let died =
+                    |e: &SimEvent| matches!(e, SimEvent::PersonDied { who, .. } if who == pid);
+                let left =
+                    |e: &SimEvent| matches!(e, SimEvent::OutOfFire { who, .. } if who == pid);
+                let acted = |e: &SimEvent| matches!(e, SimEvent::Action { actor, done: true, .. } if *actor == ActorId::Person(*pid));
+                if i >= 3 {
+                    assert!(
+                        !up[i] && !ev.iter().any(|e| left(e) || acted(e)),
+                        "seed {seed} {pid:?}: {ev:?}"
+                    );
+                    let here = crate::agents::where_at(&st, *pid, later);
+                    assert!(
+                        here.is_none_or(|at| at == ROOM),
+                        "seed {seed} {pid:?}: {here:?}"
+                    );
+                    left_in += 1;
+                } else if !ev.iter().any(died) {
+                    assert!(ev.iter().any(left), "seed {seed} {pid:?}: {ev:?}");
+                    assert!(up[i], "seed {seed} {pid:?}");
+                    out_of_it += 1;
+                }
+            }
+        }
+        assert!(
+            out_of_it > 0 && left_in > 0,
+            "{out_of_it} got out, {left_in} lay there"
+        );
+    }
+
     /// space-place-graph#0: a house fire finds inside who was in the house at the minute it broke out, not who is
     /// there at midnight: one leaves the house at noon, another comes home then, and the others are at work.
     #[test]

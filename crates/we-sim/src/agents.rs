@@ -1001,6 +1001,15 @@ impl DailyWorld for Daily<'_> {
                 u32::MAX
             });
         }
+        let p = self.st.people.get(pid)?;
+        if crate::daily::sleeps_on(p, at) {
+            // A sleeper decides nothing: what calls for him wakes him, and so does his own fear; else he sleeps on.
+            let left = p.body.as_ref()?.needs.sleep.until - p.body_min(at)?;
+            let scared = crate::hazards::runs_scared(p, or, pm);
+            if !(scared && care::rouse(self.st, or, pid, at, &mut self.events)) {
+                return Some((left.ceil() as u32).max(1));
+            }
+        }
         if let Some(ev) = ask_for_food(self.st, self.or, pid, at) {
             self.events.extend(ev);
         }
@@ -1551,7 +1560,8 @@ mod tests {
         for lot in head.econ.larder.0.clone() {
             (head.econ.larder).take(&lot.spec, lot.lump.kg() * too_much);
         }
-        let evening = st.now.minute().0 + 20 * 60;
+        // Later he would be asleep from want of sleep, and a sleeper chooses nothing.
+        let evening = st.now.minute().0 + 15 * 60;
         (st, or, two, evening)
     }
 

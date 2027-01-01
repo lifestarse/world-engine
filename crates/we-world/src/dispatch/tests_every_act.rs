@@ -207,11 +207,12 @@ fn done(h: &mut Home, cls: &ClassId, about: &[(Role, HKey)]) -> FreeRun {
 }
 
 /// Who is unconscious does nothing: no act there is, about nothing, another person, a thing or food, also laid into the store of his
-/// home. The judge says so, and so does the doing. Nor does a sleeper lay anything in.
+/// home. The judge says so, and so does the doing. A sleeper sleeps on or gets up, and nothing else; his menu has the way out of it.
 #[test]
 fn nobody_acts_without_his_senses() {
     use we_contracts::effect::{FoodAt, Party};
     let (mut cases, mut wrong) = (0, BTreeMap::<String, Vec<String>>::new());
+    let mut wakes = std::collections::BTreeSet::new();
     for how in ["unconscious", "asleep"] {
         let mut h = home(SEEDS[0]);
         let foods = ["bread", "meat", "berries"]
@@ -221,8 +222,17 @@ fn nobody_acts_without_his_senses() {
             .collect();
         let who = h.who;
         millions::condition(&mut h, who, how);
-        // A verb of the world is asked of a sleeper too: he gets up by it. Here he only lays in.
-        let skips = |cls: &ClassId| how == "asleep" && !course::LAYS_IN.contains(&cls.as_str());
+        if how == "asleep" {
+            let menu = h.e.observe(h.c).unwrap().menu;
+            let rows: Vec<&str> = menu.iter().map(|m| m.verb.as_str()).collect();
+            assert!(rows.contains(&"stand"), "{rows:?}");
+        }
+        // To sleep on.
+        let sleeps = |e: &Engine<MemStore>, cls: &ClassId| {
+            let plan = e.acts.catalog.class(cls).map(|c| &c.plan);
+            how == "asleep"
+                && plan.is_some_and(|p| p.iter().all(|s| s.prim == we_acts::Prim::Sleep))
+        };
         let other = HKey::Actor(ActorId::Person(h.other));
         let purse = we_sim::household::purse_head(&h.e.st, h.who).unwrap_or(h.who);
         let at = FoodAt::Of(Party::Person(purse));
@@ -254,20 +264,25 @@ fn nobody_acts_without_his_senses() {
             }
             let stands = h.e.st.clone();
             for (cls, answer) in judged(&h, one) {
-                if skips(&cls) {
-                    continue;
-                }
                 cases += 1;
+                let sleeps = sleeps(&h.e, &cls);
                 let mut note = |whose: &str| {
                     let row = format!("{}: {whose} {how}", cls.as_str());
                     wrong.entry(row).or_default().push(what.clone());
                 };
-                if answer.is_ok() {
-                    note("allowed to who is");
-                }
                 let run = done(&mut h, &cls, &roles);
-                if run.refusal.is_none() {
-                    note("done by who is");
+                let body = h.e.st.people.get(h.who).and_then(|p| p.body.as_ref());
+                let up = body.is_some_and(|b| b.vit.conscious() && !b.asleep());
+                if up && run.done && answer.is_ok() {
+                    wakes.insert(cls.as_str().to_string());
+                } else if !sleeps {
+                    // Who may get up may still not do it about everything.
+                    if answer.is_ok() && !wakes.contains(cls.as_str()) {
+                        note("allowed to who is");
+                    }
+                    if run.refusal.is_none() {
+                        note("done by who is");
+                    }
                 }
                 h.e.st = stands.clone();
             }
@@ -289,6 +304,7 @@ fn nobody_acts_without_his_senses() {
         rows.len(),
         rows.join("\n")
     );
+    assert_eq!(Vec::from_iter(wakes), ["body_care.get_up"]);
 }
 
 /// The same holds for the food in the store of his home, which he has not yet in his hand: every act about every sort of

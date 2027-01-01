@@ -126,8 +126,8 @@ pub(super) fn f4_a_person_caught_in_a_quake_flees_home() {
                     Vec::<Instant>::new(),
                     "seed {seed} {me:?} ran without panic"
                 );
-                // Only a cry for help he heard (`care::cry` keeps the minute he learned of it) breaks off what he is at: he
-                // decides anew and may leave. It came after the quake and before he went. A talk in the shop takes him
+                // Only a wound that wakes him and a cry for help he heard (`care::cry` keeps the minute he learned of it) break
+                // off what he is at: he decides anew and may leave. It came after the quake and before he went. A talk in the shop takes him
                 // nowhere: the hurt who cries there wakes him, runs home and cries again, and he left when he walked after her.
                 let left = ev.iter().find_map(|e| match e {
                     SimEvent::Action {
@@ -143,11 +143,12 @@ pub(super) fn f4_a_person_caught_in_a_quake_flees_home() {
                 });
                 let heard = p.mind.alarm.since;
                 let called = left.is_some_and(|m| (pm..=m).contains(&heard));
+                let woken = slept(me) && p.body.as_ref().is_some_and(|b| !b.wounds.is_empty());
                 assert!(
-                    called || here == Some(shop),
+                    called || woken || here == Some(shop),
                     "seed {seed} {me:?} {here:?}, heard at {heard}, left at {left:?}"
                 );
-                kept_calm += usize::from(!called);
+                kept_calm += usize::from(here == Some(shop));
             }
         }
     }
@@ -219,6 +220,39 @@ pub(super) fn f4_a_panic_wakes_a_sleeping_body() {
             asleep(player),
             !fear_role,
             "fear_role={fear_role}: the player's person"
+        );
+    }
+}
+
+/// Who is asked in the midst of his sleep sleeps on to its end; only such a fear as he runs from wakes him, and then he runs.
+#[test]
+pub(super) fn who_is_asked_in_his_sleep_sleeps_on_unless_he_is_in_panic() {
+    let or = oracles(false);
+    for fear in [0.0, 90.0] {
+        let (mut st, ids) = world(69, &or);
+        let (me, now) = (ids[0], st.now);
+        place(&mut st, &or, me, PlaceId(80));
+        let ctx = st.step_ctx(me, now);
+        let m = now.minute().0;
+        let p = st.people.get_mut(me).expect("p");
+        p.ext.home = Some(PlaceId(900));
+        p.ext.woke = m + 300;
+        p.mind.fear = we_mind::mind::morale::FearAnchor { m, v: fear };
+        let b = p.body.as_mut().expect("body");
+        b.fall_asleep(Some(300.0), None, &ctx, &mut Vec::new());
+        let old = std::mem::replace(&mut p.plan.busy_until, m);
+        st.schedule_wake(me, Some(old));
+        let (_, ev) = crate::agents::run_npcs(&mut st, &or, &mut NoExecutor, now, 50);
+        let fled = ev.iter().any(|e| {
+            matches!(e, SimEvent::Action { actor, verb, done: true, .. }
+                if *actor == ActorId::Person(me) && verb.as_str() == action::FLEE)
+        });
+        let busy = st.people.get(me).expect("p").plan.busy_until;
+        assert_eq!(fled, fear > 0.0, "{ev:?}");
+        assert_eq!(
+            busy == m + 300,
+            fear == 0.0,
+            "busy until {busy}, asked at {m}"
         );
     }
 }

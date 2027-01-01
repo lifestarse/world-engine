@@ -1501,6 +1501,12 @@ fn interrupt(st: &mut WorldState, or: &WorldOracles, pid: PersonId, at: Instant)
     crate::air::leave_fire(st, pid, at);
 }
 
+/// \[NEW\] Is he so afraid at the minute `now` that he runs? Nobody sleeps in such a fear.
+pub(crate) fn runs_scared(p: &Person, or: &WorldOracles, now: i64) -> bool {
+    let morale = &or.mind.morale;
+    or.mind.agency.fear_role && p.mind.fear.at(now, morale) >= morale.flee_threshold
+}
+
 /// \[NEW\] (spec-mind-perc:F4) Ends the current action of the people whose fear calls for flight and
 /// who have somewhere to run, and wakes them, so the NPC loop decides again at this minute. The
 /// hazards of the night find most people asleep until morning, and fear halves every
@@ -1515,7 +1521,6 @@ pub fn break_off(st: &mut WorldState, or: &WorldOracles, at: Instant, who: &[Per
     // clock by then: `daily::advance_timed` settles the missed days before the NPC turns of its slice.
     let t = at.max(st.now);
     let now = t.minute().0;
-    let morale = &or.mind.morale;
     let driven = |st: &WorldState, pid: PersonId| {
         let own = |p: &Person| {
             matches!(p.control, crate::state::ControlKind::External(_))
@@ -1529,11 +1534,16 @@ pub fn break_off(st: &mut WorldState, or: &WorldOracles, at: Instant, who: &[Per
         .iter()
         .copied()
         .filter(|pid| {
-            st.people.get(*pid).is_some_and(|p| {
-                p.plan.busy_until > now && p.mind.fear.at(now, morale) >= morale.flee_threshold
-            })
+            st.people
+                .get(*pid)
+                .is_some_and(|p| p.plan.busy_until > now && runs_scared(p, or, now))
         })
-        .filter(|pid| driven(&*st, *pid) || crate::action::flee_target(st, or, *pid, t).is_some())
+        // A sleeper wakes of it also where there is nowhere to run.
+        .filter(|pid| {
+            driven(&*st, *pid)
+                || (st.people.get(*pid)).is_some_and(|p| crate::contacts::abed(p, t))
+                || crate::action::flee_target(st, or, *pid, t).is_some()
+        })
         .collect();
     if run.is_empty() {
         return;
@@ -1658,8 +1668,9 @@ fn home_goods_lost(
     out
 }
 
-/// \[NEW\] Who was in a burning building and is alive after the harm was drawn got out of it: he is awake, and in the
-/// nearest place in the open. Who moved on since then, or is in a scene, is where that has him.
+/// \[NEW\] Who was in a burning building and is alive after the harm was drawn got out of it: the heat woke him, and he is in
+/// the nearest place in the open. Whom it does not wake, drunk, full of smoke or hurt beyond his senses, lies there in the air
+/// of the fire (`air`). Who moved on since then, or is in a scene, is where that has him.
 fn out_of_fire(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -1685,7 +1696,9 @@ fn out_of_fire(
             continue;
         };
         out.extend(crate::daily::ready_to_act(st, or, pid, at));
-        if st.people.get(pid).is_some_and(|p| p.core.alive) {
+        let gets_up = |b: &we_body::body::Body| b.vit.conscious();
+        if (st.people.get(pid)).is_some_and(|p| p.core.alive && p.body.as_ref().is_none_or(gets_up))
+        {
             st.whereabouts.relocate(who, to, None, at);
             out.push(SimEvent::OutOfFire {
                 who: pid,
@@ -1693,11 +1706,8 @@ fn out_of_fire(
                 to,
                 at,
             });
-            // The heat wakes any sleeper, whatever he was at is over, and he is asked what he does now.
-            let up = |p: &Person| p.body.as_ref().is_some_and(|b| b.vit.conscious());
-            if st.people.get(pid).is_some_and(up) {
-                interrupt(st, or, pid, at);
-            }
+            // Whatever he was at is over, and he is asked what he does now.
+            interrupt(st, or, pid, at);
         }
     }
     out

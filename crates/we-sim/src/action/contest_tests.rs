@@ -1448,6 +1448,7 @@ fn every_refusal_has_a_reason_for_the_actor() {
         C::VersusNone,
         C::VersusSheet,
         C::BodySenseless,
+        C::BodyAsleep,
         C::BodyNeeds,
         C::BodyUsing,
         C::BodyImpossible,

@@ -656,6 +656,78 @@ fn the_unconscious_do_nothing_but_wait() {
     assert!(judge(&st, &or, &req(me, "wait")).ok);
 }
 
+/// Who sleeps does nothing of the catalogue but sleep on, wait and get up, and who gets up is awake and free from then on.
+#[test]
+fn a_sleeper_can_only_sleep_on_or_get_up() {
+    let or = oracles(false);
+    let (mut st, ids) = world(29, &or);
+    let me = ids[0];
+    let now = st.now;
+    let sleep = crate::tests::with_args(req(me, "sleep"), serde_json::json!({ "minutes": 300 }));
+    let (out, _) = run(&mut st, &or, &mut NoExecutor, &sleep, Some(now));
+    assert!(out.done, "{out:?}");
+    st.now = now.saturating_add(Span::minutes(60));
+    let then = st.now;
+    let mut free = Vec::new();
+    for row in CATALOG {
+        let (out, _) = run(
+            &mut st.clone(),
+            &or,
+            &mut NoExecutor,
+            &req(me, row.verb),
+            Some(then),
+        );
+        let code = out.verdict.code.as_ref().map(|c| c.as_str());
+        let waits = matches!(row.handler, Handler::None | Handler::Wait);
+        // What the request lacks is told first.
+        if code == Some("body.asleep") || waits || code.is_some_and(|c| !c.starts_with("handler."))
+        {
+            continue;
+        }
+        free.push(row.verb);
+    }
+    assert_eq!(free, ["sleep", "stand"]);
+    let up = &mut crate::ports::LocalExecutor;
+    let (out, _) = run(&mut st, &or, up, &req(me, "stand"), Some(then));
+    assert!(out.done, "{out:?}");
+    assert!(crate::contacts::awake_at(&st, me, then));
+    let p = st.people.get(me).expect("me");
+    assert!(p.ext.woke <= then.minute().0 && p.plan.busy_until <= then.minute().0 + 1);
+    assert!(judge(&st, &or, &req(me, "rest")).ok);
+}
+
+/// A wound wakes who sleeps, and he is free to see to it; the unconscious lies on.
+#[test]
+fn a_wound_wakes_a_sleeper_but_not_the_unconscious() {
+    use we_contracts::scales::WoundKind;
+    let or = oracles(false);
+    for senseless in [false, true] {
+        let (mut st, ids) = world(29, &or);
+        let (me, now) = (ids[0], st.now);
+        let ctx = st.step_ctx(me, now);
+        let p = st.people.get_mut(me).expect("me");
+        let until = now.minute().0 + 600;
+        (p.plan.busy_until, p.ext.woke) = (until, until);
+        let b = p.body.as_mut().expect("body");
+        b.fall_asleep(Some(600.0), None, &ctx, &mut Vec::new());
+        b.vit.loc_cause = senseless.then_some(we_body::types::LocCause::Alcohol);
+        let cut = we_contracts::effect::WoundSpec {
+            id: None,
+            part: Some(we_contracts::scales::BodyPart::LeftArm),
+            kind: WoundKind::Cut,
+            severity: 2,
+            bleed_ml_min: 20.0,
+            dirty_water: false,
+        };
+        let who = ActorId::Person(me);
+        let fx = [Effect::Wound { who, wound: cut }];
+        crate::effects::apply_effects(&mut st, &or, &fx, None, now).expect("a wound");
+        assert_eq!(crate::contacts::awake_at(&st, me, now), !senseless);
+        let busy = st.people.get(me).expect("me").plan.busy_until;
+        assert_eq!(busy, if senseless { until } else { now.minute().0 });
+    }
+}
+
 /// The guard does not let a prisoner walk off, and a soldier does not leave for another town.
 #[test]
 fn service_keeps_a_soldier_from_a_journey() {

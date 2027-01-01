@@ -577,6 +577,18 @@ fn rise(b: &mut Body, ctx: &StepCtx, params: &we_body::params::BodyParams) {
     };
 }
 
+/// \[NEW\] Is his sleep the night the day gave him (`ext.night_until`)? Who is asked is up from it.
+fn given_night(p: &crate::state::Person, at: Instant) -> bool {
+    let given = p.ext.night_until.filter(|_| p.ext.woke <= at.minute().0);
+    let sleep = p.body.as_ref().map(|b| &b.needs.sleep);
+    given.is_some() && given == sleep.filter(|s| s.asleep).map(|s| s.until)
+}
+
+/// \[NEW\] Does he lie at `at` in a sleep that his acts do not break off: one he chose, or one of exhaustion?
+pub(crate) fn sleeps_on(p: &crate::state::Person, at: Instant) -> bool {
+    crate::contacts::abed(p, at) && !given_night(p, at)
+}
+
 /// \[NEW\] Brings a person to the minute of his act. Who acts is up: the night the day gave him
 /// (`ext.night_until`) is broken off here. A sleep of exhaustion or one he chose runs on, and then he cannot do
 /// what needs waking senses. In a scene the scene steps his body.
@@ -590,13 +602,11 @@ pub fn ready_to_act(
         return Vec::new();
     }
     let out = catch_up_person(st, or, pid, at);
-    let (ctx, now) = (st.step_ctx(pid, at), at.minute().0);
+    let ctx = st.step_ctx(pid, at);
     if let Some(p) = st.people.get_mut(pid).filter(|p| p.core.alive) {
-        let given = p.ext.night_until.filter(|_| p.ext.woke <= now);
+        let given = given_night(p, at);
         if let Some(b) = p.body.as_mut().filter(|b| b.asleep()) {
-            if given == Some(b.needs.sleep.until)
-                || b.needs.sleep.until - b.now_min() < SLEEP_ROUNDING_MIN
-            {
+            if given || b.needs.sleep.until - b.now_min() < SLEEP_ROUNDING_MIN {
                 rise(b, &ctx, &or.body);
             }
         }
@@ -632,12 +642,12 @@ pub fn bring_to_decision(
     if !asked {
         return out;
     }
-    let given = p.ext.night_until.filter(|_| p.ext.woke <= now);
+    let given = given_night(p, at);
     let Some(b) = p.body.as_mut().filter(|b| b.asleep()) else {
         return out;
     };
     let left = b.needs.sleep.until - b.now_min();
-    if given == Some(b.needs.sleep.until) || left < SLEEP_ROUNDING_MIN {
+    if given || left < SLEEP_ROUNDING_MIN {
         rise(b, &ctx, &or.body);
     } else {
         // `left` is on the body's own clock, which a fold leaves behind the world's.
