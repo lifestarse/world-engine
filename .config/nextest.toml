@@ -13,6 +13,7 @@ setup = "kept"
 default-filter = '''not (
   (package(we-cosmos) & test(=assembly::tests::a_service_refuses_a_star_too_young_for_plants))
   | (package(we-sim) & test(=daily::fold_tests::a_settlement_lasts))
+  | (package(we-world) & test(=dispatch::tests_every_act::millions::millions_of_different_acts_are_judged_as_they_are_done))
 )'''
 fail-fast = false
 # Whoever needs more than five minutes hangs.
@@ -31,10 +32,12 @@ store-failure-output = false
 # (crates/we-world/tests/check_script.rs looks), and what a short test of the everyday run catches of each stands beside it.
 #   a_service_refuses_a_star_too_young_for_plants: the whole search of 16 384 tries; a_star_too_young_for_plants_gives_no_world, short.
 #   a_settlement_lasts: eight towns of 300 through a century, a statistic; vital::tests::the_draws_of_the_days_give_the_births_of_the_table.
+#   millions_of_different_acts_are_judged_as_they_are_done: twelve million cases on all cores; the three tests of tests_every_act, tens of thousands.
 [profile.slow]
 default-filter = '''
   (package(we-cosmos) & test(=assembly::tests::a_service_refuses_a_star_too_young_for_plants))
   | (package(we-sim) & test(=daily::fold_tests::a_settlement_lasts))
+  | (package(we-world) & test(=dispatch::tests_every_act::millions::millions_of_different_acts_are_judged_as_they_are_done))
 '''
 slow-timeout = { period = "60s", terminate-after = 30 }
 

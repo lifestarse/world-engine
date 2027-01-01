@@ -1,6 +1,8 @@
 //! Every class of act there is, on every sort of thing that lies about in a home, on another person and on nothing: more than ten
 //! thousand cases, made out of the catalogue and the world and not written down one by one. A new class and a new thing are
 //! in here by themselves.
+mod millions;
+
 use super::tests::{tell_laws, with_matter};
 use super::tests_typed::put_fire;
 use super::*;

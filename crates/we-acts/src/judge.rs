@@ -440,7 +440,7 @@ impl NeedCtx<'_> {
         if !self.cat.species_allowed(step.prim, &self.facts.species) {
             return Err(no(RefuseReason::SpeciesCannot, None));
         }
-        if step.prim != Prim::Sleep && (!b.conscious || b.asleep) {
+        if !b.conscious || (b.asleep && step.prim != Prim::Sleep) {
             return Err(no(RefuseReason::BodyDown, None));
         }
         if b.tired >= 4
