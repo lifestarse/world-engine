@@ -9,7 +9,8 @@
 #   - all others run by nextest, a process for each test.
 # Environment: CARGO (default: the memory-capped wecargo of this machine if it is there, else cargo), CARGO_TARGET_DIR, WE_TEST_JOBS,
 #   WE_TEST_MEMORY (default 18G for the whole workspace, 5G for a selection). Doc tests are not here: `cargo test --doc` is in scripts/check.sh.
-# Exit code: 0 all passed, 1 some failed, 2 nothing was run (it does not build, a wrong call).
+# The red tests are told in three parts: new, known (scripts/known_red.txt, which hides nothing), cured (then their line goes out of the list).
+# Exit code: 0 all passed, 1 some failed or the list is out of date, 2 nothing was run (it does not build, a wrong call).
 set -uo pipefail
 
 # Programs whose tests share what they made (a OnceLock), as "package::program" of nextest; a package's own unit tests have its bare name.

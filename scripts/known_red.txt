@@ -1,0 +1,39 @@
+# Tests known to be red: name | since when | what it says. scripts/known_red.py compares every run with it, so that nobody asks again
+# whether a red test is an old one. It hides nothing: the run ends with 1 while one of them is red, and when one is green its line has to go.
+# "Since" is the commit that broke it, by reading; all tests ran for the first time
+# on 2026-12-31 (f91a315), and this list was first written from the run of 2027-01-01 (d9f5da3).
+we-acts-material route::tests::cancel_drops_only_attended_work_of_that_actor | f91a315 2026-12-31 | assertion `left == right` failed left: 0 right: 1
+we-cli error::tests::a_planet_path_outside_the_tree_is_a_bad_genesis_spec | ef74e4b 2026-12-29 or later (the numbers of planets come from the disk) | genesis_spec: genesis spec: this star has 0 planets, there is no planet 12
+we-cli::e2e config_and_exit_codes::a_planet_path_outside_the_tree_is_a_usage_error | ef74e4b 2026-12-29 or later (the numbers of planets come from the disk) | {"error":{"code":"genesis_spec","detail":"genesis spec: this star has 0 planets, there is no planet 12"},"exit":1,"ok":false}
+we-cosmos::golden frozen_model_fingerprints | not known, after the numbers were written in f91a315 2026-12-31; red on 2027-01-01 | assertion `left == right` failed: regenerated: [(0, 2335220504867582185, "9a64bb4cc9978ccc104f60914ede8c1e"), (1, 655323627557243392, "34ecf0aa7bba648d26e72d1011abc436"), (2, 8027338810071719620, "817164158b94e9d1fa05cb59178deba8"), (3, 622... #f7018857
+we-links population::tests::the_sleep_phase_does_not_count_the_days_of_a_fold | not known; red on 2027-01-01 | the fold leaves the body 40 min behind
+we-sky::all p4_spec_checks::thunder_days_are_those_of_the_climate | f91a315 2026-12-31, the first run of all tests, or earlier | temperate land: 2 thunder days a year
+we-society civ::crafts::tests::a_craft_is_lost_with_its_last_master_and_comes_back_over_the_roads | dea4730 2026-12-31, never green | assertion `left == right` failed left: 90 right: 100
+we-society engine::tests::a_genesis_world_is_built_at_the_tier_of_its_own_species | 9e598c1 2026-12-28 | called `Result::unwrap_err()` on an `Ok` value: (PoliticalMap { planet: PlanetRef { seed: WorldSeed(11), path: [0, 0, 0, 0, 0], planet_id: w_0000000000000003 }, year: CosmicYear(4000000345.0), tech: Medieval, population: 2003918447, civ_pop... #58c665af
+we-society engine::tests::genesis_polity_has_armies_and_wars | bbdfdc8 2026-12-31 | a century of a genesis world has some war
+we-society engine::tests::history_runs_on_across_the_old_era_boundaries | bbdfdc8 2026-12-31 | one year later most countries stand: 6 of 49
+we-society engine::tests::known_people_of_a_home_have_occupations | c69cb31 2026-12-31 | assertion `left == right` failed: seed 11 Neolithic husband in Takulu left: "fisher" right: "farmer"
+we-society engine::tests::the_name_seed_is_the_seed_of_the_names_on_the_map | dea4730 2026-12-31 | assertion `left == right` failed left: Some("Luzumus") right: Some("Okresij")
+we-society engine::tests::the_port_polity_facade_and_coexistence_follow_the_engine | c69cb31 2026-12-31 or later the same day | assertion `left == right` failed left: (2866693, 1.0) right: (2919923, 1.0)
+we-society geo::tests::earth_medieval_geo | c69cb31 2026-12-31 | assertion failed: p.keeps.windows(2).all(|w| w[0] <= w[1])
+we-society household::tests::person_job_draws_only_open_rows | c69cb31 2026-12-31 | baker is never drawn
+we-society household::tests::person_job_is_deterministic_and_keyed_by_the_person | c69cb31 2026-12-31 | assertion `left == right` failed left: {"carpenter", "charcoal_burner", "farmer", "healer", "herder", "hunter", "miller", "tanner", "thatcher", "weaver", "woodcutter"} right: {"beekeeper", "brewer", "carpenter", "charcoal_burner", "farmer",... #5b5ac5c0
+we-society polity::tests::a_collapse_breaks_the_state | bbdfdc8 2026-12-31 | the largest state of the test map has 1 provinces
+we-society polity::tests::five_centuries_at_three_tiers_keep_the_polity_invariants | bbdfdc8 2026-12-31 | Neolithic: no war in 500 years: {StateFounded: 107, Epidemic: 203, Succession: 1735, SuccessionCrisis: 46, HouseChange: 46}
+we-society polity::tests::py_wars_end_with_a_record_every_war_is_ticked_and_wars_kill | bbdfdc8 2026-12-31 | ticked 0, dead 0
+we-society polity::tests::sold_grain_leaves_the_store | bbdfdc8 2026-12-31 | no state ever sold grain from its store
+we-society polity::tests::three_centuries_keep_the_invariants_and_things_happen | bbdfdc8 2026-12-31 | no WarDeclared: {StateFounded: 107, Epidemic: 357, RegimeChange: 37, Succession: 1022, SuccessionCrisis: 17, Secession: 20, Annexation: 20, HouseChange: 19}
+we-society polity::tests::trade_prices_react_to_famine_and_war_and_treasuries_are_capped | bbdfdc8 2026-12-31 | some grain moves
+we-society world::tests::save_load_round_trips_and_refuses_another_geo | bbdfdc8 2026-12-31 | assertion `left == right` failed left: None right: Some(Mismatch)
+we-world genesis::tests::species_and_households::a_world_of_a_small_species | not known; red on 2027-01-01 | genesis.hh.0.child.0: 10.141539193302892
+we-world::all determinism::the_yearly_rows_of_a_far_skip_are_in_time_order | bbdfdc8 2026-12-31 | the home country fights no war in 80 years
+we-world::all genesis_full::full_genesis_builds_a_home_in_a_country_and_is_deterministic | not known; red on 2027-01-01 | golden mismatch in crates/we-world/tests/golden/genesis.json (old -> new): after_30h: `"466726f1646b4e9c89ed38136fb06009"` -> `"4dc25ec7bbd97f0ce21079fc63748ebd"` genesis: `"7c7c242c76ebda56ed57ff1c836736de"` -> `"ea98599c73592dc3784afff8c0... #0c36590d
+we-world::all genesis_full::known_people_of_the_home_keep_their_occupations | c69cb31 2026-12-31 | assertion `left == right` failed left: 7 right: 5
+we-world::all genesis_full::polity_facts_come_from_the_polity_simulator | bbdfdc8 2026-12-31 | no war between map countries within 300 years (seed 1, countries [PolityId(0), PolityId(1), PolityId(2)])
+we-world::all golden_matrix::golden_matrix | not known; red on 2027-01-01 | planet_s1_p8.d30: no hazard:event event in the window: {"sim.action": 6124, "sim.applied": 1120, "sim.arrived": 389, "sim.attendance": 180, "sim.background": 72, "sim.birthday": 2, "sim.body": 9, "sim.fell_ill": 9, "sim.forgot": 7, "sim.lef... #94a949fd
+we-world::all residents::a_far_skip_leaves_living_newcomers_in_the_window_and_the_dead_stay_dead | not known; red on 2027-01-01 | timed out
+we-world::all residents::newcomers_of_an_unwatched_settlement_wait_for_an_observer | not known; red on 2027-01-01 | timed out
+we-world::all stage_env::scene_goldens | not known; red on 2027-01-01 | assertion `left == right` failed: one pursuit follows the flight left: 0 right: 1
+we-world::all stage_env::scenes_on_a_planet_have_an_environment | not known; red on 2027-01-01 | assertion `left == right` failed left: 3.36189554249707 right: 1.7802910709532667
+we-world::all workspace::crates_depend_only_downwards | 34ab04d 2026-12-30 | we-cosmos (wave 2) depends on we-body (wave 2): layering is strictly downwards
+we-world::all workspace::event_kinds_are_unique_across_crates | not known; red on 2027-01-01 | assertion `left == right` failed: one list per crate (we-cli and we-laws have none) left: 21 right: 22

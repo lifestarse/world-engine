@@ -1,6 +1,9 @@
 """Runs the built test programs for scripts/test.sh and tells what came of it. All it needs stands in WE_TEST_*."""
 import json, os, re, subprocess, sys, time
 import xml.etree.ElementTree as xml
+sys.path.insert(0, "scripts")
+sys.dont_write_bytecode = True
+import known_red
 
 OUT, JOBS, PROFILE = os.environ["WE_TEST_OUT"], int(os.environ["WE_TEST_JOBS"]), os.environ["WE_TEST_PROFILE"]
 LONGEST = 10
@@ -62,6 +65,8 @@ def main():
     one, all_programs = programs()
     found, rc, log, lost, ran = nextest([n for n, _, _ in one] if PROFILE == "default" else [])
     bad = [(t, log) for t, _, f in found if f]
+    fine = {t for t, _, f in found if not f}
+    told = known_red.red_of_nextest(open(log, errors="replace").read())
     long, passed = [(s, t) for t, s, _ in found], sum(not f for _, _, f in found)
     broken = []
     if rc not in (0, 100):
@@ -76,6 +81,8 @@ def main():
             tests, counted, took, log1, code = alone(name, path, where, env)
             long.append((took, f"{name}, all its tests in one process"))
             bad += [(t, log1) for t, _, f in tests if f]
+            fine |= {t for t, _, f in tests if not f}
+            told.update(known_red.red_of_program(name, open(log1, errors="replace").read()))
             if counted is None:
                 broken.append(f"{name} did not come to its end (exit {code}): {log1}")
             else:
@@ -85,16 +92,17 @@ def main():
     print("== the longest")
     for s, t in sorted(long, reverse=True)[:LONGEST]:
         print(f"{s:6.1f} s  {t}")
+    well = known_red.divide({t: told.get(t, "FAILED") for t, _ in bad}, fine)
     if bad or broken:
         print("== failed")
-        for t, l in bad:
-            print(f"  {t}   ({l})")
+        for l in sorted({l for _, l in bad}):
+            print(f"  {sum(l == of for _, of in bad)} tests: {l}")
         for b in broken:
             print(f"  {b}")
     print(f"== {passed} passed, {len(bad)} failed, {all_programs} programs")
     left = ["the slow list (scripts/test.sh --slow)"] if PROFILE == "default" else ["everything but the slow list (scripts/test.sh)"]
     print("NOT RUN here: " + "; ".join(left + ["doc tests, #[ignore] tests, nbody and the goldens in release (scripts/check.sh)"]))
-    return 1 if bad or broken else 0
+    return 0 if well and not broken else 1
 
 
 sys.exit(main())
