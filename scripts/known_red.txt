@@ -2,7 +2,6 @@
 # whether a red test is an old one. It hides nothing: the run ends with 1 while one of them is red, and when one is green its line has to go.
 # "Since" is the commit that broke it, by reading; all tests ran for the first time
 # on 2026-12-31 (f91a315), and this list was first written from the run of 2027-01-01 (d9f5da3).
-we-acts-material route::tests::cancel_drops_only_attended_work_of_that_actor | f91a315 2026-12-31 | assertion `left == right` failed left: 0 right: 1
 we-cli error::tests::a_planet_path_outside_the_tree_is_a_bad_genesis_spec | ef74e4b 2026-12-29 or later (the numbers of planets come from the disk) | genesis_spec: genesis spec: this star has 0 planets, there is no planet 12
 we-cli::e2e config_and_exit_codes::a_planet_path_outside_the_tree_is_a_usage_error | ef74e4b 2026-12-29 or later (the numbers of planets come from the disk) | {"error":{"code":"genesis_spec","detail":"genesis spec: this star has 0 planets, there is no planet 12"},"exit":1,"ok":false}
 we-cosmos::golden frozen_model_fingerprints | not known, after the numbers were written in f91a315 2026-12-31; red on 2027-01-01 | assertion `left == right` failed: regenerated: [(0, 2335220504867582185, "9a64bb4cc9978ccc104f60914ede8c1e"), (1, 655323627557243392, "34ecf0aa7bba648d26e72d1011abc436"), (2, 8027338810071719620, "817164158b94e9d1fa05cb59178deba8"), (3, 622... #f7018857

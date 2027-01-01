@@ -521,19 +521,23 @@ mod tests {
     fn cancel_drops_only_attended_work_of_that_actor() {
         let mut r = ResidueRouter::new();
         let mut sink = Collect::default();
-        r.route(
+        let process = |attend: bool, then: Vec<MatEffect>| MatEffect::Process {
+            left_s: 10.0,
+            attend,
+            then,
+        };
+        let sated = MatEffect::Need {
+            who: TargetRef::Actor(me()),
+            need: NeedKind::Kcal,
+            delta: 1.0,
+        };
+        // The last one is no work to wait for: nobody attends it and nothing comes of it.
+        let rep = r.route(
             &residue(
                 vec![
-                    MatEffect::Process {
-                        left_s: 10.0,
-                        attend: true,
-                        then: vec![],
-                    },
-                    MatEffect::Process {
-                        left_s: 10.0,
-                        attend: false,
-                        then: vec![],
-                    },
+                    process(true, vec![]),
+                    process(false, vec![sated]),
+                    process(false, vec![]),
                 ],
                 1,
             ),
@@ -541,11 +545,16 @@ mod tests {
             None,
             &mut sink,
         );
+        assert_eq!((rep.queued, r.pending()), (2, 2));
         assert_eq!(r.cancel(ActorId::Person(PersonId(9))), 0);
         assert_eq!(r.cancel(me()), 1);
         assert_eq!(r.pending(), 1);
         let j = serde_json::to_string(&r).unwrap();
         assert_eq!(serde_json::from_str::<ResidueRouter>(&j).unwrap(), r);
+        // What goes on without him lands when it is due.
+        assert!(sink.effects.is_empty());
+        r.due(10.0, None, &mut sink);
+        assert_eq!((sink.effects.len(), r.pending()), (1, 0));
     }
 
     #[test]
