@@ -240,8 +240,8 @@ pub fn natural_weapon_of(key: &str, kg: f64, who: ActorId) -> Option<we_checks::
     ]
     .into_iter()
     .find(|w| w.key() == key)?;
-    let cat = we_checks::combat::Catalog::standard();
-    let mut out = natural_weapon(w, kg.max(0.01), HUMAN_ANCHOR_KG, &cat).ok()?;
+    let cat = we_checks::combat::Catalog::shared();
+    let mut out = natural_weapon(w, kg.max(0.01), HUMAN_ANCHOR_KG, cat).ok()?;
     out.name = format!("{key}.{who}");
     Some(out)
 }
@@ -249,9 +249,9 @@ pub fn natural_weapon_of(key: &str, kg: f64, who: ActorId) -> Option<we_checks::
 /// The hide of a beast as an armour row `hide.<actor>` (we-body `hide_of`), None when the beast is
 /// too small to have a protective hide.
 pub fn hide_layer_of(kg: f64, who: ActorId) -> Option<we_checks::combat::ArmorLayer> {
-    let cat = we_checks::combat::Catalog::standard();
+    let cat = we_checks::combat::Catalog::shared();
     let mut l =
-        we_body::animals::hide_of(kg.max(0.01), we_body::animals::HUMAN_ANCHOR_KG, &cat).ok()??;
+        we_body::animals::hide_of(kg.max(0.01), we_body::animals::HUMAN_ANCHOR_KG, cat).ok()??;
     l.name = format!("hide.{who}");
     Some(l)
 }

@@ -6,6 +6,7 @@
 
 use crate::skills::SkillRegistry;
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 
 /// Rule switches. Every field defaults to the improved behaviour.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,8 +71,16 @@ impl Judge {
     pub fn standard() -> Judge {
         Judge::default()
     }
+    /// \[NEW\] `standard`, built once: for who only asks.
+    pub fn shared() -> &'static Judge {
+        static JUDGE: OnceLock<Judge> = OnceLock::new();
+        JUDGE.get_or_init(Judge::standard)
+    }
     /// Built-in registry, Python rules.
     pub fn python_parity() -> Judge {
-        Judge { skills: SkillRegistry::builtin(), rules: Rules::python_parity() }
+        Judge {
+            skills: SkillRegistry::builtin(),
+            rules: Rules::python_parity(),
+        }
     }
 }

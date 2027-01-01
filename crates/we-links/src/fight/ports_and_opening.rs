@@ -609,7 +609,7 @@ pub fn open_fight(s: &mut Scene) -> bool {
 /// Weapon keys of a beast for the fight: catalogue weapons as they are, a natural part (teeth,
 /// claws, ...) as its mass-scaled row `<key>.<actor>` (registered by `ScenePorts::of`).
 pub fn natural_keys(a: &crate::scene::SceneActor) -> Vec<WeaponKey> {
-    let cat = we_checks::combat::Catalog::standard();
+    let cat = we_checks::combat::Catalog::shared();
     let Some(b) = &a.beast else { return vec![] };
     b.weapons
         .iter()

@@ -42,6 +42,7 @@ use crate::judge::{Judge, Rules};
 use crate::resolve::{opposed, CheckCtx, CheckResult, Env, Tool};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 use we_core::canon::{Fingerprint, Hash128};
 use we_core::error::{InvalidInput, InvalidReason};
 use we_core::id::ActorId;
@@ -426,6 +427,11 @@ impl Catalog {
             weapons: ws.into_iter().map(|w| (w.name.clone(), w)).collect(),
             armor: ar.into_iter().map(|a| (a.name.clone(), a)).collect(),
         }
+    }
+    /// \[NEW\] `standard`, built once: for who only asks.
+    pub fn shared() -> &'static Catalog {
+        static CATALOG: OnceLock<Catalog> = OnceLock::new();
+        CATALOG.get_or_init(Catalog::standard)
     }
     pub fn weapon(&self, name: &str) -> Result<&Weapon, CheckError> {
         self.weapons

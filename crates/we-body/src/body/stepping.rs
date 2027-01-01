@@ -482,7 +482,7 @@ impl Body {
         let at = self.t_s;
         let dice = self.dice();
         let key = self.key();
-        let judge = Judge::standard();
+        let judge = Judge::shared();
         // alcohol
         let r = widmark_r(self.profile.sex);
         self.intox.step(minutes, now_min, r, self.profile.kg);
@@ -541,7 +541,7 @@ impl Body {
         }
         // substances
         if let Some(table) = p.cfg.substances.as_ref() {
-            self.pharma_step(table, now_min, at, ctx, p, &judge, &dice, &key, out);
+            self.pharma_step(table, now_min, at, ctx, p, judge, &dice, &key, out);
         }
         // needs ledger
         let purge_ml = self.poison_step(start_min, now_min, out)

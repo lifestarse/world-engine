@@ -370,7 +370,7 @@ pub fn aimed_lethality(
         degree: we_core::scale::Degree::Success,
         armor: &[],
     };
-    let e = we_checks::Judge::standard().expected_damage(&inp);
+    let e = we_checks::Judge::shared().expected_damage(&inp);
     Some(
         e.severity_p
             .iter()

@@ -8,6 +8,7 @@
 use crate::ops::cond;
 use crate::predicates::{self, has_cond};
 use crate::rescue::aid_target;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use we_checks::actor::{self as ca, Actor, Condition as CCond};
 use we_checks::body_ref::{make_body, BodyAttr, BodyOverrides};
@@ -233,8 +234,9 @@ pub struct WaterZone {
 /// `we_links::fight::ScenePorts`).
 #[derive(Clone, Debug)]
 pub struct KernelPorts {
-    pub judge: Judge,
-    pub catalog: Catalog,
+    pub judge: Cow<'static, Judge>,
+    /// Shared until a host adds rows of its own (`Cow::to_mut`).
+    pub catalog: Cow<'static, Catalog>,
     pub round_s: f64,
     /// \[NEW\] Water discs; the deepest disc holding a point is the water there. A point outside every disc has
     /// no answer: the water of `FightEnv.body` holds there, and it is land when that gives no depth. A disc of
@@ -265,8 +267,8 @@ pub struct KernelPorts {
 impl KernelPorts {
     pub fn new() -> KernelPorts {
         KernelPorts {
-            judge: Judge::standard(),
-            catalog: Catalog::standard(),
+            judge: Cow::Borrowed(Judge::shared()),
+            catalog: Cow::Borrowed(Catalog::shared()),
             round_s: ROUND_S,
             water: Vec::new(),
             water_breath_elsewhere: BTreeSet::new(),

@@ -605,7 +605,7 @@ fn weight(
 /// (status, crowd) may be tried again.
 pub struct ChecksPersuader {
     /// The check rules of the world the scene belongs to (`LinkConfig.rules`).
-    pub judge: Judge,
+    pub judge: std::borrow::Cow<'static, Judge>,
     pub dice: DiceSource,
     pub speaker: we_checks::Actor,
     pub hearers: BTreeMap<ActorId, we_checks::Actor>,

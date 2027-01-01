@@ -493,7 +493,10 @@ fn a_catalogue_weapon_without_a_valid_key_is_a_gap_and_no_fist() {
     let mut k = KernelPorts::new();
     let mut bad = k.catalog.weapon("club").unwrap().clone();
     bad.name = "Bad Club!".to_string();
-    k.catalog.weapons.insert("bad_club".to_string(), bad);
+    k.catalog
+        .to_mut()
+        .weapons
+        .insert("bad_club".to_string(), bad);
     assert_eq!(
         k.weapon(&wkey("bad_club")),
         Known::Gap(Gap::new("fight.weapon_key").about("Bad Club!"))

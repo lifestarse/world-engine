@@ -573,14 +573,14 @@ pub fn animal_individual(
     let kg = adult
         * growth_frac(adult, sp.lifespan_y, age_y)
         * math::exp(MASS_CV * z - MASS_CV * MASS_CV / 2.0);
-    let cat = Catalog::standard();
+    let cat = Catalog::shared();
     let weapons = sp
         .build
         .iter()
-        .map(|w| natural_weapon(*w, kg, anchor_kg, &cat))
+        .map(|w| natural_weapon(*w, kg, anchor_kg, cat))
         .collect::<Result<Vec<_>, _>>()?;
     let hide = if sp.hide {
-        hide_of(kg, anchor_kg, &cat)?
+        hide_of(kg, anchor_kg, cat)?
     } else {
         None
     };

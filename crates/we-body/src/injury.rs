@@ -348,8 +348,7 @@ pub fn throw_speed(thing_kg: f64, strength: f64) -> f64 {
 /// A thrown thing as a weapon: the edge or point of its row in the melee catalogue, else a blunt lump. Its mass is its
 /// own, not the effective mass of the row.
 fn thrown_weapon(thing: &Thrown<'_>, strength: f64) -> Weapon {
-    let catalog = Catalog::standard();
-    let row = catalog
+    let row = Catalog::shared()
         .weapons
         .get(thing.spec)
         .filter(|w| !w.is_ranged() && !w.bare_hand);

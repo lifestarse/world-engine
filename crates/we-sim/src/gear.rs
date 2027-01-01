@@ -856,7 +856,7 @@ pub fn out_of_hands(
 
 /// The armour a person wears, as the layers a blow meets \[NEW\]: what is on his body and whole.
 pub fn worn_armour(st: &WorldState, pid: PersonId) -> Vec<ArmorLayer> {
-    let layers = Catalog::standard().armor;
+    let layers = &Catalog::shared().armor;
     st.items
         .on(ActorId::Person(pid))
         .into_iter()

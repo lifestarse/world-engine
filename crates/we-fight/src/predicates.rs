@@ -579,7 +579,10 @@ mod tests {
         let mut k = KernelPorts::new();
         let mut bad = k.catalog.weapon("club").unwrap().clone();
         bad.name = "Bad Club!".to_string();
-        k.catalog.weapons.insert("bad_club".to_string(), bad);
+        k.catalog
+            .to_mut()
+            .weapons
+            .insert("bad_club".to_string(), bad);
         let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
         let cx = Cx {
             p: &k,

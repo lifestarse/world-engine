@@ -6,6 +6,7 @@ use crate::geom;
 use crate::ids::{LinkId, Target};
 use crate::registry::Link;
 use crate::scene::{DeathCause, Moves, RawFightFact, Scene, SceneEvent, SceneEventKind};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use we_body::locomotion::{speed_ms, Gait, MoveEnv, MoverView};
@@ -383,7 +384,7 @@ impl ScenePorts {
             }
         }
         // with the tools a man can strike with
-        kernel.catalog = we_sim::gear::fight_catalog().clone();
+        kernel.catalog = Cow::Borrowed(we_sim::gear::fight_catalog());
         // the beasts' own natural weapons and hides, sized by their mass (w2 3.11)
         for a in s.actors.values() {
             let Some(b) = &a.beast else { continue };
@@ -392,13 +393,13 @@ impl ScenePorts {
                     if let Some(w) =
                         crate::creatures::natural_weapon_of(k.as_str(), a.sheet.mass_kg, a.id)
                     {
-                        kernel.catalog.weapons.insert(w.name.clone(), w);
+                        kernel.catalog.to_mut().weapons.insert(w.name.clone(), w);
                     }
                 }
             }
             if b.hide.iter().any(|h| h.as_str() == "hide") {
                 if let Some(l) = crate::creatures::hide_layer_of(a.sheet.mass_kg, a.id) {
-                    kernel.catalog.armor.insert(l.name.clone(), l);
+                    kernel.catalog.to_mut().armor.insert(l.name.clone(), l);
                 }
             }
         }

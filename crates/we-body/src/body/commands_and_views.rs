@@ -354,7 +354,7 @@ impl Body {
     ) -> bool {
         // The safety is in the harm already, and a part of it is no whole one.
         sheet.body.immunity.remove(&id);
-        Judge::standard()
+        Judge::shared()
             .save_disease(
                 &sheet,
                 id,
@@ -888,7 +888,7 @@ pub fn strike(
     out_att: &mut Vec<BodyEvent>,
     out_def: &mut Vec<BodyEvent>,
 ) -> Result<StrikeResult, CheckError> {
-    let judge = Judge::standard();
+    let judge = Judge::shared();
     let src = DiceSource::new(defender.seed, DiceScope::Fight);
     let att = attacker.actor_sheet(ctx, p);
     let def = defender.actor_sheet(ctx, p);
@@ -966,7 +966,7 @@ impl Body {
         }
         let sheet = self.actor_sheet(ctx, p);
         let key = self.key().sub(("fear", self.ms_key(), (i * 10.0) as i64));
-        let st = match Judge::standard()
+        let st = match Judge::shared()
             .save_fear(&sheet, i, &self.dice(), &key)
             .map(|r| r.effect)
         {

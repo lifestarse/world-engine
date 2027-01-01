@@ -1073,17 +1073,10 @@ impl Needs {
         } else {
             sleep_level_of(awake_min, day_min)
         };
-        let food_th: Vec<f64> = FOOD_LEVEL_DAYS
-            .iter()
-            .map(|d| d * EARTH_DAY_MIN * k)
-            .collect();
+        let food_th = FOOD_LEVEL_DAYS.map(|d| d * EARTH_DAY_MIN * k);
         let food_level = level_of(r.owed_min(), &food_th);
         let lethal = r.lethal_pct();
-        let mut water_th: Vec<f64> = [1.0, 2.0, 5.0, 10.0]
-            .iter()
-            .map(|x: &f64| x.min(lethal))
-            .collect();
-        water_th.push(lethal);
+        let water_th = [1.0, 2.0, 5.0, 10.0, lethal].map(|x: f64| x.min(lethal));
         let pct = r.dehydration_pct();
         let water_level = level_of(pct, &water_th);
         let felt_water_level = level_of(r.felt_dehydration_pct(), &water_th);

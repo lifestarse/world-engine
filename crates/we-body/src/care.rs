@@ -444,7 +444,7 @@ impl Body {
         };
         let key = self.key().sub(("debride", self.ms_key(), id.0));
         let degree =
-            match Judge::standard().check(helper, SkillId::SURGERY, &self.dice(), &key, &cctx) {
+            match Judge::shared().check(helper, SkillId::SURGERY, &self.dice(), &key, &cctx) {
                 Ok(r) => r.degree(),
                 Err(_) => Degree::Impossible,
             };
@@ -606,7 +606,7 @@ impl Body {
                 let key = self
                     .key()
                     .sub(("aid", self.ms_key(), target.map_or(0, |w| w.0)));
-                let degree = match Judge::standard().check(
+                let degree = match Judge::shared().check(
                     helper,
                     SkillId::SURGERY,
                     &self.dice(),
@@ -634,7 +634,7 @@ impl Body {
                 let key = self
                     .key()
                     .sub(("clean", self.ms_key(), target.map_or(0, |w| w.0)));
-                let degree = match Judge::standard().check(
+                let degree = match Judge::shared().check(
                     helper,
                     SkillId::SURGERY,
                     &self.dice(),
