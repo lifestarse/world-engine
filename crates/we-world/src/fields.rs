@@ -411,10 +411,16 @@ impl<S: EventStore> Engine<S> {
     ) -> Option<(String, Crop)> {
         let year = self.or.model.as_ref().map(|m| m.sky.year_s());
         let year = Span::from_seconds_f64(year.unwrap_or(self.or.bare.year_s)).ok()?;
-        let air = self.airs(site, at.saturating_add(Span::ms(-year.as_ms())), STEPS)?;
-        if air.first().is_none_or(|t| *t < FROZEN_C) {
+        let then = at.saturating_add(Span::ms(-year.as_ms()));
+        // In frozen ground nothing is sown, whatever the rest of the year is like.
+        if self
+            .airs(site, then, 1)?
+            .first()
+            .is_none_or(|t| *t < FROZEN_C)
+        {
             return None;
         }
+        let air = self.airs(site, then, STEPS)?;
         let mut wild = None;
         for (id, c) in eaten(self.crops_at(site)) {
             let seed = has(&id, &c);

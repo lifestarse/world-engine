@@ -647,10 +647,7 @@ impl<S: EventStore> Engine<S> {
                 continue;
             }
             // \[NEW\] A hungry beast that takes people goes for one of them.
-            let hunter = self
-                .beasts_at(*site, *place)
-                .into_iter()
-                .find(|m| m.attacks());
+            let hunter = self.hunter_at(*site, *place);
             if let Some((m, prey)) = hunter.and_then(|m| self.prey_of(&m, who).map(|p| (m, p))) {
                 let mut cast = vec![(m.actor(), Some(1)), (ActorId::Person(prey), Some(2))];
                 cast.extend(

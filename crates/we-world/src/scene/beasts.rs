@@ -147,14 +147,13 @@ impl<S: EventStore> Engine<S> {
 
     /// The animals of one world hour that stand between the shares `from` and `to` of the way a searcher goes in it.
     /// He sees a strip as wide as twice the distance at which a species flees. Their number follows the density of the
-    /// country; what was taken there is missing among them (`LandStore::density_now`).
+    /// country; what was taken there is missing among them (`LandStore::density_now`). `hunters` = only the kinds that hunt.
     fn beasts_of_hour(
         &self,
-        site: SiteId,
-        place: PlaceId,
+        (site, place): (SiteId, PlaceId),
         hour: i64,
-        from: f64,
-        to: f64,
+        (from, to): (f64, f64),
+        hunters: bool,
     ) -> Vec<Met> {
         let mut out = Vec::new();
         let kind = self
@@ -166,6 +165,9 @@ impl<S: EventStore> Engine<S> {
             return out;
         };
         for (name, stock) in self.game_at(site, kind) {
+            if hunters && !stock.card.hunts() {
+                continue;
+            }
             let base = stock.per_km2;
             let here = TargetRef::Place(place);
             let (now, some) = self
@@ -199,6 +201,16 @@ impl<S: EventStore> Engine<S> {
     /// \[NEW\] The animals in sight of who stays at an open place in this hour: first who goes for people, then the
     /// heaviest. At a pier the water beside it is looked into by who searches only.
     pub(crate) fn beasts_at(&self, site: SiteId, place: PlaceId) -> Vec<Met> {
+        self.in_sight(site, place, false)
+    }
+
+    /// The first of `beasts_at` that goes for people: one of a kind that hunts, and none that people keep.
+    pub(crate) fn hunter_at(&self, site: SiteId, place: PlaceId) -> Option<Met> {
+        let first = self.in_sight(site, place, true).into_iter().next();
+        first.filter(Met::attacks)
+    }
+
+    fn in_sight(&self, site: SiteId, place: PlaceId, hunters: bool) -> Vec<Met> {
         let side_m = self
             .graphs
             .get(&site)
@@ -210,8 +222,10 @@ impl<S: EventStore> Engine<S> {
         };
         let hour = self.st.now.minute().0.div_euclid(60);
         let share = side_m / 1000.0 / SEARCH_KM_H;
-        let mut v = self.beasts_of_hour(site, place, hour, 0.0, share);
-        v.extend(self.kept_at(site, place));
+        let mut v = self.beasts_of_hour((site, place), hour, (0.0, share), hunters);
+        if !hunters {
+            v.extend(self.kept_at(site, place));
+        }
         v.sort_by(|a, b| {
             (b.attacks().cmp(&a.attacks()))
                 .then(b.kg.total_cmp(&a.kg))
@@ -254,7 +268,7 @@ impl<S: EventStore> Engine<S> {
         let end = begin + hours.min(SEARCH_MAX_H);
         for h in 0..end.ceil() as i64 {
             let (from, to) = ((begin - h as f64).max(0.0), (end - h as f64).min(1.0));
-            v.extend(self.beasts_of_hour(site, place, first + h, from, to));
+            v.extend(self.beasts_of_hour((site, place), first + h, (from, to), false));
         }
         v.sort_by(|a, b| b.kg.total_cmp(&a.kg).then(a.id.cmp(&b.id)));
         v.dedup_by_key(|m| m.id);
@@ -342,7 +356,7 @@ impl<S: EventStore> Engine<S> {
         let met = match row {
             Some(name) => self.beast_of(site, &name, id),
             None => (0..3).find_map(|back| {
-                let v = self.beasts_of_hour(site, place, hour - back, 0.0, 1.0);
+                let v = self.beasts_of_hour((site, place), hour - back, (0.0, 1.0), false);
                 v.into_iter().find(|m| m.id == id)
             }),
         };

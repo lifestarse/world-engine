@@ -7,7 +7,7 @@ use crate::engine::StopReason;
 use we_contracts::control::{Choice, EntityRef, Frame, Intent};
 use we_contracts::genesis::GenesisSpec;
 use we_contracts::keys::{ClassId, ControllerId};
-use we_contracts::scales::Role;
+use we_contracts::scales::{PlaceKind, Role};
 use we_core::id::WorldSeed;
 use we_core::record::MemStore;
 use we_core::scale::SkillId;
@@ -892,4 +892,43 @@ fn a_running_act_in_the_old_saved_form_is_refused() {
     saved["busy"][0][1] = serde_json::json!([verb, 30.0]);
     let err = read(&saved).unwrap_err().to_string();
     assert!(err.contains("expected a string"), "{err}");
+}
+
+/// `hunter_at` looks at the kinds that hunt only: it finds whom a look at all of them finds.
+#[test]
+fn the_beast_that_goes_for_people_is_the_first_of_all_in_sight() {
+    let (mut e, p) = world();
+    crate::dispatch::tests::wheat_country(&mut e, p[0]);
+    let site = e.st.people.get(p[0]).unwrap().core.site;
+    let given = &we_contracts::animals::table().given;
+    let stock = |kind: &str| we_contracts::animals::WildStock {
+        per_km2: 40.0,
+        full_km2: 40.0,
+        young_a_day: 0.0,
+        stray_km: 1.0,
+        card: given[kind],
+    };
+    let wild = e.st.sites.get_mut(site).unwrap().wild.as_mut().unwrap();
+    for kind in ["rodent", "ungulate", "predator"] {
+        wild.fauna.insert(kind.into(), stock(kind));
+    }
+    // Big enough to take people.
+    wild.fauna.get_mut("predator").unwrap().card.kg = 150.0;
+    let open: Vec<PlaceId> = (e.graphs[&site].graph.places.iter())
+        .filter(|p| matches!(p.kind, PlaceKind::Field | PlaceKind::Forest))
+        .map(|p| p.id)
+        .collect();
+    assert!(!open.is_empty());
+    let (mut found, mut others) = (0, 0);
+    for _ in 0..600 {
+        e.st.now = e.st.now + Span::minutes(60);
+        for place in &open {
+            let all = e.beasts_at(site, *place);
+            let first = all.iter().find(|m| m.attacks()).map(|m| m.id);
+            assert_eq!(e.hunter_at(site, *place).map(|m| m.id), first);
+            found += usize::from(first.is_some());
+            others += usize::from(first.is_none() && !all.is_empty());
+        }
+    }
+    assert!(found > 3 && others > 3, "{found} {others}");
 }
