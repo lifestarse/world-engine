@@ -5,7 +5,8 @@
 //! The chronicle takes steps longer than a life, so each step lives its years here, in leaps where nothing but the number of the people moves.
 use crate::geo::Feeds;
 use crate::people;
-use crate::power::{at_hand, battle, campaign, chance, following, rules, Hold, Quarrel};
+use crate::power::{at_hand, battle, campaign, chance, following, rules, walls, Hold, Quarrel};
+use crate::tech::{tech, tier_at};
 use std::sync::LazyLock;
 use we_core::math;
 
@@ -98,9 +99,10 @@ impl Order {
         if h.store * (1.0 + self.others(near)) < eats {
             return out;
         }
-        let heeds = following((1.0 + self.others(near)) / r.walls);
+        let behind = walls(tech(tier_at(tier)).urban);
+        let heeds = following((1.0 + self.others(near)) / behind);
         for force in FORCES.iter() {
-            let ratio = force / r.walls;
+            let ratio = force / behind;
             // Rulers dare from one to twice the force of the other (`power::dares_from`).
             let dare = (ratio - 1.0).clamp(0.0, 1.0);
             if dare <= 0.0 {
@@ -140,6 +142,7 @@ impl Order {
         years: f64,
     ) -> Years {
         let (r, near) = (rules(), at_hand(tier, NEAR_D));
+        let behind = walls(tech(tier_at(tier)).urban);
         let (mut n, mut fed, mut slain) = (people, 0.0, 0.0);
         let mut wars = Wars::default();
         // The growth of the last year, if nothing else moved in it.
@@ -162,7 +165,7 @@ impl Order {
             let heeds = if self.hold.unpaid >= r.unpaid_ends {
                 0.0
             } else {
-                following(others / r.walls)
+                following(others / behind)
             };
             self.whole += r.follows * (heeds - self.whole);
             self.whole = self.whole.max(1.0 / r.span);

@@ -16,7 +16,7 @@
 use crate::culture::{Conscription, LandLaw, LawCode};
 use crate::geo::PolityGeo;
 use crate::kin::{Family, KinGraph, KinNode};
-use crate::power::Hold;
+use crate::power::{Hold, Piece, Taken};
 use crate::rngx::{self, mix, normal, pick, unit};
 use crate::surface::Surface;
 use crate::tech::{comm_factor, tech, Species, Tech};
@@ -420,6 +420,9 @@ pub struct PolityState {
     pub holds: Vec<Hold>,
     pub follow: Vec<f64>,
     pub lost_by: Vec<Option<(u32, Year)>>,
+    /// \[NEW\] The settlements held by others than the state of their province.
+    #[serde(default)]
+    pub taken: Taken,
     /// \[NEW\] what the next step takes from outside; empty after it.
     pub input: PolityYearInput,
 }
@@ -531,6 +534,7 @@ impl PolitySim {
                 holds: vec![Hold::free(); np],
                 follow: vec![1.0; np],
                 lost_by: vec![None; np],
+                taken: Taken::default(),
                 input: PolityYearInput::default(),
             },
             log: Journal {
@@ -614,14 +618,20 @@ impl PolitySim {
     }
 
     /// Go on with the armed, the barns, the following and the months of food in the houses that a history has come to,
-    /// province by province.
-    pub fn go_on_from(&mut self, holds: &[Hold], follow: &[f64], food: &[f64]) {
+    /// province by province. `taken`: what each holds in the lands of others, he named by the province of his seat.
+    pub fn go_on_from(&mut self, holds: &[Hold], follow: &[f64], food: &[f64], taken: &[Piece]) {
         let n = self.st.holds.len();
         if !self.by_food() || [holds.len(), follow.len(), food.len()] != [n; 3] {
             return;
         }
         self.st.holds = holds.to_vec();
         self.st.follow = follow.to_vec();
+        let of = |x: &Piece| {
+            let by = self.st.own[x.by as usize]?;
+            (self.st.own[x.land as usize].is_some_and(|o| o != by)).then_some(Piece { by, ..*x })
+        };
+        let taken: Vec<Piece> = taken.iter().filter_map(of).collect();
+        self.st.taken = taken.into();
         for id in self.alive() {
             self.sync(id);
             let lands = self.st.states[id as usize].provinces.iter();

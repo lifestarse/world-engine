@@ -501,6 +501,7 @@ impl PolitySim {
     /// Kill: alive = false, died, cause, P = army = a = 0; vassals freed; wars and treaties with it removed.
     pub(super) fn kill(&mut self, id: u32, cause: DeathCause, by: Option<u32>) {
         let y = self.st.year;
+        self.let_go(|_, x| x.by != id);
         let provs = std::mem::take(&mut self.st.states[id as usize].provinces);
         for p in provs {
             if self.st.own[p as usize] == Some(id) {

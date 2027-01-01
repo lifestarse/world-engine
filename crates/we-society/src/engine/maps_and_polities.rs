@@ -479,7 +479,11 @@ impl SocietyEngine {
         let holds: Vec<_> = hist.prov.iter().map(|p| p.hold).collect();
         let follow: Vec<f64> = hist.prov.iter().map(|p| p.coh).collect();
         let food: Vec<f64> = hist.prov.iter().map(|p| p.food).collect();
-        sim.go_on_from(&holds, &follow, &food);
+        let mut taken = hist.taken.all().to_vec();
+        for x in &mut taken {
+            x.by = hist.states[x.by as usize].cap;
+        }
+        sim.go_on_from(&holds, &follow, &food, &taken);
         Ok(crate::world::PolityWorld::new(sim))
     }
 

@@ -11,7 +11,7 @@
 
 use crate::geo::Near;
 use crate::plague::{self, Plague};
-use crate::power::{self, Hold};
+use crate::power::{self, Hold, Piece, Taken};
 use crate::rngx::{key, mix, normal, pick, unit};
 use crate::tech::TIERS;
 use crate::{people, DOM_HIST};
@@ -135,8 +135,12 @@ pub struct HistInput {
     pub pace: f64,
     /// The neighbours, sorted.
     pub adj: Vec<Vec<u32>>,
-    /// Who comes to the chief place of each province (`PolityGeo::near`).
+    /// Who comes to each settlement (`PolityGeo::near`).
     pub comes: Vec<Vec<Near>>,
+    /// The chief settlement of each province.
+    pub chief: Vec<u32>,
+    /// Per settlement: the part of its people in the town.
+    pub town: Vec<f64>,
     /// Per settlement: province or -1.
     pub prov_of: Vec<i32>,
     /// Per settlement: its share of the province capacity.
@@ -228,8 +232,6 @@ pub struct HProv {
     pub speech: u32,
     pub kin: i64,
     pub tk: usize,
-    pub occ: i64,
-    pub front: u32,
     pub war_loss: f64,
     pub shock: f64,
     pub base: f64,
@@ -331,7 +333,7 @@ fn tables() -> &'static Tables {
                 robbers: of(|h| h.robbers),
                 dues: of(|h| h.dues),
                 unpaid: of(|h| h.unpaid),
-                asks: 1.0,
+                ..Hold::settled()
             },
         }
     })
@@ -362,6 +364,8 @@ pub struct Hist {
     pub input: HistInput,
     pub year: Year,
     pub prov: Vec<HProv>,
+    /// \[NEW\] The settlements held by others than the state of their province.
+    pub taken: Taken,
     pub states: Vec<HState>,
     pub events: Vec<HistEvent>,
     pub next_house: i64,
@@ -433,6 +437,7 @@ impl PartialEq for Living {
 pub struct Snap {
     pub year: Year,
     pub prov: Vec<HProv>,
+    pub taken: Taken,
     pub states: Vec<HState>,
     pub events: usize,
     pub next_house: i64,
@@ -544,38 +549,38 @@ pub fn params_hash() -> String {
 struct Geom {
     /// The chance that a ruler dies within the year, by his age in years (`Hist::dies_in`).
     dies: Vec<f64>,
-    m: Vec<u32>,
-    cum: Vec<Vec<f64>>,
+    /// The settlements of each province.
+    places: Vec<Vec<u32>>,
+    /// Those of every neighbour of a province, in the order of `adj`, the nearest first. Who cannot get there in time is not here.
+    beyond: Vec<Vec<Vec<u32>>>,
 }
 
 fn build_geom(inp: &HistInput) -> Geom {
-    let n = inp.keeps.len();
-    let mut lists: Vec<Vec<(f64, usize)>> = vec![Vec::new(); n];
+    let mut places = vec![Vec::new(); inp.keeps.len()];
     for (i, p) in inp.prov_of.iter().enumerate() {
-        if *p >= 0 {
-            lists[*p as usize].push((inp.share[i], i));
+        if let Some(row) = usize::try_from(*p).ok().and_then(|p| places.get_mut(p)) {
+            row.push(i as u32);
         }
     }
-    let mut cum = Vec::with_capacity(n);
-    let mut m = Vec::with_capacity(n);
-    for l in lists.iter_mut() {
-        l.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        let mut c = vec![0.0];
-        for (s, _) in l.iter() {
-            c.push(c[c.len() - 1] + s);
-        }
-        m.push((l.len() as u32).max(1));
-        if c.len() < 2 {
-            c.push(1.0);
-        }
-        cum.push(c);
-    }
+    let beyond = |p: usize, q: u32| -> Vec<u32> {
+        let days = |i: &u32| {
+            let row = &inp.comes[*i as usize];
+            let at = row.binary_search_by_key(&(p as u32), |x| x.prov).ok()?;
+            Some((row[at].days, *i))
+        };
+        let mut by_way: Vec<(f64, u32)> = places[q as usize].iter().filter_map(days).collect();
+        by_way.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        by_way.into_iter().map(|x| x.1).collect()
+    };
+    let beyond = (inp.adj.iter().enumerate())
+        .map(|(p, near)| near.iter().map(|q| beyond(p, *q)).collect())
+        .collect();
     Geom {
         dies: (0..200)
             .map(|age| holding::dies_at_pace(age, inp.pace))
             .collect(),
-        m,
-        cum,
+        places,
+        beyond,
     }
 }
 

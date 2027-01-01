@@ -197,6 +197,8 @@ impl PolitySim {
 
     pub(super) fn set_owner(&mut self, p: u32, o: Option<u32>) {
         self.st.own[p as usize] = o;
+        // Nobody holds a place in his own land or in one that is nobody's.
+        self.let_go(|_, x| x.land != p || o.is_some_and(|o| o != x.by));
         let y = self.st.year;
         self.log.own_log[p as usize].push((y, o));
     }
@@ -588,6 +590,10 @@ impl PolitySim {
         // [NEW] A state whose seat broke down falls apart for certain: 'internal' lets a state of stability 0 stand in
         // three years of four, so for this one step its stability lies where the threshold is above every draw.
         let by_food = self.by_food();
+        if !by_food {
+            // With machines a land is won and lost whole.
+            self.st.taken = Default::default();
+        }
         for id in &broken {
             if self.st.states[*id as usize].alive && !by_food {
                 self.st.states[*id as usize].stability = BROKEN;
@@ -1332,6 +1338,13 @@ impl PolitySim {
                 }
             }
         }
+        let good = |x: &&crate::power::Piece| {
+            self.land_of(x.at) == x.land
+                && self.st.own[x.land as usize].is_some_and(|o| o != x.by)
+                && self.st.states[x.by as usize].alive
+                && (0.0..=1.0).contains(&x.follows)
+        };
+        v.extend((self.wrong_pieces(good)).map(|x| format!("a wrong piece {x:?}")));
         for (p, o) in self.st.own.iter().enumerate() {
             if let Some(o) = o {
                 let s = &self.st.states[*o as usize];

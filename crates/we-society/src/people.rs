@@ -146,6 +146,13 @@ static EVEN: LazyLock<Even> = LazyLock::new(|| {
     }
 });
 
+/// The part of such a people that is grown.
+pub fn grown_part() -> f64 {
+    let t = even_table();
+    let grown = ages().filter(|a| *a >= GROWN_Y);
+    grown.map(|a| t.survival(a)).sum::<f64>() * 0.25 / EVEN.e0
+}
+
 /// What a head gets of its need where as many are born as die. It is above 1: the houses do not share alike.
 pub fn even_fed() -> f64 {
     EVEN.fed

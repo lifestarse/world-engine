@@ -879,9 +879,6 @@ impl SocietyEngine {
         let adj = (geo.padj.iter())
             .map(|row| row.iter().map(|x| x.0).collect())
             .collect();
-        let comes = (geo.provs.iter())
-            .map(|p| geo.near[p.main as usize].clone())
-            .collect();
         let mut shocks = Vec::new();
         if let (CivMode::Chronicle { .. }, Some(mf)) = (&w.civ.mode, w.civ.world.minds_from) {
             // Every epoch whose chronicle can hold a shock applied in (start, to]: the jitter moves shocks
@@ -939,7 +936,9 @@ impl SocietyEngine {
             pace: (w.species.iter().find(|s| s.id == lead))
                 .map_or(1.0, |s| crate::people::pace(s.maturity_y)),
             adj,
-            comes,
+            comes: geo.near.clone(),
+            chief: geo.provs.iter().map(|p| p.main).collect(),
+            town: geo.sites.iter().map(|s| s.uf).collect(),
             prov_of: geo.sites.iter().map(|s| s.prov as i32).collect(),
             share: geo
                 .sites

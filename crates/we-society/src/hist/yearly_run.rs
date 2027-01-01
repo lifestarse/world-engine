@@ -10,6 +10,7 @@ impl Hist {
         let mut h = Hist {
             year: input.start,
             prov: Vec::with_capacity(n),
+            taken: Taken::default(),
             states: Vec::with_capacity(n.max(8) * 2),
             events: Vec::new(),
             next_house: n as i64,
@@ -51,8 +52,6 @@ impl Hist {
                 speech,
                 kin: (mix(k0, p, 2) % KIN_KINDS as u64) as i64,
                 tk: h.input.tech0.min(6),
-                occ: -1,
-                front: 0,
                 war_loss: 0.0,
                 shock: 0.0,
                 base: 0.0,
@@ -187,7 +186,7 @@ impl Hist {
 
     /// A year; `copies`: whether a snapshot is taken in its turn.
     fn live_year(&mut self, copies: bool) {
-        let g = self.geom();
+        self.geom();
         self.year += 1;
         self.count_living();
         let k: Vec<u64> = STREAMS
@@ -197,7 +196,7 @@ impl Hist {
         self.chron(k[CHRON]);
         self.demo(k[DEMO]);
         self.kin_ruler(k[KIN]);
-        self.politics(k[POL], &g);
+        self.politics(k[POL]);
         self.rule(k[RULE]);
         self.faith(k[FAITH]);
         self.speech(k[FAITH]);
@@ -207,12 +206,17 @@ impl Hist {
             for x in [p.p, p.s, p.w, p.plague.mean, p.coh] {
                 bytes.extend_from_slice(&x.to_bits().to_le_bytes());
             }
-            for x in [i64::from(p.owner), p.fa, p.kin, p.occ, i64::from(p.front)] {
+            for x in [i64::from(p.owner), p.fa, p.kin] {
                 bytes.extend_from_slice(&x.to_le_bytes());
             }
             if self.input.told.is_some() {
                 bytes.extend_from_slice(&p.speech.to_le_bytes());
             }
+        }
+        for x in self.taken.all() {
+            bytes.extend_from_slice(&x.at.to_le_bytes());
+            bytes.extend_from_slice(&x.by.to_le_bytes());
+            bytes.extend_from_slice(&x.follows.to_bits().to_le_bytes());
         }
         self.print = hash128_chain(self.print, &bytes);
         if copies && (self.year - self.input.start).rem_euclid(COPY_EVERY) == 0 {
@@ -228,6 +232,7 @@ impl Hist {
         Snap {
             year: self.year,
             prov: self.prov.clone(),
+            taken: self.taken.clone(),
             states: self.states.clone(),
             events: self.events.len(),
             next_house: self.next_house,
@@ -251,6 +256,7 @@ impl Hist {
         self.snaps.truncate(i + 1);
         self.year = s.year;
         self.prov = s.prov;
+        self.taken = s.taken;
         self.states = s.states;
         self.events.truncate(s.events);
         self.next_house = s.next_house;

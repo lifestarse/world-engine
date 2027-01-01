@@ -3,6 +3,20 @@
 use super::*;
 use crate::power::Realm;
 
+/// \[NEW\] Where a state goes to war first.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(super) struct Best {
+    /// His force there against theirs.
+    pub ratio: f64,
+    /// One of his own lands beside it.
+    pub from: u32,
+    pub land: u32,
+    pub place: u32,
+    pub foe: u32,
+    /// What the way leaves of the force of each.
+    pub near: (f64, f64),
+}
+
 impl Hist {
     pub(super) fn biggest(&self, set: impl Iterator<Item = u32>) -> Option<u32> {
         set.max_by(|a, b| {
@@ -99,7 +113,7 @@ impl Hist {
         }
     }
 
-    pub(super) fn politics(&mut self, k: u64, g: &Geom) {
+    pub(super) fn politics(&mut self, k: u64) {
         let n = self.prov.len();
         // A house whose lands were parted this year has brought new states already.
         self.count_living();
@@ -107,11 +121,20 @@ impl Hist {
         let ns0 = self.states.len();
         // Cohesion target and armies.
         let mut pc = vec![0.0; ns0];
+        let mut pieces = self.taken.all().iter().peekable();
         for p in 0..n {
             let o = self.prov[p].owner as usize;
+            let mut gone = 0.0;
+            while let Some(x) = pieces.next_if(|x| x.land as usize == p) {
+                let pr = &self.prov[p];
+                let (part, arms) = (self.part(x.at), power::rules().arms[pr.tk]);
+                gone += part;
+                pc[x.by as usize] += pr.p * pr.hold.armed * part * x.follows * arms;
+            }
+            let kept = (1.0 - gone).max(0.0);
             if self.state_by_food(o as u32) {
                 let pr = &self.prov[p];
-                pc[o] += pr.p * pr.hold.armed * pr.coh * power::rules().arms[pr.tk];
+                pc[o] += pr.p * pr.hold.armed * pr.coh * kept * power::rules().arms[pr.tk];
                 continue;
             }
             let st = &self.states[o];
@@ -122,7 +145,7 @@ impl Hist {
             t = (t - SIZE_PEN * (st.mem.len() as f64 - SIZE_FREE).max(0.0)).max(0.0);
             let pr = &mut self.prov[p];
             pr.coh += COH_RATE * (t - pr.coh);
-            pc[o] += pr.p * pr.coh * (1.0 - g.cum[p][(pr.front as usize).min(g.cum[p].len() - 1)]);
+            pc[o] += pr.p * pr.coh * kept;
         }
         let mut army = vec![0.0; ns0];
         for s in living.iter().map(|s| *s as usize) {
@@ -142,8 +165,7 @@ impl Hist {
         for p in self.prov.iter_mut() {
             p.war_loss = 0.0;
         }
-        // best[a] = (r, p, q, t, fa_decay, ft_decay)
-        let mut best: BTreeMap<u32, (f64, u32, u32, u32, f64, f64)> = BTreeMap::new();
+        let mut best: BTreeMap<u32, Best> = BTreeMap::new();
         for p in 0..n as u32 {
             let a = self.prov[p as usize].owner;
             if self.state_by_food(a) {
@@ -155,8 +177,7 @@ impl Hist {
                 if t == a || !(sa.war_t < 0 || sa.war_t == i64::from(t)) {
                     continue;
                 }
-                let occ = self.prov[*q as usize].occ;
-                if !(occ < 0 || occ == i64::from(a)) {
+                if self.pieces(*q).iter().any(|x| x.by != a) {
                     continue;
                 }
                 if self.truce(a, t) {
@@ -167,22 +188,30 @@ impl Hist {
                 let dec_t = self.dec(self.states[t as usize].cap, *q);
                 let r = if self.state_by_food(t) {
                     let arms = power::rules().arms[self.prov[sa.cap as usize].tk];
-                    let there = self.stands(&army, t, *q);
+                    let there = self.stands(&army, t, self.chief(*q));
                     army[a as usize] * dec_a * arms / (there + 1e-300)
                 } else {
                     army[a as usize] * dec_a / (army[t as usize] * dec_t * DEF_BONUS + 1e-300)
                 };
                 let better = match best.get(&a) {
                     None => true,
-                    Some(b) => r > b.0 || (r == b.0 && (*q, p) < (b.2, b.1)),
+                    Some(b) => r > b.ratio || (r == b.ratio && (*q, p) < (b.land, b.from)),
                 };
                 if better {
-                    best.insert(a, (r, p, *q, t, dec_a, dec_t));
+                    let b = Best {
+                        ratio: r,
+                        from: p,
+                        land: *q,
+                        place: self.chief(*q),
+                        foe: t,
+                        near: (dec_a, dec_t),
+                    };
+                    best.insert(a, b);
                 }
             }
         }
         self.quarrels(&army, &mut best);
-        let mut attempts: Vec<(f64, u32, u32, u32, u32, u32)> = Vec::new();
+        let mut attempts: Vec<(u32, Best, u32)> = Vec::new();
         for a in living.iter().copied() {
             let st = &self.states[a as usize];
             if !st.alive {
@@ -190,9 +219,10 @@ impl Hist {
             }
             let b = best.get(&a).copied();
             if st.war_t < 0 {
-                let Some((r, p, q, t, dec_a, dec_t)) = b else {
+                let Some(b) = b else {
                     continue;
                 };
+                let (r, t, (dec_a, dec_t)) = (b.ratio, b.foe, b.near);
                 let by_food = self.state_by_food(a);
                 if by_food || (r >= 1.0 && st.s_s > 0.0 && unit(k, u64::from(a), 0) < WAR_P) {
                     let ra = army[a as usize] / (army[t as usize] + 1e-300);
@@ -211,16 +241,16 @@ impl Hist {
                     );
                     self.states[a as usize].war_t = i64::from(t);
                     self.states[a as usize].war_ev = i64::from(ev);
-                    attempts.push((r, a, p, q, t, ev));
+                    attempts.push((a, b, ev));
                 }
             } else {
                 let ev = st.war_ev.max(0) as u32;
                 match b {
-                    Some((r, p, q, t, _, _))
+                    Some(b)
                         if self.state_by_food(a)
-                            || (r >= 1.0 && unit(k, u64::from(a), 2) >= PEACE_P) =>
+                            || (b.ratio >= 1.0 && unit(k, u64::from(a), 2) >= PEACE_P) =>
                     {
-                        attempts.push((r, a, p, q, t, ev))
+                        attempts.push((a, b, ev))
                     }
                     _ => {
                         let foe = st.war_t;
@@ -235,12 +265,26 @@ impl Hist {
                 }
             }
         }
-        attempts.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)));
-        for (r, a, p, q, t, war_ev) in attempts {
+        attempts.sort_by(|x, y| y.1.ratio.total_cmp(&x.1.ratio).then(x.0.cmp(&y.0)));
+        for (a, b, war_ev) in attempts {
+            let (r, p, q, t) = (b.ratio, b.from, b.land, b.foe);
             let qi = q as usize;
+            let m = self.places(q).len().max(1) as u32;
+            if self.state_by_food(a) {
+                // Another was there first.
+                if self.prov[p as usize].owner != a || self.holds_place(b.place) != Some(t) {
+                    continue;
+                }
+                let went = self.season(a, t, b.place, r, unit(k, u64::from(a), 1));
+                if went.taken && self.seize(a, b.place) {
+                    self.take(a, self.prov[qi].owner, q, war_ev, m);
+                    self.prov[qi].coh = self.would_follow(a, q);
+                }
+                continue;
+            }
             if self.prov[p as usize].owner != a
                 || self.prov[qi].owner != t
-                || !(self.prov[qi].occ < 0 || self.prov[qi].occ == i64::from(a))
+                || self.pieces(q).iter().any(|x| x.by != a)
             {
                 continue;
             }
@@ -249,21 +293,12 @@ impl Hist {
             } else {
                 1.0
             };
-            let m = g.m[qi];
-            let left = m - self.prov[qi].front.min(m);
+            let left = m - (self.pieces(q).len() as u32).min(m);
             let steps = if r.is_finite() {
                 (r.floor() as u32).min(left)
             } else {
                 left
             };
-            if self.state_by_food(a) {
-                let went = self.season(a, t, q, r, unit(k, u64::from(a), 1));
-                if went.taken {
-                    self.take(a, t, q, war_ev, m);
-                    self.prov[qi].coh = self.would_follow(a, q);
-                }
-                continue;
-            }
             for s in [a, t] {
                 if self.state_by_food(s) {
                     continue;
@@ -288,25 +323,36 @@ impl Hist {
             for j in 0..u64::from(steps) {
                 let u = unit(k, u64::from(a), if j == 0 { 1 } else { 16 + j });
                 let battle = power::battle(r, u);
-                self.fall(a, q, battle.fell.0);
-                self.fall(t, q, battle.fell.1);
+                let open = |i: u32| self.pieces(q).iter().all(|x| x.at != i);
+                let first = || self.places(q).iter().copied().find(|i| open(*i));
+                let Some(place) = self.nearest(p, q, open).or_else(first) else {
+                    break;
+                };
+                self.fall(a, place, battle.fell.0);
+                self.fall(t, place, battle.fell.1);
                 if battle.won && self.by_food(q) {
-                    self.carry_off(a, q, 1.0 / f64::from(m));
+                    self.carry_off(a, place);
                 }
                 if u < win {
-                    let f = self.prov[qi].front + 1;
-                    if f >= m {
-                        self.prov[qi].occ = -1;
-                        self.prov[qi].front = 0;
+                    // Machines hold what they take as long as the war goes on.
+                    let piece = Piece {
+                        land: q,
+                        at: place,
+                        by: a,
+                        follows: 1.0,
+                    };
+                    self.taken.change(|all| all.push(piece));
+                    if self.pieces(q).len() as u32 >= m {
                         self.take(a, t, q, war_ev, m);
                         break;
                     }
-                    self.prov[qi].occ = i64::from(a);
-                    self.prov[qi].front = f;
-                } else if self.prov[qi].occ == i64::from(a) {
-                    self.prov[qi].front -= 1;
-                    if self.prov[qi].front == 0 {
-                        self.prov[qi].occ = -1;
+                } else {
+                    // The farthest is lost first.
+                    let days = |x: &Piece| self.way_to(p, x.at).map_or(f64::INFINITY, |x| x.days);
+                    let far = self.pieces(q).iter();
+                    let far = far.max_by(|a, b| days(a).total_cmp(&days(b)));
+                    if let Some(at) = far.map(|x| x.at) {
+                        self.taken.change(|all| all.retain(|x| x.at != at));
                     }
                 }
             }
@@ -510,16 +556,10 @@ impl Hist {
             self.split(&part, sid, EventKind::BirthSecession, k);
         }
         // (e) occupation cleanup
-        for p in 0..n {
-            let occ = self.prov[p].occ;
-            if occ >= 0 {
-                let o = &self.states[occ as usize];
-                if !o.alive || o.war_t != i64::from(self.prov[p].owner) {
-                    self.prov[p].occ = -1;
-                    self.prov[p].front = 0;
-                }
-            }
-        }
+        self.let_go(|h, x| {
+            let (o, owner) = (&h.states[x.by as usize], h.prov[x.land as usize].owner);
+            o.alive && x.by != owner && (h.state_by_food(x.by) || o.war_t == i64::from(owner))
+        });
     }
 
     /// A state puts itself under another out of fear of a third.
@@ -785,6 +825,13 @@ impl Hist {
                 e.push(format!("state {s}: dead with provinces"));
             }
         }
+        let good = |x: &&Piece| {
+            self.land_of(x.at) == x.land
+                && x.by != self.prov[x.land as usize].owner
+                && self.states[x.by as usize].alive
+                && (0.0..=1.0).contains(&x.follows)
+        };
+        e.extend((self.wrong_pieces(good)).map(|x| format!("a wrong piece {x:?}")));
         let (_, bad) = self.check_acquired();
         if bad > 0 {
             e.push(format!(
@@ -841,6 +888,7 @@ impl Hist {
         st.end_cause = Some(cause);
         st.war_t = -1;
         st.war_ev = -1;
+        self.let_go(|_, x| x.by != sid);
         for o in self.counted() {
             let o = &mut self.states[o as usize];
             if o.war_t == i64::from(sid) {
@@ -851,6 +899,7 @@ impl Hist {
 
     pub(super) fn move_prov(&mut self, q: u32, to: u32, coh: f64, acq: u32) {
         let from = self.prov[q as usize].owner;
+        self.let_go(|_, x| x.land != q || x.by != to);
         self.states[from as usize].mem.remove(&q);
         self.states[to as usize].mem.insert(q);
         let pr = &mut self.prov[q as usize];

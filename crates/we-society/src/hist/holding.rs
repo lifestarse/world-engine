@@ -1,8 +1,9 @@
 //! \[NEW\] The history by the law of power (`crate::power`): the year of the armed and their barns, what force a state brings to
 //! a place, whom the armed of a land follow, whom a ruler goes to war with, and who comes to rule after him.
 
+use super::politics::Best;
 use super::*;
-use crate::power::{feed_year, rules, Realm};
+use crate::power::{feed_year, rules, walls, Called, Realm};
 use crate::village::KEEPS_HOUSE_Y;
 
 /// The channel of the weather among the draws of a year.
@@ -38,8 +39,36 @@ impl Realm for Hist {
         Some(self.prov[land as usize].owner)
     }
 
-    fn comes(&self, land: u32) -> &[Near] {
-        &self.input.comes[land as usize]
+    fn places(&self, land: u32) -> &[u32] {
+        self.geom.as_ref().map_or(&[], |g| &g.places[land as usize])
+    }
+
+    fn chief(&self, land: u32) -> u32 {
+        self.input.chief[land as usize]
+    }
+
+    fn land_of(&self, place: u32) -> u32 {
+        self.input.prov_of[place as usize].max(0) as u32
+    }
+
+    fn part(&self, place: u32) -> f64 {
+        self.input.share[place as usize]
+    }
+
+    fn town(&self, place: u32) -> f64 {
+        self.input.town[place as usize]
+    }
+
+    fn comes(&self, place: u32) -> &[Near] {
+        &self.input.comes[place as usize]
+    }
+
+    fn taken(&self) -> &Taken {
+        &self.taken
+    }
+
+    fn taken_mut(&mut self) -> &mut Taken {
+        &mut self.taken
     }
 
     fn follows(&self, land: u32) -> f64 {
@@ -73,15 +102,23 @@ impl Realm for Hist {
         pr.war_loss = 1.0 - (1.0 - pr.war_loss) * (1.0 - part);
     }
 
-    fn starve(&mut self, state: u32, land: u32, part: f64) -> f64 {
-        // The shares of the settlements lie in the row from the least on.
-        let main = self.geom.as_ref().map_or(1.0, |g| {
-            let row = &g.cum[land as usize];
-            row[row.len() - 1] - row[row.len() - 2]
-        });
-        let dead = self.prov[land as usize].p * main * part;
+    fn starve(&mut self, state: u32, place: u32, part: f64) -> f64 {
+        let land = self.land_of(place);
+        let dead = self.prov[land as usize].p * self.part(place) * part;
         self.bury(state, land, dead);
         dead
+    }
+}
+
+/// The armed whom the states can call, state by state.
+struct AllCalled {
+    lands: Vec<Called>,
+    of: Vec<std::ops::Range<usize>>,
+}
+
+impl AllCalled {
+    fn by(&self, state: u32) -> impl Iterator<Item = Called> + '_ {
+        self.lands[self.of[state as usize].clone()].iter().copied()
     }
 }
 
@@ -145,77 +182,118 @@ impl Hist {
         up
     }
 
-    /// What stands against somebody who comes to a province of a state.
-    pub(super) fn stands(&self, army: &[f64], t: u32, q: u32) -> f64 {
+    /// Whom each of the states that live by this law can call: a year asks it for many places.
+    fn all_called(&self) -> AllCalled {
+        let mut all = AllCalled {
+            lands: Vec::with_capacity(2 * self.prov.len()),
+            of: vec![0..0; self.states.len()],
+        };
+        for s in self.counted() {
+            if self.states[s as usize].alive && self.state_by_food(s) {
+                let from = all.lands.len();
+                all.lands.extend(self.called(s));
+                all.of[s as usize] = from..all.lands.len();
+            }
+        }
+        all
+    }
+
+    /// What stands against somebody who comes to a place of a state.
+    pub(super) fn stands(&self, army: &[f64], t: u32, place: u32) -> f64 {
         if self.state_by_food(t) {
-            return self.behind_walls(t, q);
+            return self.behind_walls(t, place);
         }
         let cap = self.states[t as usize].cap;
         let arms = rules().arms[self.prov[cap as usize].tk];
-        army[t as usize] * self.dec(cap, q) * arms * DEF_BONUS
+        army[t as usize] * self.dec(cap, self.land_of(place)) * arms * DEF_BONUS
     }
 
     /// The war that is worth most to each state that lives by this law, of those its ruler dares: in `best` as
     /// `politics` counts them. Who is at war goes on with it or not at all.
-    pub(super) fn quarrels(
-        &self,
-        army: &[f64],
-        best: &mut BTreeMap<u32, (f64, u32, u32, u32, f64, f64)>,
-    ) {
+    pub(super) fn quarrels(&self, army: &[f64], best: &mut BTreeMap<u32, Best>) {
+        let all = self.all_called();
+        let mut over: Vec<(u32, u32)> = Vec::new();
         for a in self.counted() {
             let st = &self.states[a as usize];
             if !st.alive || !self.state_by_food(a) {
                 continue;
             }
-            // Every land over the border, with one of his own beside it.
-            let mut over: BTreeMap<u32, u32> = BTreeMap::new();
+            let fights =
+                |t: u32| t != a && (st.war_t == i64::from(t) || st.war_t < 0 && !self.truce(a, t));
+            // The nearest place of every land over the border, with one of his own lands beside it, and what others hold of his.
+            over.clear();
+            let Some(g) = &self.geom else { continue };
             for p in &st.mem {
-                for q in &self.input.adj[*p as usize] {
-                    let (t, occ) = (self.prov[*q as usize].owner, self.prov[*q as usize].occ);
-                    if t != a
-                        && (st.war_t == i64::from(t) || st.war_t < 0 && !self.truce(a, t))
-                        && (occ < 0 || occ == i64::from(a))
-                    {
-                        over.entry(*q).or_insert(*p);
+                for x in self.pieces(*p).iter().filter(|x| fights(x.by)) {
+                    over.push((x.at, *p));
+                }
+                let near = self.input.adj[*p as usize].iter();
+                for (q, beyond) in near.zip(&g.beyond[*p as usize]) {
+                    if !fights(self.prov[*q as usize].owner) {
+                        continue;
+                    }
+                    let pieces = self.pieces(*q);
+                    let theirs = |i: &&u32| pieces.iter().all(|x| x.at != **i);
+                    if let Some(place) = beyond.iter().find(theirs) {
+                        over.push((*place, *p));
                     }
                 }
             }
-            let owner = |q: u32| self.prov[q as usize].owner;
-            let stands = |h: &Hist, q: u32| h.stands(army, owner(q), q);
-            let Some(aim) = self.best_aim(a, over.keys().copied(), stands, 0.0) else {
+            over.sort_unstable();
+            over.dedup_by_key(|x| x.0);
+            let holds = |h: &Hist, i: u32| h.holds_place(i).unwrap_or(a);
+            let stands = |h: &Hist, i: u32| {
+                let t = holds(h, i);
+                if h.state_by_food(t) {
+                    return h.host_of(all.by(t), i).force * walls(h.town(i));
+                }
+                h.stands(army, t, i)
+            };
+            let Some(aim) = self.best_aim(a, over.iter().map(|x| x.0), stands, 0.0) else {
                 continue;
             };
-            let (q, r) = (aim.land, aim.ratio);
-            let (t, there) = (owner(q), stands(self, q));
+            let (t, there) = (holds(self, aim.place), stands(self, aim.place));
             let near = |s: u32, f: f64| f / army[s as usize].max(1e-9);
-            let far = (near(a, r * there), near(t, there));
-            best.insert(a, (r, over[&q], q, t, far.0, far.1));
+            let b = Best {
+                ratio: aim.ratio,
+                from: over[over.partition_point(|x| x.0 < aim.place)].1,
+                land: aim.land,
+                place: aim.place,
+                foe: t,
+                near: (near(a, aim.ratio * there), near(t, there)),
+            };
+            best.insert(a, b);
         }
     }
 
     /// Who fears a neighbour and has another one to turn to puts himself under him.
     pub(super) fn shelters(&mut self, army: &[f64]) {
+        let mut all = self.all_called();
         for a in self.counted() {
             let sa = &self.states[a as usize];
             if !sa.alive || !self.state_by_food(a) {
                 continue;
             }
-            let near: BTreeSet<u32> = (sa.mem.iter())
+            let mut near: Vec<u32> = (sa.mem.iter())
                 .flat_map(|p| &self.input.adj[*p as usize])
                 .map(|x| self.prov[*x as usize].owner)
                 .filter(|o| *o != a && (*o as usize) < army.len() && self.state_by_food(*o))
                 .collect();
+            near.sort_unstable();
+            near.dedup();
             let (faith, foe) = (sa.faith, sa.war_t);
             let friend = |h: &Hist, o: u32| {
                 let so = &h.states[o as usize];
                 so.faith == faith && foe != i64::from(o) && so.war_t != i64::from(a)
             };
-            if let Some(x) = self.shelter(a, near.into_iter(), friend) {
+            let force = |h: &Hist, o: u32, place: u32| h.host_of(all.by(o), place).force;
+            if let Some(x) = self.shelter(a, near.into_iter(), force, friend) {
                 let mem = sa.mem.clone();
                 self.unite(a, x.under, x.from, army);
                 for q in mem {
                     self.prov[q as usize].coh = self.would_follow(x.under, q);
                 }
+                all = self.all_called();
             }
         }
     }

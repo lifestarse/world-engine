@@ -4,12 +4,11 @@
 # on 2026-12-31 (f91a315), and this list was first written from the run of 2027-01-01 (d9f5da3).
 we-sky::all p4_spec_checks::thunder_days_are_those_of_the_climate | f91a315 2026-12-31, the first run of all tests, or earlier | temperate land: 2 thunder days a year
 we-society civ::crafts::tests::a_craft_is_lost_with_its_last_master_and_comes_back_over_the_roads | dea4730 2026-12-31, never green | assertion `left == right` failed left: 90 right: 100
-we-society engine::tests::history_runs_on_across_the_old_era_boundaries | bbdfdc8 2026-12-31 | one year later most countries stand: 6 of 49
-we-society polity::tests::a_collapse_breaks_the_state | bbdfdc8 2026-12-31 | the largest state of the test map has 1 provinces
-we-society polity::tests::five_centuries_at_three_tiers_keep_the_polity_invariants | bbdfdc8 2026-12-31 | Neolithic: no war in 500 years: {StateFounded: 107, Epidemic: 203, Succession: 1735, SuccessionCrisis: 46, HouseChange: 46}
-we-society polity::tests::py_wars_end_with_a_record_every_war_is_ticked_and_wars_kill | bbdfdc8 2026-12-31 | ticked 0, dead 0
+we-society engine::tests::history_runs_on_across_the_old_era_boundaries | bbdfdc8 2026-12-31 | one year later most countries stand: 88 of 98
+we-society polity::tests::a_collapse_breaks_the_state | bbdfdc8 2026-12-31 | the largest state of the test map has 2 provinces
+we-society polity::tests::five_centuries_at_three_tiers_keep_the_polity_invariants | bbdfdc8 2026-12-31 | Neolithic: no war in 500 years: {StateFounded: 107, Epidemic: 209, RegimeChange: 12, Succession: 1739, SuccessionCrisis: 35, Secession: 7, Annexation: 7, HouseChange: 35}
 we-society polity::tests::sold_grain_leaves_the_store | bbdfdc8 2026-12-31 | no state ever sold grain from its store
-we-society polity::tests::three_centuries_keep_the_invariants_and_things_happen | bbdfdc8 2026-12-31 | no WarDeclared: {StateFounded: 107, Epidemic: 357, RegimeChange: 37, Succession: 1022, SuccessionCrisis: 17, Secession: 20, Annexation: 20, HouseChange: 19}
+we-society polity::tests::three_centuries_keep_the_invariants_and_things_happen | bbdfdc8 2026-12-31 | no TradeTreaty: {StateFounded: 112, Conscription: 52, Siege: 21, Epidemic: 269, RegimeChange: 35, Succession: 973, SuccessionCrisis: 20, WarDeclared: 52, Peace: 14, ProvinceLost: 10, StateFell: 9, Secession: 27, Alliance: 33, Vassalage: 9, ... #7a4d6353
 we-society polity::tests::trade_prices_react_to_famine_and_war_and_treasuries_are_capped | bbdfdc8 2026-12-31 | some grain moves
 we-world genesis::tests::species_and_households::a_world_of_a_small_species | not known; red on 2027-01-01 | genesis.hh.0.child.0: 10.141539193302892
 we-world::all determinism::the_yearly_rows_of_a_far_skip_are_in_time_order | bbdfdc8 2026-12-31 | the home country fights no war in 80 years

@@ -206,6 +206,119 @@ fn tech_changes_and_shocks_arrive() {
     assert!(h.prov.iter().all(|p| p.tk == 5));
 }
 
+/// A history with a neighbour who has the means to come: him, his foe and the place he comes to first.
+fn at_the_border() -> (Hist, u32, u32, u32) {
+    use crate::power::Realm;
+    let mut h = Hist::new(grid(5, 4, 4));
+    h.step();
+    for p in h.prov.iter_mut() {
+        (p.hold.armed, p.hold.store, p.food) = (0.02, 0.1, 2.0);
+        // Nothing is left of the wars of the first year.
+        (p.hold.lost_work, p.hold.foes_ate) = (0.0, 0.0);
+    }
+    h.taken = Default::default();
+    let (a, q) = (h.prov[7].owner, 8);
+    h.prov[7].hold = Hold {
+        armed: 0.08,
+        store: 2.0,
+        ..h.prov[7].hold
+    };
+    let place = h.nearest(7, q, |_| true).unwrap();
+    (h, a, q, place)
+}
+
+/// What a season of war eats is what is missing in the barns, by whose it was; who carried did not plough, and who was shut in
+/// did neither; the fallen are missing among the armed and the people.
+#[test]
+fn a_season_of_war_adds_up() {
+    use crate::power::Realm;
+    let (h, a, q, place) = at_the_border();
+    let foe = h.prov[q as usize].owner;
+    let days = |i: u32| h.way_to(7, i).unwrap().days;
+    assert!(
+        h.places(q)
+            .iter()
+            .all(|i| *i == place || days(*i) > days(place)),
+        "the near side comes first"
+    );
+    for won in [true, false] {
+        let mut h = h.clone();
+        let was = h.clone();
+        let went = h.season(a, foe, place, 2.0, if won { 0.0 } else { 0.99 });
+        assert_eq!((went.battle.won, went.siege.is_some()), (won, won));
+        let missing: f64 = (was.prov.iter().zip(&h.prov))
+            .map(|(x, y)| (x.hold.store - y.hold.store) * y.p)
+            .sum();
+        let bread = went.bread;
+        let eaten = bread.found + bread.sent;
+        assert!(
+            eaten > 0.0 && (missing - eaten).abs() < 1e-9 * eaten,
+            "{missing} {bread:?}"
+        );
+        let there = &h.prov[q as usize];
+        assert_eq!(bread.found > 0.0, won);
+        assert!((there.hold.foes_ate * there.p - bread.found).abs() <= 1e-9 * eaten);
+        // Carriers out of his own land only, and the shut in of the place only.
+        let lost = |p: u32| h.prov[p as usize].hold.lost_work;
+        assert!(lost(7) > 0.0 && lost(7) < 1.0);
+        let months = went.siege.map_or(0.0, |x| x.0);
+        assert!((lost(q) - months / 12.0 * h.part(place)).abs() < 1e-12);
+        assert!((0..20)
+            .filter(|p| ![7, q].contains(p))
+            .all(|p| lost(p) == 0.0));
+        for (x, y) in was.prov.iter().zip(&h.prov) {
+            assert!(y.hold.armed <= x.hold.armed && y.hold.store >= 0.0);
+            // Who fell in the field is a dead man among the people too.
+            let fell = (x.hold.armed - y.hold.armed) * x.p;
+            assert!(y.war_loss * x.p >= fell * (1.0 - 1e-9));
+        }
+        // The days that were given away are missing once.
+        let mut next = h.prov[7].hold;
+        let part = 1.0 - next.lost_work;
+        assert_eq!((next.worked(1.5), next.worked(1.5)), (1.5 * part, 1.5));
+    }
+}
+
+/// A place that is taken has one holder: its part of the armed and the dues goes over to him and is missing to the other. It
+/// stays with him while his armed outweigh its own; the chief place takes the whole land with it.
+#[test]
+fn a_piece_has_one_holder() {
+    use crate::power::Realm;
+    let (mut h, a, q, place) = at_the_border();
+    let (t, part) = (h.prov[q as usize].owner, h.part(place));
+    let (had, his) = (h.host(t, q).heads, h.host(a, q).heads);
+    assert!(!h.seize(a, place) || h.follows(q) < 0.5);
+    assert_eq!(
+        (h.holds_place(place), h.holds_place(h.chief(q))),
+        (Some(a), Some(t))
+    );
+    assert!((h.kept(q) + part - 1.0).abs() < 1e-12);
+    assert!(h.host(t, q).heads < had && h.host(a, q).heads > his);
+    assert!((h.host(t, q).heads - had * (1.0 - part)).abs() < 1e-6 * had);
+    assert_eq!(h.errors(), Vec::<String>::new());
+    // Its dues come to his seat.
+    let year = |mut h: Hist| {
+        let seat = h.seat(a);
+        h.hold_mut(seat).store = 0.0;
+        h.year_of_dues(t, None, 1.0, |_, _| (1.6, 1.6));
+        h.hold(seat).store
+    };
+    let mut without = h.clone();
+    without.taken = Default::default();
+    assert!(year(h.clone()) > 0.0 && year(without) == 0.0);
+    // His armed are gone: in some years nobody follows him there.
+    let mut gone = h.clone();
+    gone.prov[7].hold.armed = 0.0;
+    for _ in 0..60 {
+        gone.hold_on(a);
+    }
+    assert!(gone.taken.all().is_empty() && gone.holds_place(place) == Some(t));
+    let mut all = h.clone();
+    assert!(all.seize(a, h.chief(q)));
+    // He takes his own back.
+    assert!(!h.seize(t, place) && h.taken.all().is_empty());
+}
+
 /// What a year leaves over a common one is eaten in a short one.
 #[test]
 fn houses_have_food_and_lose_it_in_a_siege() {
