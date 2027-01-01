@@ -14,6 +14,7 @@ use we_body::profile::PopulationParams;
 use we_checks::cold::Shell;
 use we_contracts::body::{BodyEnv, Clothing};
 use we_contracts::items::{Item, ItemAt};
+use we_contracts::keys::SpecKey;
 use we_contracts::scales::{ItemState, PersonSlot};
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId};
 use we_mind::person::money::Stock;
@@ -80,6 +81,16 @@ fn data() -> &'static ClothesFile {
 /// The row of a thing; None = it is no clothing.
 pub fn garment(spec: &str) -> Option<&'static Garment> {
     data().rows.get(spec)
+}
+
+/// Whether a thing is bedding: most things that lie in a home are none, and are not looked up among the clothes.
+fn is_bedding(spec: &SpecKey) -> bool {
+    static ALL: OnceLock<Vec<&str>> = OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        let beds = data().rows.iter().filter(|(_, g)| g.bed);
+        beds.map(|(spec, _)| spec.as_str()).collect()
+    });
+    all.contains(&spec.as_str())
 }
 
 /// Colder than the coldest season by its mean is the coldest night, C. // [unverified]
@@ -150,10 +161,8 @@ pub fn wardrobes(st: &WorldState, who: &BTreeSet<PersonId>) -> BTreeMap<PersonId
                 }
             }
             ItemAt::Place { holder, .. } => {
-                if let (Some(clo), Some(p)) = (homes.get_mut(holder), piece(it)) {
-                    if p.1.bed {
-                        *clo += p.1.clo;
-                    }
+                if let Some(clo) = homes.get_mut(holder).filter(|_| is_bedding(&it.spec)) {
+                    *clo += piece(it).map_or(0.0, |p| p.1.clo);
                 }
             }
             _ => {}
@@ -346,4 +355,67 @@ pub fn outfit(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::oracles::WorldOracles;
+    use crate::state::PersonInit;
+    use we_contracts::scales::{ItemKind, ItemSize, PlaceSlot};
+    use we_core::id::{CellId, SiteId, WorldSeed};
+    use we_core::time::Instant;
+
+    /// Who lives in a home shares the whole blankets that lie there; what somebody has on him is his alone, and clothes that lie
+    /// in the home warm no sleeper.
+    #[test]
+    fn a_home_shares_its_blankets() {
+        let or = WorldOracles::bare();
+        let now = Instant::at_minute(10_000);
+        let site = SiteId {
+            cell: CellId(7),
+            nth: 0,
+        };
+        let mut st = WorldState::new(WorldSeed(8), now);
+        st.add_site(SiteState::new(site, 45.0, 10.0, now, 1440));
+        let [home, other] = [1, 2].map(PlaceId);
+        let who = [("a", home), ("b", home), ("c", other)].map(|(name, lives)| {
+            let p = st
+                .add_person(&or, PersonInit::new(name, site))
+                .expect("person")
+                .0;
+            st.people.get_mut(p).expect("person").ext.home = Some(lives);
+            p
+        });
+        let all: Vec<_> = st.items.iter().map(|it| it.id).collect();
+        for id in all {
+            st.items.remove(id);
+        }
+        let lies = |holder| ItemAt::Place {
+            slot: PlaceSlot::Place,
+            holder,
+            pos: None,
+        };
+        let mut make = |spec: &str, at: ItemAt| {
+            let (kind, spec) = (ItemKind::Misc, SpecKey::new(spec).expect("spec"));
+            (st.items).create(&mut st.ids, kind, spec, 1.0, ItemSize::Small, at, None)
+        };
+        make("blanket", lies(home));
+        make(&data().outfit[0], lies(home));
+        let torn = make("blanket", lies(home));
+        make(
+            "blanket",
+            ItemAt::Person {
+                slot: PersonSlot::Bag,
+                holder: ActorId::Person(who[1]),
+            },
+        );
+        st.items.get_mut(torn).expect("the torn one").state = ItemState::Broken;
+        let one = garment("blanket").expect("a row").clo;
+        let found = wardrobes(&st, &who.into_iter().collect());
+        let bedding = who.map(|p| found[&p].bedding);
+        assert_eq!(bedding, [one / 2.0, one * 1.5, 0.0]);
+        assert!(found.values().all(|w| w.pieces.is_empty()));
+        assert_eq!(wardrobe(&st, who[0]), found[&who[0]]);
+    }
 }
