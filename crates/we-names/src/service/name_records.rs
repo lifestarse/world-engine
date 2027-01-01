@@ -122,11 +122,9 @@ impl NameService {
                 return Err(NameError::UnknownLanguage(c.lang.text()));
             }
         }
-        let mut path = tree.path(req.lang)?;
-        if let Some(c) = &req.contact {
-            path.extend(tree.path(c.lang)?);
-        }
-        let ckey = (req.clone(), path);
+        let path = tree.path(req.lang)?;
+        let lent = req.contact.map(|c| tree.path(c.lang)).transpose()?;
+        let ckey = (req.clone(), path, lent);
         if let Some(r) = lock(&self.records).get(&ckey) {
             return Ok(r.clone());
         }
@@ -153,7 +151,12 @@ impl NameService {
                 if req.lineage_surname.is_some() {
                     return Err(NameError::LineageWithoutCulture);
                 }
-                self.word_for(tree, req, &[])?.0
+                let (_, path, lent) = &ckey;
+                self.word_with(req, &[], |id| {
+                    let own = lent.as_ref().filter(|_| id != req.lang).unwrap_or(path);
+                    self.language_on(tree, id, own.clone())
+                })?
+                .0
             }
         };
         let rec = Arc::new(self.record(req.kind, &req.key, Some(req.lang), draft, culture));

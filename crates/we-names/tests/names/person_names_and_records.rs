@@ -37,6 +37,41 @@ pub(super) fn caches_follow_the_tree_not_the_id() {
 }
 
 #[test]
+pub(super) fn a_record_follows_the_tree_of_the_neighbour_too() {
+    // The language of the name is the same in both trees, the one it borrows from has other rules.
+    let mut a = LanguageTree::new();
+    let (base, near) = (
+        LanguageId::base(WorldSeed(7), 9),
+        LanguageId::base(WorldSeed(7), 14),
+    );
+    let id = a.split(base, Instant::at_minute(77), 3).unwrap();
+    let mut b = a.clone();
+    let lender = a.split(near, Instant::at_minute(77), 3).unwrap();
+    let mut v = serde_json::to_value(&a).unwrap();
+    let node = &mut v["nodes"][lender.text()];
+    node["rules"] = serde_json::json!(["C > 0 / V _ #", "s > h / # _ V"]);
+    assert!(!b.contains(lender));
+    b = serde_json::from_value(v).unwrap();
+    assert_eq!(a.path(id).unwrap(), b.path(id).unwrap());
+    let shared = svc();
+    let mut other = 0;
+    for i in 0..60 {
+        let req = NameRequest::new(id, NameKind::Place, NameKey::Settlement(i))
+            .with_contact(lender, 1000);
+        let (ra, rb) = (
+            shared.make_in(&a, &req).unwrap(),
+            shared.make_in(&b, &req).unwrap(),
+        );
+        assert_eq!(*ra, *svc().make_in(&a, &req).unwrap());
+        assert_eq!(*rb, *svc().make_in(&b, &req).unwrap());
+        // The word alone goes by the same languages as the record.
+        assert_eq!(ra.draft, shared.word_for(&a, &req, &[]).unwrap().0);
+        other += usize::from(ra != rb);
+    }
+    assert!(other > 0, "the rules of the lender change no name");
+}
+
+#[test]
 pub(super) fn some_splits_draw_a_rule_preset() {
     let s = svc();
     let mut tree = LanguageTree::new();

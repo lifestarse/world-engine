@@ -415,7 +415,7 @@ impl LanguageTree {
     }
     /// \[NEW\] The split nodes on the way from `id` to its base language (empty for a base language). Two
     /// trees build the same language for `id` exactly when these agree, so caches key on them.
-    pub fn path(&self, id: LanguageId) -> Result<Vec<SplitNode>, NameError> {
+    pub fn path(&self, id: LanguageId) -> Result<Arc<[SplitNode]>, NameError> {
         let mut out = Vec::new();
         let mut cur = id;
         while !cur.is_base() {
@@ -429,7 +429,7 @@ impl LanguageTree {
                 return Err(NameError::UnknownLanguage(id.text()));
             }
         }
-        Ok(out)
+        Ok(out.into())
     }
     /// `[id, parent, ..., base]`.
     pub fn lineage(&self, id: LanguageId) -> Result<Vec<LanguageId>, NameError> {

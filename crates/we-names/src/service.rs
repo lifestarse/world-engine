@@ -198,10 +198,12 @@ fn part_exhausted(lang: &Language, part: &str, key: &NameKey) -> NameError {
     }
 }
 
+/// The split path of a language (`LanguageTree::path`), shared by the keys of one request.
+type SplitPath = Arc<[SplitNode]>;
 /// Language cache key: the id and its split path.
-type LangCacheKey = (LanguageId, Vec<SplitNode>);
-/// Record cache key: the request and the split paths of its languages.
-type RecordCacheKey = (NameRequest, Vec<SplitNode>);
+type LangCacheKey = (LanguageId, SplitPath);
+/// Record cache key: the request and the split paths of its language and of the one it borrows from.
+type RecordCacheKey = (NameRequest, SplitPath, Option<SplitPath>);
 
 /// The names oracle.
 pub struct NameService {
@@ -382,7 +384,17 @@ impl NameService {
         if !tree.contains(id) {
             return Err(NameError::UnknownLanguage(id.text()));
         }
-        let key = (id, tree.path(id)?);
+        self.language_on(tree, id, tree.path(id)?)
+    }
+
+    /// `language_in` of an id known to `tree`, whose split path is at hand.
+    fn language_on(
+        &self,
+        tree: &LanguageTree,
+        id: LanguageId,
+        path: SplitPath,
+    ) -> Result<Arc<Language>, NameError> {
+        let key = (id, path);
         if let Some(l) = lock(&self.langs).get(&key) {
             return Ok(l.clone());
         }
@@ -439,9 +451,19 @@ impl NameService {
         extra_forbidden: &[String],
     ) -> Result<(NameDraft, WordTrace), NameError> {
         self.check_enabled()?;
-        let lang = self.language_in(tree, req.lang)?;
+        self.word_with(req, extra_forbidden, |id| self.language_in(tree, id))
+    }
+
+    /// The word for a request in the languages that `language` gives.
+    fn word_with(
+        &self,
+        req: &NameRequest,
+        extra_forbidden: &[String],
+        language: impl Fn(LanguageId) -> Result<Arc<Language>, NameError>,
+    ) -> Result<(NameDraft, WordTrace), NameError> {
+        let lang = language(req.lang)?;
         let contact = match req.contact {
-            Some(c) if c.lang != req.lang => Some((self.language_in(tree, c.lang)?, c.permille)),
+            Some(c) if c.lang != req.lang => Some((language(c.lang)?, c.permille)),
             _ => None,
         };
         let spec = WordSpec {
@@ -501,7 +523,6 @@ impl NameService {
             format!("{}|{}|v{}", lang.text(), key.canonical(), variant)
         }
     }
-
 }
 
 #[cfg(test)]
