@@ -87,6 +87,28 @@ impl Doings {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+    /// The cookings that go on, and when each is done: what will be laid into a larder then is known before.
+    pub fn cookings(&self) -> impl Iterator<Item = (Instant, &Effect)> {
+        let going = self.0.iter().filter(|d| d.till == d.end);
+        going.flat_map(|d| {
+            let cook = d
+                .effects
+                .iter()
+                .filter(|e| matches!(e, Effect::Cook { .. }));
+            cook.map(|e| (d.end, e))
+        })
+    }
+    /// Whom `h` dresses for having come to him (`care::seek`), from when and until when, the first not over at `at`: in
+    /// that time his hands are at nothing else.
+    pub(crate) fn in_hand(&self, h: PersonId, at: Instant) -> Option<(PersonId, Instant, Instant)> {
+        let his = |d: &&Doing| d.with == Some(h) && d.verb.as_str() == SEEK_CARE && d.till > at;
+        let first = self.0.iter().filter(his).min_by_key(|d| d.start)?;
+        Some((first.who, first.start, first.till))
+    }
+    fn works(&self, who: PersonId, at: Instant) -> bool {
+        let work = |d: &Doing| d.verb.as_str() == verbs::verb::WORK && d.till > at;
+        self.0.iter().any(|d| d.who == who && work(d))
+    }
     fn put(&mut self, d: Doing) {
         let key = (d.till, d.who);
         let i = self.0.partition_point(|x| (x.till, x.who) < key);
@@ -100,13 +122,23 @@ impl Doings {
         let i = self.0.iter().position(|d| d.who == who)?;
         Some(self.0.remove(i))
     }
-    fn cut(&mut self, who: PersonId, at: Instant) {
+    /// Gives what he was at, as it was before, and how much of it he does not live.
+    fn cut(&mut self, who: PersonId, at: Instant) -> Option<(VerbKey, Option<PersonId>, Span)> {
         if !self.0.iter().any(|d| d.who == who && d.till > at) {
-            return;
+            return None;
         }
-        if let Some(mut d) = self.take(who) {
-            d.till = at.max(d.start);
-            self.put(d);
+        let mut d = self.take(who)?;
+        let till = at.max(d.start);
+        let was = (d.verb.clone(), d.with, d.till.since(till));
+        d.till = till;
+        self.put(d);
+        Some(was)
+    }
+    /// The same minutes at another verb.
+    #[cfg(test)]
+    pub(crate) fn rename(&mut self, who: PersonId, verb: &str) {
+        for d in self.0.iter_mut().filter(|d| d.who == who) {
+            d.verb = we_mind::person::verbs::vkey(verb);
         }
     }
     /// The food of the plates as matter, kg.
@@ -127,21 +159,54 @@ pub(crate) struct Settled {
 impl WorldState {
     /// Something breaks off what `who` is at; he has what he lived of it.
     pub(crate) fn break_off(&mut self, who: PersonId, at: Instant) {
-        self.doings.cut(who, at);
+        let Some((verb, with, lost)) = self.doings.cut(who, at) else {
+            return;
+        };
+        match (verb.as_str(), with) {
+            (SEEK_CARE, Some(healer)) => self.hands_free(healer, at),
+            (crate::burial::BURY, Some(dead)) => crate::burial::left_off(self, dead, lost),
+            _ => {}
+        }
     }
 
-    /// `who` goes away, falls asleep or senseless at `at`: whoever talks with him stands alone and turns to something else.
+    /// `who` goes away, falls asleep or senseless at `at`: whoever talks with him or is dressed by him stands alone and
+    /// turns to something else.
     pub(crate) fn left_alone(&mut self, who: PersonId, at: Instant) {
-        let talkers: Vec<PersonId> = (self.doings.0.iter())
-            .filter(|d| d.with == Some(who) && d.verb.as_str() == verbs::verb::TALK && d.till > at)
+        self.left_by(who, &[verbs::verb::TALK, SEEK_CARE], at);
+    }
+
+    /// The healer `who` lets go of whom he dresses; who is still on his way to him comes all the same.
+    pub(crate) fn lets_go(&mut self, who: PersonId, at: Instant) {
+        if (self.doings.in_hand(who, at)).is_some_and(|(_, from, _)| from <= at) {
+            self.left_by(who, &[SEEK_CARE], at);
+        }
+    }
+
+    fn left_by(&mut self, who: PersonId, verbs: &[&str], at: Instant) {
+        let with_him: Vec<PersonId> = (self.doings.0.iter())
+            .filter(|d| d.with == Some(who) && verbs.contains(&d.verb.as_str()) && d.till > at)
             .map(|d| d.who)
             .collect();
-        for t in talkers {
-            self.break_off(t, at);
-            self.free_from(t, at);
-            if (self.people.get(t)).is_some_and(|p| p.control == ControlKind::Npc) {
-                self.fallen.push((t, at));
-            }
+        for t in with_him {
+            self.doings.cut(t, at);
+            self.turn_anew(t, at);
+        }
+    }
+
+    /// He is free from `at` on, and is asked then what he does.
+    fn turn_anew(&mut self, who: PersonId, at: Instant) {
+        self.free_from(who, at);
+        if (self.people.get(who)).is_some_and(|p| p.control == ControlKind::Npc) {
+            self.fallen.push((who, at));
+        }
+    }
+
+    /// The healer begins to dress somebody at `at`, or whom he dressed is gone: he has left what he was at. Who is at work
+    /// is at it with the wounded too; who is on a road or in a scene has his own time.
+    fn hands_free(&mut self, healer: PersonId, at: Instant) {
+        let elsewhere = gone(self, healer).is_some_and(|t| t <= at);
+        if !elsewhere && !self.doings.works(healer, at) {
+            self.turn_anew(healer, at);
         }
     }
 
@@ -170,12 +235,14 @@ pub(super) fn lasts(entry: &CatalogEntry) -> bool {
     matches!(entry.handler, Handler::Household | Handler::SeekCare) || entry.verb == BANDAGE
 }
 
+/// Since when a scene or a journey has him.
+fn gone(st: &WorldState, who: PersonId) -> Option<Instant> {
+    let p = st.people.get(who)?;
+    p.held_since.or(p.ext.journey.as_ref().map(|j| j.depart))
+}
+
 /// Whom a scene, a journey or whoever drives him took out of what he was at left off then.
 pub(crate) fn heed(st: &mut WorldState) {
-    let gone = |who: PersonId| {
-        let p = st.people.get(who)?;
-        p.held_since.or(p.ext.journey.as_ref().map(|j| j.depart))
-    };
     let mut cuts = Vec::new();
     for d in &st.doings.0 {
         let freed = st
@@ -185,8 +252,9 @@ pub(crate) fn heed(st: &mut WorldState) {
             .map(|p| p.plan.busy_until)
             .filter(|m| *m < d.end.minute().0)
             .map(Instant::at_minute);
-        let with = d.with.filter(|_| d.verb.as_str() == verbs::verb::TALK);
-        let at = [gone(d.who), freed, with.and_then(gone)];
+        let by_two = [verbs::verb::TALK, SEEK_CARE].contains(&d.verb.as_str());
+        let with = d.with.filter(|_| by_two).and_then(|w| gone(st, w));
+        let at = [gone(st, d.who), freed, with];
         if let Some(at) = at.into_iter().flatten().min().filter(|at| *at < d.till) {
             cuts.push((d.who, at));
         }
@@ -198,7 +266,7 @@ pub(crate) fn heed(st: &mut WorldState) {
 
 /// He begins: the time and the effort are his from now on, the food is before him. Everything else waits for the minutes
 /// (`finish`). Err = it cannot be done, and nothing has changed.
-pub(super) fn begin(
+pub(crate) fn begin(
     st: &mut WorldState,
     or: &WorldOracles,
     src: &EffectSource,
@@ -262,6 +330,9 @@ pub(super) fn begin(
         met_min,
         cover_min,
     });
+    if let Some(healer) = src.target.filter(|_| src.verb.as_str() == SEEK_CARE) {
+        st.hands_free(healer, start);
+    }
     Ok(out)
 }
 
@@ -412,9 +483,9 @@ fn give_back(st: &mut WorldState, d: &Doing, lived: Lived) {
         x.woke = x.woke.min(d.till.minute().0);
     }
     // His hands are free again.
-    let free = p.body_min(d.till);
-    if let (Some(min), Some(b)) = (free, p.body.as_mut()) {
-        b.hands_busy_till_s = b.hands_busy_till_s.min(min * 60.0);
+    let free = p.body_s(d.till);
+    if let (Some(till), Some(b)) = (free, p.body.as_mut()) {
+        b.hands_busy_till_s = b.hands_busy_till_s.min(till);
     }
 }
 

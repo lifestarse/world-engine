@@ -772,7 +772,7 @@ struct LieArgs {
 /// A state change of a handler that is not an effect of the router: it is made only after the
 /// action's effects were applied, so a refused batch leaves no trace of it (integration v2, S11).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-enum Post {
+pub(crate) enum Post {
     /// The verb rule of ties (w1 3.13): both sides of a talk shift, rate-limited per gap.
     Talk(PersonId),
     /// Rent paid up to one month past the later of the paid-to day and a month before `day`.

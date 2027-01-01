@@ -938,6 +938,17 @@ impl DailyWorld for Daily<'_> {
         self.st.worked = Some(at);
         let driven = self.st.people.get(pid)?.control != ControlKind::Npc;
         if !driven {
+            if let Some((patient, from, till)) = self.st.doings.in_hand(pid, at) {
+                if from > at {
+                    // Somebody is on his way to him: whatever he begins now he leaves then.
+                    self.pulled.push((pid, from.minute().0));
+                } else if care::stays(self.st, pid, patient, self.urgent(pid, pm)) {
+                    self.settle(at);
+                    return Some(till.since(at).as_minutes_ceil().max(1) as u32);
+                } else {
+                    self.st.lets_go(pid, at);
+                }
+            }
             // Whoever is asked anew has left off what he was at.
             self.st.break_off(pid, at);
         }
@@ -1114,7 +1125,8 @@ fn go_and_act(
     let v = req.verb.as_str();
     let mut events = Vec::new();
     // A dressing works from now on, not for the time his body has not lived yet.
-    if [action::BANDAGE, action::SEEK_CARE, RELEASE_TOURNIQUET].contains(&v) {
+    let aid = |e: &action::CatalogEntry| matches!(e.handler, action::Handler::Port("aid", _));
+    if v == action::SEEK_CARE || action::entry(v).is_some_and(aid) {
         let patient = person_of(req).unwrap_or(pid);
         for who in [pid, patient] {
             events.extend(crate::daily::catch_up_person(
@@ -2689,6 +2701,178 @@ mod wspec06_tests {
                 Some(if healer { WORK } else { HOME })
             );
         }
+    }
+
+    /// A healer with a hurt man beside him, who begins to be dressed now, and what he was at for the next hours.
+    fn healer_at(verb: &str) -> (WorldState, WorldOracles, [PersonId; 3]) {
+        let (mut st, or, me) = worker(0.0, 300, HOME);
+        let now = st.now;
+        let site = st.person(me).expect("me").core.site;
+        let others = st.residents(site).into_iter().filter(|o| *o != me);
+        let grown = |o: &PersonId| st.person(*o).expect("o").core.age_years(now) > 20.0;
+        let [healer, other] = others.filter(grown).collect::<Vec<_>>()[..2] else {
+            panic!("two neighbours")
+        };
+        for who in [healer, other] {
+            stand(&mut st, who, HOME);
+        }
+        st.people.get_mut(healer).expect("healer").core.occupation = Some("healer".to_string());
+        cut(&mut st, me, 2, 0.0);
+        let r = crate::tests::req(healer, verb);
+        let r = crate::tests::with_args(r, serde_json::json!({ "minutes": 120 }));
+        let (out, _) = go_and_act(
+            &mut st,
+            &or,
+            &mut crate::ports::LocalExecutor,
+            healer,
+            &r,
+            now.minute().0,
+            0,
+        );
+        assert!(out.done, "{verb}: {:?}", out.verdict);
+        st.people.get_mut(healer).expect("healer").plan.busy_until = now.minute().0 + 120;
+        (st, or, [me, healer, other])
+    }
+
+    fn seeks(st: &mut WorldState, or: &WorldOracles, who: PersonId, of: PersonId) -> (bool, i64) {
+        let mut ask = crate::tests::req(who, action::SEEK_CARE);
+        ask.target = Some(TargetRef::Actor(ActorId::Person(of)));
+        let at = st.now.minute().0;
+        let exec = &mut crate::ports::LocalExecutor;
+        let (out, _) = go_and_act(st, or, exec, who, &ask, at, 0);
+        (out.done, i64::from(out.cost.minutes))
+    }
+
+    /// The minutes of a dressing are the healer's too: he leaves off his rest, sees to nobody else, and is free when it holds.
+    #[test]
+    fn the_healer_is_at_it_as_long_as_the_hurt_man() {
+        let (mut st, or, [me, healer, other]) = healer_at("rest");
+        let now = st.now;
+        cut(&mut st, other, 2, 0.0);
+        let (done, minutes) = seeks(&mut st, &or, me, healer);
+        assert!(done && minutes > 1, "{minutes}");
+        assert!(!seeks(&mut st, &or, other, healer).0, "he has two hands");
+        let end = now.saturating_add(we_core::time::Span::minutes(minutes));
+        for who in [me, other] {
+            st.people.get_mut(who).expect("who").plan.busy_until = end.minute().0;
+        }
+        let (_, ev) = run_npcs(&mut st, &or, &mut crate::ports::LocalExecutor, end, 64);
+        let of_him = acts_of(&ev, healer);
+        assert!(
+            of_him.iter().all(|(_, m, _)| *m >= end.minute().0),
+            "{of_him:?}"
+        );
+        let rest = ev.iter().find_map(|e| match e {
+            SimEvent::LeftOff { who, at, .. } if *who == healer => Some(*at),
+            _ => None,
+        });
+        assert_eq!(rest, Some(now), "{ev:?}");
+        let dressed = |e: &SimEvent| matches!(e, SimEvent::Care { by, whom, .. } if (*by, *whom) == (healer, me));
+        assert_eq!(ev.iter().filter(|e| dressed(e)).count(), 1, "{ev:?}");
+    }
+
+    /// Care is the work of a healer: his shift goes on.
+    #[test]
+    fn a_healer_at_work_stays_at_work() {
+        let (mut st, or, [me, healer, _]) = healer_at("rest");
+        let now = st.now;
+        let busy = |st: &WorldState| st.person(healer).expect("healer").plan.busy_until;
+        st.doings.rename(healer, we_mind::person::verbs::verb::WORK);
+        let before = busy(&st);
+        assert!(seeks(&mut st, &or, me, healer).0);
+        assert_eq!(busy(&st), before);
+        assert!(before > now.minute().0);
+        assert!(st.fallen.is_empty());
+    }
+
+    /// Who is called away from him leaves him undressed, and he whom nobody dresses turns to something else; and the healer
+    /// whose patient goes is free.
+    #[test]
+    fn a_dressing_takes_two_to_its_end() {
+        let (start, or, [me, healer, _]) = healer_at("rest");
+        let busy = |st: &WorldState, who| st.person(who).expect("who").plan.busy_until;
+        for (goes, stays) in [(me, healer), (healer, me)] {
+            let mut st = start.clone();
+            let (_, minutes) = seeks(&mut st, &or, me, healer);
+            assert!(minutes > 1);
+            for who in [me, healer] {
+                let m = st.now.minute().0 + minutes;
+                st.people.get_mut(who).expect("who").plan.busy_until = m;
+            }
+            let at = st.now.saturating_add(we_core::time::Span::minutes(1));
+            st.now = at;
+            st.fallen.clear();
+            if goes == me {
+                st.break_off(me, at);
+            } else {
+                st.end_contacts(ActorId::Person(healer), at);
+            }
+            assert_eq!(busy(&st, stays), at.minute().0);
+            assert_eq!(st.fallen, [(stays, at)]);
+            let over = action::doing::settle(
+                &mut st,
+                &or,
+                at.saturating_add(we_core::time::Span::minutes(90)),
+            );
+            let cared = |e: &SimEvent| matches!(e, SimEvent::Care { kind, .. } if *kind == we_contracts::scales::AidKind::Bandage);
+            assert!(!over.iter().flat_map(|s| &s.events).any(cared));
+        }
+    }
+
+    /// The legs are laid up at the minute he does it, whenever the body of the senseless was lived last.
+    #[test]
+    fn raised_legs_count_from_the_minute_they_are_raised() {
+        let (mut st, or, me) = worker(0.0, 300, HOME);
+        let site = st.person(me).expect("me").core.site;
+        let him = (st.residents(site).into_iter())
+            .find(|o| *o != me)
+            .expect("the other");
+        stand(&mut st, him, HOME);
+        faint(&mut st, him);
+        let at = st.now.saturating_add(we_core::time::Span::minutes(50));
+        let mut r = crate::tests::req(me, action::TEND);
+        r.target = Some(TargetRef::Actor(ActorId::Person(him)));
+        let exec = &mut crate::ports::LocalExecutor;
+        let (out, _) = go_and_act(&mut st, &or, exec, me, &r, at.minute().0, 0);
+        assert!(out.done);
+        let p = st.person(him).expect("him");
+        let from_s = p.body_s(at).expect("a clock");
+        let till_s = p.body.as_ref().expect("a body").legs_till_s;
+        assert!(
+            (till_s - from_s - we_body::care::LEGS_UP_S).abs() < 1.0,
+            "{till_s} {from_s}"
+        );
+    }
+
+    /// Hands that worked are free again when the work is over, and hands taken off a wound are off it, by the clock of the
+    /// body: it began with the body and not with the world.
+    #[test]
+    fn hands_are_busy_as_long_as_the_work() {
+        let (mut st, _, me) = worker(0.0, 300, HOME);
+        let now = st.now;
+        assert!(now.minute().0 > 0, "both clocks begin together");
+        let other = (st
+            .residents(st.person(me).expect("me").core.site)
+            .into_iter())
+        .find(|o| *o != me)
+        .expect("the other");
+        cut(&mut st, me, 2, 30.0);
+        let t_s = |st: &WorldState| st.person(me).expect("me").body.as_ref().expect("body").t_s;
+        st.acted(ActorId::Person(me), "wash", now, 600.0);
+        let b = |st: &WorldState| st.person(me).expect("me").body.clone().expect("body");
+        assert_eq!(b(&st).hands_busy_till_s, t_s(&st) + 600.0);
+        let mut body = b(&st);
+        let held = body.hold_pressure(ActorId::Person(other), [true; 2], None, 900.0);
+        assert!(held.is_some());
+        st.people.get_mut(me).expect("me").body = Some(body);
+        st.marks.pressing.insert(ActorId::Person(other), me);
+        let later = now.saturating_add(we_core::time::Span::minutes(2));
+        st.hands_off(ActorId::Person(other), later);
+        let till: Vec<f64> = b(&st).hands.values().map(|h| h.till_s).collect();
+        assert!(
+            !till.is_empty() && till.iter().all(|t| *t == t_s(&st) + 120.0),
+            "{till:?}"
+        );
     }
 
     /// Nobody plans a shift in a ruin or talks to one who hides from him.

@@ -115,8 +115,8 @@ fn body_of(st: &WorldState, pid: PersonId) -> Option<&Body> {
     st.people.get(pid)?.body.as_ref()
 }
 
-/// Can `healer` dress the wound of `patient` at `at`? Conscious, asleep or awake, not hurt himself, free to go, and
-/// with cloth in his reach or in that of the hurt man.
+/// Can `healer` dress the wound of `patient` at `at`? Conscious, asleep or awake, not hurt himself, free to go, with
+/// nobody else under his hands, and with cloth in his reach or in that of the hurt man.
 pub fn healer(
     st: &WorldState,
     healer: PersonId,
@@ -146,6 +146,7 @@ pub fn healer(
                     .as_ref()
                     .is_some_and(|b| b.vit.conscious() && !b.bleeds())
                 && !crate::law::in_custody(st, healer)
+                && (st.doings.in_hand(healer, at)).is_none_or(|(who, ..)| who == patient)
         })
         .ok_or(NoCare::NoHealer)?;
     let place = where_at(st, healer, at);
@@ -214,6 +215,14 @@ pub fn would_heed(
     let pm = at.minute().0;
     let worth = f64::from(regard(st, or, h, of, pm).unwrap_or(0));
     worth + duty - p.mind.fear.at(pm, &or.mind.morale) >= f64::from(or.mind.agency.partner_floor)
+}
+
+/// Whether the healer `h` stays with `patient` until the cloth holds: not when he bleeds or faints himself, nor when
+/// somebody else calls him (`called`) and this one does not bleed.
+pub(crate) fn stays(st: &WorldState, h: PersonId, patient: PersonId, called: bool) -> bool {
+    let bleeds = |p| body_of(st, p).is_some_and(Body::bleeds);
+    let other = (st.people.get(h)).is_some_and(|p| p.mind.alarm.who.is_some_and(|w| w != patient));
+    conscious(st, h) && !bleeds(h) && (bleeds(patient) || !(called && other))
 }
 
 /// Is he in need that a cry calls people for: he bleeds, or she is giving birth.

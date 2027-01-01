@@ -12,15 +12,17 @@ use crate::work::NoWork;
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
+use we_contracts::effect::Effect;
 use we_contracts::items::ItemAt;
 use we_contracts::lump::{Bed, Blaze, Lump, Shape, Sink};
 use we_contracts::makeup;
-use we_contracts::scales::Surface;
+use we_contracts::scales::{NeedKey, Surface};
 use we_contracts::space::Address;
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
 use we_core::sched::Lod;
 use we_core::time::{DayClock, Instant, LocalDay, LocalTime, Span};
 use we_environ::dwelling::{is_stony, STONE_SLOPE_DEG};
+use we_mind::effects::EffectSource;
 use we_society::geo::Ground;
 
 /// The numbers of the work at a grave: one file for this module and for the acts of the material crate.
@@ -343,10 +345,28 @@ fn step(
         return lay_away(st, dead, item, row, plan, at, out);
     }
     let day = workday(&clock);
+    let free = |h: &PersonId| able(st, or, *h, row.site, at);
+    if plan.nameless == 0 && !plan.hands.iter().any(free) {
+        // None of them can go on with it: others take it on.
+        row.next = tomorrow;
+        return Some(row);
+    }
     let left = plan.done.since(at);
     let today = if left <= day { left } else { day };
-    spend(st, or, item, row.site, &plan, &clock, at, today);
-    row.next = if left <= day { plan.done } else { tomorrow };
+    let end = plan.done;
+    let lost = spend(
+        st,
+        or,
+        (dead, item),
+        row.site,
+        &plan,
+        &clock,
+        at,
+        today,
+        out,
+    );
+    plan.lacks(lost);
+    row.next = if left <= day { end } else { tomorrow };
     row.plan = Some(plan);
     Some(row)
 }
@@ -579,20 +599,42 @@ fn done_at(clock: &DayClock, at: Instant, work: Span) -> Instant {
         .saturating_add(Span::ms(work - nights * day))
 }
 
-/// A day of the work: the effort of those who do it, their time, and their own work that waits.
+/// What who digs, carries and lays away is at, as a verb (`action::doing`).
+pub(crate) const BURY: &str = "bury";
+
+/// One of those who bury `dead` left off `lost` before the end of the day's work.
+pub(crate) fn left_off(st: &mut WorldState, dead: PersonId, lost: Span) {
+    if let Some(plan) = st.burials.get_mut(&dead).and_then(|b| b.plan.as_mut()) {
+        plan.lacks(lost);
+    }
+}
+
+impl BurialPlan {
+    /// Nobody has done this part of the work, so all of them have so much more to do.
+    fn lacks(&mut self, lost: Span) {
+        let n = i64::try_from(self.hands.len() + self.nameless).unwrap_or(1);
+        let more = Span::ms(lost.as_ms().max(0) / n.max(1));
+        self.done = self.done.saturating_add(more);
+    }
+}
+
+/// A day of the work: the effort of those who do it, their time, and their own work that waits. Gives the time of those
+/// who do not come.
 #[allow(clippy::too_many_arguments)]
 fn spend(
     st: &mut WorldState,
     or: &WorldOracles,
-    item: ItemId,
+    (dead, item): (PersonId, ItemId),
     site: SiteId,
     plan: &BurialPlan,
     clock: &DayClock,
     at: Instant,
     today: Span,
-) {
+    out: &mut Vec<(Instant, SimEvent)>,
+) -> Span {
+    let mut lost = Span::ZERO;
     let Some(lod) = st.sites.get(site).map(|s| s.lod) else {
-        return;
+        return lost;
     };
     // How hard the work is does not depend on the ground: one on which every way can be done.
     let easy = GroundNow {
@@ -616,28 +658,81 @@ fn spend(
         })
         .filter(|m| m.is_finite() && *m >= 1.0);
     let minutes = today.as_minutes_ceil();
-    let until = at.saturating_add(today).minute().0;
+    let until = at.saturating_add(today);
     let day = clock.local(at).day;
+    // Who lives his day by acts is at this one as at any other; a day the clock has left is lived already.
+    let lived = matches!(lod, Lod::Active | Lod::Scene) && at >= st.now;
     for pid in &plan.hands {
-        let mut old = None;
-        if let Some(p) = st.people.get_mut(*pid) {
-            // Nobody steps the body of who lives in a Statistical site: his effort would pile up for years.
-            if let Some(met) = met.filter(|_| lod != Lod::Statistical && p.body.is_some()) {
-                p.ext.met_min += (met * 10.0 * minutes as f64).round() as i64;
-                p.ext.met_cover_min += minutes;
-            }
-            if p.econ.job.is_some() {
-                p.ext.no_work = Some((day, NoWork::Burial));
-            }
-            if matches!(lod, Lod::Active | Lod::Scene) && p.plan.busy_until < until {
-                old = Some(p.plan.busy_until);
-                p.plan.busy_until = until;
-            }
+        // He may have gone away or fallen ill since he took it on.
+        let comes = able(st, or, *pid, site, at);
+        let Some(p) = st.people.get_mut(*pid).filter(|_| comes) else {
+            lost = lost + today;
+            continue;
+        };
+        if p.econ.job.is_some() {
+            p.ext.no_work = Some((day, NoWork::Burial));
         }
-        if old.is_some() {
-            st.schedule_wake(*pid, old);
+        // Nobody steps the body of who lives in a Statistical site: his effort would pile up for years.
+        let met = met.filter(|_| lod != Lod::Statistical && p.body.is_some());
+        let effort = met.map_or(0, |met| (met * 10.0 * minutes as f64).round() as i64);
+        if lived {
+            let mut rows = Vec::new();
+            if !dig(st, or, (*pid, dead), effort, (at, until), &mut rows) {
+                lost = lost + today;
+            }
+            out.extend(rows.into_iter().map(|e| (at, e)));
+        } else if effort > 0 {
+            p.ext.met_min += effort;
+            p.ext.met_cover_min += minutes;
         }
     }
+    lost
+}
+
+/// He leaves what he is at, or his bed, and digs from `at` until the day's work is done or something calls him away
+/// (`left_off`). Gives whether he began.
+fn dig(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    (who, dead): (PersonId, PersonId),
+    effort: i64,
+    (at, until): (Instant, Instant),
+    out: &mut Vec<SimEvent>,
+) -> bool {
+    if !crate::contacts::awake_at(st, who, at) && !crate::care::rouse(st, or, who, at, out) {
+        return false;
+    }
+    let src = EffectSource {
+        verb: we_mind::person::verbs::vkey(BURY),
+        actor: who,
+        target: Some(dead),
+    };
+    let effort = (effort > 0).then(|| Effect::Need {
+        who,
+        need: NeedKey::Fatigue,
+        delta: i32::try_from(effort).unwrap_or(i32::MAX),
+    });
+    let fx: Vec<Effect> = effort
+        .into_iter()
+        .chain([Effect::Time {
+            who: ActorId::Person(who),
+            spent: until.since(at),
+        }])
+        .collect();
+    match crate::action::doing::begin(st, or, &src, &fx, Vec::new(), (at, until)) {
+        Ok(rows) => out.extend(rows),
+        Err(e) => {
+            out.extend(st.gap("sim.burial.dig", format!("{who:?}:{e}")));
+            return false;
+        }
+    }
+    let seconds = until.since(at).as_seconds_f64();
+    st.acted(ActorId::Person(who), BURY, at, seconds);
+    if let Some(p) = st.people.get_mut(who) {
+        let old = std::mem::replace(&mut p.plan.busy_until, until.minute().0);
+        st.schedule_wake(who, Some(old));
+    }
+    true
 }
 
 /// The work is done: he lies where custom wants him. What the pyre leaves of him, the laws say, so who lies on one
@@ -723,4 +818,108 @@ fn pyre(kg: f64, at: Instant) -> Option<Lump> {
     fuel.shape = Shape::stack(fuel.kg(), row.stick_m?, row.inner_k);
     fuel.alight = fire.laid_alight;
     Some(fuel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::action::NoExecutor;
+    use crate::oracles::{RiteNeed, RiteOracle};
+    use crate::tests::{oracles, world};
+    use std::sync::Arc;
+
+    const WORK_H: f64 = 12.0;
+    const MET: f64 = 5.0;
+
+    /// A grave in the earth is so many person-hours.
+    struct Graves;
+    impl RiteOracle for Graves {
+        fn ways(&self, _: &WorldState, _: &WorldOracles, _: SiteId) -> Vec<Way> {
+            vec![Way::Inhume]
+        }
+        fn need(
+            &self,
+            _: Way,
+            _: &Lump,
+            _: &GroundNow,
+            _: &str,
+            _: u32,
+        ) -> Result<RiteNeed, &'static str> {
+            Ok(RiteNeed {
+                hours: WORK_H,
+                met: MET,
+                earth_m3: 2.0,
+                stones_kg: 0.0,
+                wood_kg: 0.0,
+            })
+        }
+    }
+
+    /// The morning on which a household has begun to dig, the dead and who digs.
+    fn grave() -> (WorldState, WorldOracles, PersonId, Vec<PersonId>) {
+        let mut or = oracles(false);
+        or.rites = Some(Arc::new(Graves));
+        let (mut st, ids) = world(33, &or);
+        let (dead, now) = (ids[1], st.now);
+        for id in &ids[..5] {
+            st.whereabouts
+                .relocate(ActorId::Person(*id), PlaceId(1), None, now);
+        }
+        crate::life::apply_deaths_at(&mut st, &or, &[(dead, "fall".to_string(), now)]);
+        for _ in 0..12 * 24 {
+            let plan = st.burials.get(&dead).and_then(|b| b.plan.clone());
+            if let Some(plan) = plan {
+                assert!(st.now < plan.done && !plan.hands.is_empty(), "{plan:?}");
+                return (st, or, dead, plan.hands);
+            }
+            let to = next_due(&st, st.now).expect("a row");
+            let to = to.min(st.now.saturating_add(Span::minutes(60)));
+            crate::daily::advance_timed(&mut st, &or, &mut NoExecutor, to).expect("advance");
+        }
+        panic!("nobody buries him")
+    }
+
+    /// Who is called away from a grave has the effort of the minutes he dug, and the others dig his part: nothing is dug by
+    /// nobody.
+    #[test]
+    fn a_grave_left_early_takes_longer() {
+        let (start, or, dead, hands) = grave();
+        let who = hands[0];
+        let plan = |st: &WorldState| st.burials[&dead].plan.clone().expect("a plan");
+        let effort = |st: &WorldState| st.people.get(who).expect("he").ext.met_min;
+        let (begin, done) = (start.now, plan(&start).done);
+        let today = done.since(begin).as_ms().min(hours(times().day_h).as_ms());
+        let n = hands.len() as i64 + plan(&start).nameless as i64;
+        let call = begin.saturating_add(Span::ms(today / 4));
+        let mut left = start.clone();
+        let whole = effort(&left);
+        left.break_off(who, call);
+        assert_eq!(plan(&left).done.since(done).as_ms(), today * 3 / 4 / n);
+        crate::action::doing::settle(&mut left, &or, call);
+        let dug = whole as f64 - MET * 10.0 * (today * 3 / 4) as f64 / 60_000.0;
+        assert!(
+            (effort(&left) as f64 - dug).abs() < 2.0,
+            "{} {dug}",
+            effort(&left)
+        );
+        // He who is not called away has all of it, and the grave is done when it was to be.
+        let mut stays = start.clone();
+        crate::action::doing::settle(&mut stays, &or, done);
+        assert_eq!((plan(&stays).done, effort(&stays)), (done, whole));
+    }
+
+    /// Who digs does nothing else in these hours, whatever he was at.
+    #[test]
+    fn who_digs_has_left_what_he_was_at() {
+        let (mut st, or, dead, hands) = grave();
+        let done = st.burials[&dead].plan.clone().expect("a plan").done;
+        let until = done.min(st.now.saturating_add(Span::minutes(120)));
+        let ev = crate::daily::advance_timed(&mut st, &or, &mut NoExecutor, until).expect("day");
+        for who in hands {
+            let acts = ev.iter().filter(|(t, e)| {
+                *t < until && matches!(e, SimEvent::Action { actor, done: true, .. } if *actor == ActorId::Person(who))
+            });
+            assert_eq!(acts.count(), 0, "{who:?}");
+        }
+    }
 }

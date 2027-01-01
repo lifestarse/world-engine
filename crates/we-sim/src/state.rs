@@ -406,6 +406,12 @@ impl Person {
         let b = self.body.as_ref()?;
         Some(b.now_min() + at.since(self.cursor).as_seconds_f64() / 60.0)
     }
+    /// The world instant `at` in seconds of the body's own clock, which began with the body (`Body::t_s`): what hands and
+    /// raised legs are dated by. None without a body.
+    pub fn body_s(&self, at: Instant) -> Option<f64> {
+        let b = self.body.as_ref()?;
+        Some(b.t_s + at.since(self.cursor).as_seconds_f64())
+    }
     /// \[NEW\] Under way between two settlements: in no place and nobody's resident.
     pub fn on_road(&self) -> bool {
         self.ext.journey.is_some()
@@ -1189,11 +1195,14 @@ impl WorldState {
             return;
         }
         self.hands_off(who, at);
+        if let Some(p) = who.person() {
+            self.lets_go(p, at);
+        }
         let p = who.person().and_then(|p| self.people.get_mut(p));
         let Some(p) = p else { return };
-        if let Some(from_min) = p.body_min(at) {
+        if let Some(from) = p.body_s(at) {
             if let Some(b) = p.body.as_mut() {
-                b.hands_at_work(from_min * 60.0 + seconds.max(0.0));
+                b.hands_at_work(from + seconds.max(0.0));
             }
         }
     }
@@ -1224,8 +1233,8 @@ impl WorldState {
         let Some(p) = on.and_then(|p| self.people.get_mut(p)) else {
             return;
         };
-        if let (Some(min), Some(b)) = (p.body_min(at), p.body.as_mut()) {
-            b.hands_off(helper, min * 60.0);
+        if let (Some(till), Some(b)) = (p.body_s(at), p.body.as_mut()) {
+            b.hands_off(helper, till);
         }
     }
 
