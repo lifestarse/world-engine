@@ -38,7 +38,7 @@ pub type Year = i64;
 /// what they eat (`crate::people`), the germs of a state and the later tiers + 1 for trade that goes as far as it is worth
 /// its way (`crate::carriage`) + 1 for states that are what they can feed and reach (`crate::power`) + 1 for new states read off
 /// their lands and houses that eat as in a common year.
-pub const POLITY_VERSION: u32 = 11;
+pub const POLITY_VERSION: u32 = 12;
 /// A new capital reaches its urban bonus over this time (B.1).
 pub const CAPITAL_RAMP_YEARS: i64 = 20;
 /// Period of settlement-level population sync (B.1).
@@ -49,17 +49,11 @@ pub const FACTION_YEARS: i64 = 32;
 pub const GENESIS_SHARE: [f64; 7] = [0.15, 0.40, 0.60, 0.85, 0.95, 1.0, 1.0];
 /// Heir count is a uniform pick from this list (B.4 Ruler).
 pub const HEIR_COUNTS: [u32; 7] = [0, 1, 1, 2, 2, 3, 4];
-/// \[NEW\] s04 8.6 trade: Jacobi rounds of the yearly grain flow over the province road graph.
-pub const TRADE_ROUNDS: usize = 3;
-/// \[NEW, unverified\] e-folding distance of grain trade, in travel days of the road graph.
-pub const TRADE_REACH_DAYS: f64 = 12.0;
-/// \[NEW, unverified\] share of the smaller of (surplus, deficit) that moves over one edge per round.
-pub const TRADE_STEP: f64 = 0.25;
 /// \[NEW, unverified\] price elasticity: grain price index = (demand / supply)^this, clamped.
 pub const PRICE_ELASTICITY: f64 = 1.2;
 pub const PRICE_MIN: f64 = 0.4;
 pub const PRICE_MAX: f64 = 4.0;
-/// \[NEW, unverified\] merchants' yearly duty on traded grain, as a share of output per unit moved.
+/// \[NEW, unverified\] The duty of an age of machines, a part of what its merchants are paid.
 pub const TRADE_DUTY: f64 = 0.05;
 /// \[NEW\] Traded goods besides grain: salt, iron, cloth, timber.
 pub const GOODS: usize = 4;
@@ -406,6 +400,17 @@ pub struct PolityState {
     /// \[NEW\] per province, net grain imports of the last solve in people-years of food (exports < 0).
     #[serde(default)]
     pub imports: Vec<f64>,
+    /// \[NEW\] per province, needs that a head had of the last harvest after the dues and before the trade, and has of a common
+    /// one.
+    #[serde(default)]
+    pub has: Vec<[f64; 2]>,
+    /// \[NEW\] per province, the needs of grain that its carriers ate on the ways of the last solve.
+    #[serde(default)]
+    pub hauled: Vec<f64>,
+    /// \[NEW\] per province, what it was paid in the last solve for all its wares less what it paid, in years of bread at its
+    /// usual price. What a land without machines pays is work beside the fields, sent as wares.
+    #[serde(default)]
+    pub paid: Vec<f64>,
     /// \[NEW\] per province, the price index of salt, iron, cloth and timber (GOODS order).
     #[serde(default)]
     pub goods: Vec<[f64; GOODS]>,
@@ -527,6 +532,9 @@ impl PolitySim {
                 decisions: BTreeMap::new(),
                 market: vec![1.0; np],
                 imports: vec![0.0; np],
+                has: vec![[0.0; 2]; np],
+                hauled: vec![0.0; np],
+                paid: vec![0.0; np],
                 goods: vec![[1.0; GOODS]; np],
                 moved: vec![1.0; np],
                 lost: vec![1.0; np],

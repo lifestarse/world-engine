@@ -2,16 +2,14 @@
 
 use super::states_and_rulers::{BARNS, YEAR_MONTHS};
 use super::*;
-use crate::carriage::{carriage, left_of_worth};
 use crate::geo::dijkstra;
 use crate::people;
+use crate::power::{need_kg, to_carry, Realm, FULL_MEALS};
 use we_contracts::keys::SpecKey;
+use we_contracts::larder::market;
 use we_contracts::polity::NearSite;
 use we_core::id::{CellId, SiteId};
-
-/// \[NEW\] A way between two provinces over which so much of a surplus moves, and the grain, as people-years, that the beasts
-/// eat for a unit of it on the way.
-pub(super) type Edge = (usize, usize, f64, f64);
+use we_mind::person::trades::work_in_kg;
 
 /// \[A\] What the wares of GOODS weigh against the work in them, and kg that a person uses up in a year: salt, iron, cloth,
 /// timber.
@@ -21,8 +19,128 @@ const GOODS_AS: [(&str, f64); GOODS] = [
     ("cloth", 3.0),
     ("plank", 60.0),
 ];
-/// \[A\] Grain that a person eats in a year, kg.
-const GRAIN_KG_Y: f64 = 250.0;
+
+/// \[NEW\] What people deal in: what one of them uses up in a year, its kg, and the work in it against that in a year's bread.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(super) struct Ware {
+    kg: f64,
+    worth: f64,
+    bread: bool,
+}
+
+impl Ware {
+    fn new(spec: &str, kg: f64) -> Ware {
+        let work = |s: &str| {
+            let key = SpecKey::new(s).ok();
+            key.and_then(|k| work_in_kg(&k)).unwrap_or(0.0)
+        };
+        Ware {
+            kg,
+            worth: kg * work(spec) / (need_kg() * work("grain")).max(1e-9),
+            bread: spec == "grain",
+        }
+    }
+
+    pub(super) fn grain() -> Ware {
+        Ware::new("grain", need_kg())
+    }
+
+    /// In the order of GOODS.
+    pub(super) fn goods() -> [Ware; GOODS] {
+        GOODS_AS.map(|(spec, kg)| Ware::new(spec, kg))
+    }
+}
+
+/// \[NEW\] What it takes to bring one of a ware from the people of a province to the chief place of another. All by the one
+/// measure of the way (`Near`) and the ways of an army's bread (`to_carry`).
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub(super) struct Haul {
+    /// Needs of grain eaten on the way, and days of those who go.
+    pub eaten: f64,
+    pub hands_d: f64,
+    /// The pay of those who go, in prices of the ware, and the part of it that its carriers eat themselves.
+    pub pay: f64,
+    pub own: f64,
+    /// The part of the sellers who get there.
+    pub part: f64,
+}
+
+impl Haul {
+    /// A way that costs nothing.
+    #[cfg(test)]
+    pub(super) fn free() -> Haul {
+        Haul {
+            part: 1.0,
+            ..Haul::default()
+        }
+    }
+}
+
+/// \[NEW\] Two provinces that deal with each other, with the way there and back. None = nobody gets there in time.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(super) struct Edge {
+    pub at: (usize, usize),
+    pub ways: [Option<Haul>; 2],
+}
+
+impl Edge {
+    /// Who sends and who gets on the one way or the other.
+    fn to(&self, nth: usize) -> (usize, usize) {
+        if nth == 0 {
+            self.at
+        } else {
+            (self.at.1, self.at.0)
+        }
+    }
+}
+
+/// Where a falling gain (with its slope) is nothing, below `most`, where it is a loss: Newton's steps from a guess, halved where
+/// they leave the bracket.
+fn meets(gain: impl Fn(f64) -> (f64, f64), most: f64, guess: f64) -> f64 {
+    let (mut lo, mut hi) = (0.0, most);
+    let mut m = if guess > lo && guess < hi {
+        guess
+    } else {
+        0.5 * most
+    };
+    for _ in 0..40 {
+        let (g, slope) = gain(m);
+        if g > 0.0 {
+            lo = m;
+        } else {
+            hi = m;
+        }
+        let next = m - g / slope;
+        let next = if slope < 0.0 && next >= lo && next <= hi {
+            next
+        } else {
+            0.5 * (lo + hi)
+        };
+        let step = (next - m).abs();
+        m = next;
+        if step <= 1e-13 * most {
+            break;
+        }
+    }
+    m
+}
+
+/// The prices have settled when no edge moves more than this part of what its ends need, and how often the edges are gone over
+/// at most.
+const SETTLED: f64 = 5e-3;
+const SWEEPS: usize = 60;
+
+/// \[NEW\] What a year of trade in a ware did to every province.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Deals {
+    /// What came in less what went out: it sums up to nothing.
+    pub net: Vec<f64>,
+    /// Needs of grain that the carriers ate, out of the barns of who sold, and the days they gave.
+    pub eaten: Vec<f64>,
+    pub hands_d: Vec<f64>,
+    /// What was paid to it less what it paid, in years of bread at its usual price: it sums up to nothing.
+    pub paid: Vec<f64>,
+}
 
 /// \[NEW\] \[A\] The way from a village to the first settlement of its cell, in parts of half the width of the cell
 /// (`Site::lat_lon`).
@@ -33,11 +151,14 @@ const VILLAGE_WAY: f64 = 0.65;
 const NEAR_MOST: usize = 8;
 const ORE: f64 = 0.3;
 
-/// Grain in people-years that states may still sell and buy across their borders.
-pub(super) struct GrainRoom<'a> {
-    pub own: &'a [Option<u32>],
-    pub sell: BTreeMap<u32, f64>,
-    pub buy: BTreeMap<u32, f64>,
+/// What can still be dealt in, in years of bread. Per province: whose bread it has, and what its people can still pay, the work
+/// that their own fields leave them. Per owner of bread: what he can still sell and buy.
+#[derive(Clone, Debug)]
+pub(super) struct GrainRoom {
+    pub at: Vec<usize>,
+    pub sell: Vec<f64>,
+    pub buy: Vec<f64>,
+    pub pay: Vec<f64>,
 }
 
 impl PolitySim {
@@ -167,235 +288,346 @@ impl PolitySim {
         self.st.market.get(p as usize).copied().unwrap_or(1.0)
     }
 
-    /// \[NEW\] s04 8.6 yearly grain flow over the road graph (province adjacency, edge weight = travel
-    /// days). Supply = K x the owner's harvest (x 0.85 for a state at war) x the province's share in it (`yields`);
-    /// demand = people. TRADE_ROUNDS
-    /// Jacobi rounds move TRADE_STEP x min(surplus, deficit) x what the way leaves of the worth of the load
-    /// (`crate::carriage`; from the industrial tier on exp(-days / TRADE_REACH_DAYS)) x access over
-    /// every edge from surplus to deficit, where access is 1 inside a state, 0.8 under a trade treaty or
-    /// vassalage, 0.4 between other states or unowned land, and 0 between belligerents. Afterwards the
-    /// price index is (demand / (supply + net imports))^PRICE_ELASTICITY in [PRICE_MIN, PRICE_MAX];
-    /// imports add months of stock to the owner (`YEAR_MONTHS` per people-year of food per person), exports take the same months from the seller; nobody sells more than the
-    /// stock or buys more than the store holds. Unowned land has no store: it trades its own yearly surplus.
-    /// Duties on the volume moved go to the treasury. No draws.
-    pub(super) fn trade(&mut self, t: &Tech) {
-        let np = self.geo.provs.len();
-        let demand: Vec<f64> = (0..np).map(|p| self.province_people(p)).collect();
-        let mut supply: Vec<f64> = (0..np)
-            .map(|p| {
-                let k = self.keeps(p).max(0.0);
-                match self.st.own[p] {
-                    Some(o) => {
-                        k * self.st.yields[p]
-                            * self.st.states[o as usize].harvest
-                            * if self.wars_of(o) > 0 { 0.85 } else { 1.0 }
-                    }
-                    None => k * self.st.yields[p],
-                }
-            })
-            .collect();
-        let access = |a: Option<u32>, b: Option<u32>| -> f64 {
-            match (a, b) {
-                (Some(x), Some(y)) if x == y => 1.0,
-                (Some(x), Some(y)) if self.at_war(x, y) => 0.0,
-                (Some(x), Some(y))
-                    if self.has_treaty(x, y, TreatyKind::Trade) || self.related(x, y) =>
-                {
-                    0.8
-                }
-                _ => 0.4,
+    /// \[NEW\] Whether the people of two lands may deal with each other: not over a front, and over a border where a treaty or a
+    /// lord opens it. Nobody closes the land that is nobody's.
+    fn open(&self, a: Option<u32>, b: Option<u32>) -> bool {
+        match (a, b) {
+            (Some(x), Some(y)) if x != y => {
+                !self.at_war(x, y)
+                    && (self.has_treaty(x, y, TreatyKind::Trade) || self.related(x, y))
             }
-        };
-        let tier = self.tier_now();
-        let edges_of = |spec: &str, unit_kg: f64| -> Vec<Edge> {
-            let key = SpecKey::new(spec).ok();
-            let mut edges = Vec::new();
-            for p in 0..np {
-                for (q, days) in self.geo.padj[p].iter().filter(|(q, _)| *q as usize > p) {
-                    let wet = self.geo.straits.get(&(p as u32, *q));
-                    let wet = wet.copied().unwrap_or(0.0);
-                    let q = *q as usize;
-                    let (left, eaten) = if tier >= TechTier::Industrial {
-                        (math::exp(-days.max(0.0) / TRADE_REACH_DAYS), 0.0)
-                    } else {
-                        let left = key.as_ref();
-                        let left = left.map_or(0.0, |k| left_of_worth(tier, *days, wet, k));
-                        let eaten = carriage(tier, *days, wet).feed_kg * unit_kg / GRAIN_KG_Y;
-                        (left, eaten)
-                    };
-                    let w = access(self.st.own[p], self.st.own[q]) * left;
-                    if w > 0.0 {
-                        edges.push((p, q, w, eaten));
-                    }
-                }
-            }
-            edges
-        };
-        // [NEW] s04 8.6 goods: salt, iron, cloth and timber move over the same roads with the same rule, each as far as it
-        // is worth its way. The beasts that carry them eat of the grain of those who sell.
-        let ways = GOODS_AS.map(|(spec, kg)| edges_of(spec, kg));
-        let (goods, fodder) = self.goods_solve(&ways, &demand);
-        for (s, f) in supply.iter_mut().zip(fodder) {
-            *s = (*s - f).max(0.0);
+            _ => true,
         }
-        let edges = edges_of("grain", GRAIN_KG_Y);
-        // Months of stock as people-years.
-        let months = |f: fn(&PState) -> f64| -> BTreeMap<u32, f64> {
-            self.st
-                .states
-                .iter()
-                .map(|s| {
-                    (
-                        s.id,
-                        if s.alive && s.p > 0.0 {
-                            f(s).max(0.0) * s.p / YEAR_MONTHS
-                        } else {
-                            0.0
-                        },
-                    )
-                })
-                .collect()
-        };
-        let room = GrainRoom {
-            own: &self.st.own,
-            sell: months(|s| s.food),
-            buy: months(|s| BARNS - s.food),
-        };
-        let (net, volume, _) = self.flow(&edges, &supply, &demand, Some(room));
-        let market: Vec<f64> = (0..np)
-            .map(|p| price_index(demand[p], supply[p] + net[p]))
-            .collect();
-        self.st.goods = goods;
-        let mut by_state: BTreeMap<u32, (f64, f64)> = BTreeMap::new();
-        for p in 0..np {
-            if let Some(o) = self.st.own[p] {
-                let e = by_state.entry(o).or_default();
-                e.0 += net[p];
-                e.1 += volume[p];
-            }
-        }
-        let by_food = self.by_food();
-        for (o, (imp, vol)) in by_state {
-            let s = &mut self.st.states[o as usize];
-            if s.alive && s.p > 0.0 {
-                // The clamp only cuts rounding: the flow kept to the room.
-                s.food = (s.food + YEAR_MONTHS * imp / s.p).clamp(0.0, BARNS);
-                // By the law of power a treasury is what lies in the barns of the seat, and the trade brings nothing there.
-                if !by_food {
-                    s.treasury += TRADE_DUTY * t.output * 0.5 * vol;
-                }
-            }
-        }
-        self.st.market = market;
-        self.st.imports = net;
     }
 
-    /// The Jacobi flow of the trade solve: TRADE_ROUNDS rounds over the access-weighted edges.
-    /// With a 'room' (grain) what crosses a border in a round is cut to what the seller has in store and the buyer can
-    /// still take in, and its fodder is taken out of the load itself. Returns (net imports, volume moved through, grain eaten for
-    /// what was sold) per province.
+    /// \[NEW\] The way of a ware from one province to another.
+    fn haul(&self, ware: &Ware, from: u32, to: u32) -> Option<Haul> {
+        let way = self.way(from, to)?;
+        let (eaten, hands_d) = to_carry(self.tier_now().index(), way.days, ware.kg);
+        let grain = Ware::grain();
+        let work_d = hands_d * market().workday_s;
+        let bread_s = |k: &SpecKey| work_in_kg(k).unwrap_or(0.0) * need_kg();
+        let bread_s = SpecKey::new("grain").ok().map_or(0.0, |k| bread_s(&k));
+        (ware.worth > 0.0 && bread_s > 0.0).then(|| Haul {
+            eaten,
+            hands_d,
+            pay: work_d / bread_s / ware.worth
+                + if ware.bread {
+                    0.0
+                } else {
+                    eaten * grain.worth / ware.worth
+                },
+            own: if ware.bread { eaten } else { 0.0 },
+            part: way.part,
+        })
+    }
+
+    /// \[NEW\] Whether a ware at this price here is worth bringing from there, where it costs that.
+    fn pays(&self, ware: &Ware, from: (u32, f64), to: (u32, f64)) -> bool {
+        self.haul(ware, from.0, to.0)
+            .is_some_and(|h| to.1 > from.1 * (1.0 + h.own) + h.pay)
+    }
+
+    /// \[NEW\] What a state lacks that its neighbour has so much cheaper that it is worth its way: the price here.
+    pub(super) fn wants(&self, id: u32, of: u32) -> Option<f64> {
+        let wares = Ware::goods();
+        let wares = std::iter::once(Ware::grain()).chain(wares);
+        let wares: Vec<Ware> = wares.collect();
+        let price = |p: u32, g: usize| match g.checked_sub(1) {
+            None => self.grain_index(p),
+            Some(g) => self.goods_index(p)[g],
+        };
+        let lands = self.st.states[id as usize].provinces.iter();
+        let over = lands.flat_map(|p| {
+            let near = self.geo.padj[*p as usize].iter().map(|x| x.0);
+            near.filter(|q| self.st.own[*q as usize] == Some(of))
+                .map(move |q| (*p, q))
+        });
+        over.flat_map(|(p, q)| (0..wares.len()).map(move |g| (p, q, g)))
+            .filter(|(p, q, g)| self.pays(&wares[*g], (*q, price(*q, *g)), (*p, price(*p, *g))))
+            .map(|(p, _, g)| price(p, g))
+            .max_by(f64::total_cmp)
+    }
+
+    /// \[NEW\] Needs that a head of a state has of its year before the trade, and in a common year.
+    pub(super) fn had(&self, id: u32) -> [f64; 2] {
+        let (mut all, mut has) = (0.0, [0.0; 2]);
+        for p in &self.st.states[id as usize].provinces {
+            let people = self.province_people(*p as usize);
+            all += people;
+            for (x, y) in has.iter_mut().zip(self.st.has[*p as usize]) {
+                *x += people * y;
+            }
+        }
+        has.map(|x| if all > 0.0 { x / all } else { 0.0 })
+    }
+
+    /// \[NEW\] Needs that came to so much of the land by the last trade, less what its carriers ate.
+    pub(super) fn brought(&self, lands: &[u32]) -> f64 {
+        let came = lands.iter().map(|p| *p as usize);
+        came.map(|p| self.st.imports[p] - self.st.hauled[p]).sum()
+    }
+
+    /// \[NEW\] What everybody can sell, buy and pay after the harvest, and what of bread lies on the markets. A state sells from
+    /// its stores and of what its year gives over the need; a land without a state has no stores.
+    fn room(&self, people: &[f64]) -> (GrainRoom, Vec<f64>) {
+        let states = self.st.states.len();
+        let of = |p: usize| self.st.own[p].map_or(states + p, |o| o as usize);
+        let n = states + people.len();
+        let (mut sell, mut buy) = (vec![0.0; n], vec![0.0; n]);
+        let mut store = vec![0.0; n];
+        for s in self.st.states.iter().filter(|s| s.alive) {
+            let (i, [has, common]) = (s.id as usize, self.had(s.id));
+            let all: f64 = s.provinces.iter().map(|p| people[*p as usize]).sum();
+            store[i] = s.food.max(0.0) / YEAR_MONTHS;
+            sell[i] = all * (store[i] + (has - 1.0).max(0.0));
+            let holds = BARNS / YEAR_MONTHS - store[i];
+            buy[i] = all * (holds + common.min(FULL_MEALS) - has).max(0.0);
+        }
+        let free_d = people::grown_part() * 12.0 * market().month_work_s / market().workday_s;
+        let free_y = free_d / self.bread_days();
+        let (mut lies, mut pay) = (vec![0.0; people.len()], vec![0.0; people.len()]);
+        for (p, heads) in people.iter().enumerate() {
+            let [has, common] = self.st.has[p];
+            let eats = common.min(FULL_MEALS);
+            if self.st.own[p].is_none() {
+                sell[of(p)] = heads * (has - 1.0).max(0.0);
+                buy[of(p)] = heads * (eats - has).max(0.0);
+            }
+            lies[p] = heads * (has + store[of(p)].min((eats - has).max(0.0)));
+            pay[p] = heads * (free_y - has).max(0.0);
+        }
+        let at = (0..people.len()).map(of).collect();
+        (GrainRoom { at, sell, buy, pay }, lies)
+    }
+
+    /// \[NEW\] s04 8.6 a year of trade between neighbouring provinces, after the harvest and before it is eaten. Every ware goes
+    /// from where it is cheap to where it is dear until the prices differ by no more than its way takes (`flow`): bread first,
+    /// then the goods. The carriers eat of what the sellers have and do not plough on the days of their way. What is sold is
+    /// not eaten at home (`account`); nobody sells what he needs himself, buys more than he can eat and store, or pays more
+    /// than the work that his fields leave him. The pay goes back to who sold; with machines the duty of his state is taken
+    /// out of it. No draws.
+    pub(super) fn trade(&mut self, t: &Tech) {
+        let np = self.geo.provs.len();
+        let people: Vec<f64> = (0..np).map(|p| self.province_people(p)).collect();
+        // Bread is at its usual price where a people gets what keeps it in number.
+        let demand: Vec<f64> = people.iter().map(|n| n * people::even_fed()).collect();
+        let (room, lies) = self.room(&people);
+        let (mut room, ware) = (Some(room), Ware::grain());
+        let grain = self.flow(&self.edges_of(&ware), &lies, &demand, &ware, &mut room);
+        let (goods, mut all) = self.goods_solve(&people, &mut room);
+        all.push(grain);
+        let by_food = self.by_food();
+        let (mut paid, mut hauled) = (vec![0.0; np], vec![0.0; np]);
+        for x in &all {
+            for p in 0..np {
+                paid[p] += x.paid[p];
+                hauled[p] += x.eaten[p];
+                if by_food && people[p] > 0.0 {
+                    self.st.holds[p].carried(x.hands_d[p], people[p]);
+                }
+            }
+        }
+        // By the law of power a treasury is what lies in the barns of the seat, and the trade brings nothing there.
+        if !by_food {
+            for (p, got) in paid.iter_mut().enumerate() {
+                if let Some(o) = self.st.own[p] {
+                    let duty = TRADE_DUTY * got.max(0.0);
+                    *got -= duty;
+                    self.st.states[o as usize].treasury += duty * t.output;
+                }
+            }
+        }
+        let grain = all.pop().unwrap_or_default();
+        self.st.market = (0..np)
+            .map(|p| price_index(demand[p], lies[p] + grain.net[p] - hauled[p]))
+            .collect();
+        self.st.goods = goods;
+        self.st.imports = grain.net;
+        (self.st.hauled, self.st.paid) = (hauled, paid);
+    }
+
+    /// \[NEW\] Days of work in the grain that a head needs in a year.
+    fn bread_days(&self) -> f64 {
+        let kg_s = SpecKey::new("grain").ok().and_then(|k| work_in_kg(&k));
+        need_kg() * kg_s.unwrap_or(0.0).max(1.0) / market().workday_s
+    }
+
+    /// \[NEW\] The neighbours that deal with each other.
+    pub(super) fn edges_of(&self, ware: &Ware) -> Vec<Edge> {
+        let own = &self.st.own;
+        let mut edges = Vec::new();
+        for (p, row) in self.geo.padj.iter().enumerate() {
+            for q in row.iter().map(|x| x.0).filter(|q| *q as usize > p) {
+                if !self.open(own[p], own[q as usize]) {
+                    continue;
+                }
+                let ways = [self.haul(ware, p as u32, q), self.haul(ware, q, p as u32)];
+                if ways != [None; 2] {
+                    let at = (p, q as usize);
+                    edges.push(Edge { at, ways });
+                }
+            }
+        }
+        edges
+    }
+
+    /// \[NEW\] Brings a ware over the `edges` from where it is cheap to where it is dear, until no load more would pay its way:
+    /// what one edge does moves the prices of the next, so they are gone over till nothing stirs. With a `room` what is sold
+    /// and eaten is no more than lies in the barns of the seller, what crosses a border goes into the barns of the buyer, and
+    /// he can pay for it; what is left of the room is there for the next ware.
     pub(super) fn flow(
         &self,
         edges: &[Edge],
         supply: &[f64],
         demand: &[f64],
-        mut room: Option<GrainRoom<'_>>,
-    ) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
-        let grain = room.is_some();
-        let mut fodder = vec![0.0f64; supply.len()];
+        ware: &Ware,
+        room: &mut Option<GrainRoom>,
+    ) -> Deals {
         let np = supply.len();
-        let mut net = vec![0.0f64; np];
-        let mut volume = vec![0.0f64; np];
-        for _ in 0..TRADE_ROUNDS {
-            let surplus: Vec<f64> = (0..np).map(|p| supply[p] + net[p] - demand[p]).collect();
-            let mut moves: Vec<Edge> = Vec::new();
-            for (p, q, w, eaten) in edges {
-                let (src, dst) = if surplus[*p] > 0.0 && surplus[*q] < 0.0 {
-                    (*p, *q)
-                } else if surplus[*q] > 0.0 && surplus[*p] < 0.0 {
-                    (*q, *p)
+        // What lies there now, what came and what went.
+        let mut have = supply.to_vec();
+        let price = |p: usize, have: f64| price_index(demand[p], have);
+        let slope = |price: f64, have: f64| {
+            if price > PRICE_MIN && price < PRICE_MAX {
+                PRICE_ELASTICITY * price / have
+            } else {
+                0.0
+            }
+        };
+        // What goes over each edge, the one way or the other, and what it was paid.
+        let mut loads = vec![(0usize, 0.0f64, 0.0f64); edges.len()];
+        for sweep in 0..SWEEPS {
+            let mut stirred: f64 = 0.0;
+            for nth in 0..edges.len() {
+                // There and back: what is short at one end of a country is heard at the other in two turns.
+                let nth = if sweep % 2 == 0 {
+                    nth
                 } else {
-                    continue;
+                    edges.len() - 1 - nth
                 };
-                // Divide the source's surplus over its edges so a province never exports more than it has.
-                let deg = self.geo.padj[src].len().max(1) as f64;
-                let m = TRADE_STEP * w * (surplus[src] / deg).min(-surplus[dst]);
-                moves.push((src, dst, m, *eaten));
-            }
-            if let Some(r) = room.as_mut() {
-                let crosses = |s: usize, d: usize| r.own[s] != r.own[d];
-                let (mut out, mut into) =
-                    (BTreeMap::<u32, f64>::new(), BTreeMap::<u32, f64>::new());
-                for (s, d, m, _) in moves.iter().filter(|(s, d, ..)| crosses(*s, *d)) {
-                    if let Some(o) = r.own[*s] {
-                        *out.entry(o).or_default() += m;
-                    }
-                    if let Some(o) = r.own[*d] {
-                        *into.entry(o).or_default() += m;
-                    }
-                }
-                let part =
-                    |have: &BTreeMap<u32, f64>, want: &BTreeMap<u32, f64>, o: Option<u32>| {
-                        o.map_or(1.0, |o| {
-                            let (h, w) = (
-                                have.get(&o).copied().unwrap_or(0.0),
-                                want.get(&o).copied().unwrap_or(0.0),
-                            );
-                            if w > h {
-                                h.max(0.0) / w
-                            } else {
-                                1.0
-                            }
-                        })
+                let (e, load) = (&edges[nth], &mut loads[nth]);
+                let was = *load;
+                self.put(e, was, -1.0, ware, &mut have, room);
+                *load = (0, 0.0, 0.0);
+                for (nth, way) in e.ways.iter().enumerate() {
+                    let Some(h) = way else { continue };
+                    let (src, dst) = e.to(nth);
+                    // What a load more would bring there, and how that falls with what goes.
+                    let gain = |m: f64| {
+                        let (more, out) = (have[dst] + m, 1.0 + h.own);
+                        let less = have[src] - m * out;
+                        let (here, there) = (price(dst, more), price(src, less) * out);
+                        let falls = slope(here, more) + slope(there / out, less) * out * out;
+                        (here - there - h.pay, -falls)
                     };
-                let cut: Vec<f64> = moves
-                    .iter()
-                    .map(|(s, d, ..)| {
-                        if crosses(*s, *d) {
-                            part(&r.sell, &out, r.own[*s]).min(part(&r.buy, &into, r.own[*d]))
-                        } else {
-                            1.0
-                        }
-                    })
-                    .collect();
-                for ((s, d, m, _), c) in moves.iter_mut().zip(cut) {
-                    *m *= c;
-                    if r.own[*s] != r.own[*d] {
-                        if let Some(o) = r.own[*s] {
-                            *r.sell.entry(o).or_default() -= *m;
-                        }
-                        if let Some(o) = r.own[*d] {
-                            *r.buy.entry(o).or_default() -= *m;
-                        }
+                    if !(demand[dst] > 0.0 && gain(0.0).0 > 0.0) {
+                        continue;
                     }
+                    let most = self.most_sold(e.to(nth), h, ware, have[src], room);
+                    let most = match room {
+                        Some(r) => most.min(r.pay[dst] / (price(dst, have[dst]) * ware.worth)),
+                        None => most,
+                    };
+                    if !(most > 0.0) {
+                        continue;
+                    }
+                    let m = if gain(most).0 >= 0.0 {
+                        most
+                    } else {
+                        let was = if was.0 == nth { was.1 } else { 0.0 };
+                        meets(gain, most, was)
+                    };
+                    *load = (nth, m, m * price(dst, have[dst] + m) * ware.worth);
                 }
+                self.put(e, *load, 1.0, ware, &mut have, room);
+                let over = |x: (usize, f64, f64)| if x.0 == 0 { x.1 } else { -x.1 };
+                let needs = (demand[e.at.0] + demand[e.at.1]).max(1e-9);
+                stirred = stirred.max((over(*load) - over(was)).abs() / needs);
             }
-            let mut d = vec![0.0f64; np];
-            for (src, dst, m, eaten) in moves {
-                d[src] -= m;
-                // The beasts on the way eat of the grain they carry.
-                d[dst] += m * if grain { (1.0 - eaten).max(0.0) } else { 1.0 };
-                fodder[src] += m * eaten;
-                volume[src] += m;
-                volume[dst] += m;
-            }
-            for p in 0..np {
-                net[p] += d[p];
+            if stirred <= SETTLED {
+                break;
             }
         }
-        (net, volume, fodder)
+        let zero = vec![0.0; np];
+        let mut out = Deals {
+            net: zero.clone(),
+            eaten: zero.clone(),
+            hands_d: zero.clone(),
+            paid: zero,
+        };
+        for (e, (nth, m, pay)) in edges.iter().zip(loads) {
+            let Some(h) = e.ways[nth] else { continue };
+            let (src, dst) = e.to(nth);
+            out.net[src] -= m;
+            out.net[dst] += m;
+            out.eaten[src] += m * h.eaten;
+            out.hands_d[src] += m * h.hands_d;
+            out.paid[src] += pay;
+            out.paid[dst] -= pay;
+        }
+        out
+    }
+
+    /// \[NEW\] The most that can go from one province to another.
+    fn most_sold(
+        &self,
+        (src, dst): (usize, usize),
+        h: &Haul,
+        ware: &Ware,
+        have: f64,
+        room: &Option<GrainRoom>,
+    ) -> f64 {
+        // Somebody keeps the last of it.
+        let most = have.max(0.0) * h.part.min(1.0 - 1e-9) / (1.0 + h.own);
+        let Some(r) = room else { return most };
+        let (sells, buys) = (r.at[src], r.at[dst]);
+        let crosses = ware.bread && sells != buys;
+        let takes = h.eaten + if crosses { 1.0 } else { 0.0 };
+        let most = most.min(r.sell[sells].max(0.0) / takes.max(1e-300));
+        if crosses {
+            most.min(r.buy[buys].max(0.0))
+        } else {
+            most
+        }
+    }
+
+    /// \[NEW\] A load is sent off (`sign` 1) or taken back (-1).
+    fn put(
+        &self,
+        e: &Edge,
+        (nth, m, pay): (usize, f64, f64),
+        sign: f64,
+        ware: &Ware,
+        have: &mut [f64],
+        room: &mut Option<GrainRoom>,
+    ) {
+        let Some(h) = e.ways[nth].filter(|_| m > 0.0) else {
+            return;
+        };
+        let ((src, dst), m) = (e.to(nth), sign * m);
+        have[src] -= m * (1.0 + h.own);
+        have[dst] += m;
+        let Some(r) = room else { return };
+        r.pay[dst] -= sign * pay;
+        let (sells, buys) = (r.at[src], r.at[dst]);
+        let crosses = ware.bread && sells != buys;
+        r.sell[sells] -= m * (h.eaten + if crosses { 1.0 } else { 0.0 });
+        if crosses {
+            r.buy[buys] -= m;
+        }
     }
 
     /// \[NEW\] s04 8.6 goods other than grain, in GOODS order (salt, iron, cloth, timber). Per settlement
     /// (people n, urban u, rural r, resources res = [salt, iron, coal, copper]), in person-units a year:
     /// salt = 2 n res_salt; iron = 2 n res_iron (x 0.3 before the Iron tier: copper and stone tools stand
     /// in); cloth = 2.5 u + 0.6 r (weavers in towns, home spinning in villages); timber = 1.3 r. Demand is
-    /// one unit per person for every good \[unverified\]. Belligerents trade none of them.
+    /// one unit per person for every good \[unverified\]. Returns the prices and what the trade in each did.
     pub(super) fn goods_solve(
         &self,
-        edges: &[Vec<Edge>; GOODS],
         demand: &[f64],
-    ) -> (Vec<[f64; GOODS]>, Vec<f64>) {
+        room: &mut Option<GrainRoom>,
+    ) -> (Vec<[f64; GOODS]>, Vec<Deals>) {
         let np = self.geo.provs.len();
         let iron_ok = if self.cfg.tier >= TechTier::Iron {
             1.0
@@ -419,16 +651,16 @@ impl PolitySim {
             }
         }
         let mut out = vec![[1.0f64; GOODS]; np];
-        let mut fodder = vec![0.0f64; np];
-        for g in 0..GOODS {
+        let mut deals = Vec::with_capacity(GOODS);
+        for (g, ware) in Ware::goods().iter().enumerate() {
             let s: Vec<f64> = supply.iter().map(|x| x[g]).collect();
-            let (net, _, eaten) = self.flow(&edges[g], &s, demand, None);
+            let x = self.flow(&self.edges_of(ware), &s, demand, ware, room);
             for p in 0..np {
-                fodder[p] += eaten[p];
-                out[p][g] = price_index(demand[p], s[p] + net[p]);
+                out[p][g] = price_index(demand[p], s[p] + x.net[p]);
             }
+            deals.push(x);
         }
-        (out, fodder)
+        (out, deals)
     }
 
     /// \[NEW\] Settlement 'i' and those that lie nearest to it on the roads, within so many days of way, the nearest first.

@@ -14,6 +14,16 @@ const BROKEN: f64 = -1.1;
 /// A state at its birth: its form, laws, factions, and its tax, stability, legitimacy and months of food.
 type Newborn = (Gov, Laws, Vec<Faction>, [f64; 4]);
 
+/// \[NEW\] A year of a state between its harvest and its table: what a head wins of its need in a common year, the harvest
+/// factor of all causes and of the weather alone, and the part of the people the robbers left.
+#[derive(Copy, Clone, Debug)]
+pub(super) struct StateYear {
+    pub usual: f64,
+    pub harvest: f64,
+    pub weather: f64,
+    pub spared: f64,
+}
+
 impl PolitySim {
     // ------------------------------------------------------------ helpers
 
@@ -578,8 +588,11 @@ impl PolitySim {
         let broken = self.struck_seats();
         let harvest = self.apply_outside(&t);
         // 2. accounting
-        for id in self.alive() {
-            self.account(id, ky, &t, harvest.get(&id).copied().unwrap_or((1.0, 1.0)));
+        let years = self.harvested(&harvest);
+        // [NEW] s04 8.6: what the year gave is dealt in before it is eaten.
+        self.trade(&t);
+        for (id, year) in years {
+            self.account(id, ky, &t, year);
         }
         self.free_folk();
         // 3. diplomacy
@@ -610,8 +623,6 @@ impl PolitySim {
                 e.causes = vec![PCause::Value(0.0)];
             }
         }
-        // [NEW] s04 8.6: grain trade over the road graph.
-        self.trade(&t);
         // 7.
         for s in self.st.states.iter_mut().filter(|s| s.alive) {
             s.stability = clamp01(s.stability);
@@ -905,37 +916,83 @@ impl PolitySim {
             }
             let most = self.most(&[p as u32]);
             let lift = self.lift(p);
+            let bought = self.brought(&[p as u32]) / self.province_people(p).max(1e-9);
             for i in &pr.sites {
                 let keeps = self.lives_on(geo.sites[*i as usize].ks * lift);
                 let t = &mut self.st.t[*i as usize];
-                *t *= people::growth(people::fed_on(*t, keeps, most, self.st.yields[p]), pace);
+                let fed = people::fed_on(*t, keeps, most, self.st.yields[p]) + bought;
+                *t *= people::growth(fed, pace);
             }
         }
     }
 
-    /// Step 2 for one state. 'by_state': the harvest factor of all causes from outside, and of the weather alone.
-    pub(super) fn account(&mut self, id: u32, ky: u64, t: &Tech, by_state: (f64, f64)) {
-        let (p0, k) = (self.st.states[id as usize].p, self.st.states[id as usize].k);
-        let at_war = self.wars_of(id) > 0;
-        if p0 > 0.0 && k > 0.0 {
-            let (harvest, weather) = by_state;
-            let most = self.most(&self.st.states[id as usize].provinces);
-            let pace = people::pace(self.cfg.maturity_y);
+    /// \[NEW\] The harvest of a year comes in and the holders take their dues: what a head has then, in every province. `by_state`:
+    /// the harvest factor of all causes from outside, and of the weather alone.
+    pub(super) fn harvested(
+        &mut self,
+        by_state: &BTreeMap<u32, (f64, f64)>,
+    ) -> Vec<(u32, StateYear)> {
+        self.st.has.resize(self.geo.provs.len(), [0.0; 2]);
+        for p in (0..self.geo.provs.len()).filter(|p| self.st.own[*p].is_none()) {
+            let (keeps, most) = (self.lives_on(self.keeps(p)), self.most(&[p as u32]));
+            let usual = people::fed_on(self.province_people(p), keeps, most, 1.0);
+            let won = self.st.holds[p].worked(usual * self.st.yields[p]);
+            self.st.has[p] = [won, usual];
+        }
+        let mut out = Vec::new();
+        for id in self.alive() {
+            let (harvest, weather) = by_state.get(&id).copied().unwrap_or((1.0, 1.0));
+            let s = &self.st.states[id as usize];
+            let (p, k, lands) = (s.p, s.k, s.provinces.clone());
+            let most = self.most(&lands);
             // By the law of power the holders and the robbers take their part of the year; with machines the table does.
-            let by_food = self.by_food();
-            let keeps = if by_food { k } else { self.lives_on(k) };
-            let usual = people::fed_on(p0, keeps, most, 1.0);
-            let (dues, spared, common) = if by_food {
+            let usual = if self.by_food() {
+                people::fed_on(p, k, most, 1.0)
+            } else {
+                people::fed_on(p, self.lives_on(k), most, 1.0)
+            };
+            for p in lands {
+                let here = usual * harvest * self.st.yields[p as usize];
+                self.st.has[p as usize] = [here, usual];
+            }
+            let spared = if self.by_food() {
                 self.held_year(id, usual, harvest)
             } else {
-                (0.0, 1.0, usual)
+                1.0
             };
-            let left = |x: f64| (x - dues).max(0.0);
+            let year = StateYear {
+                usual,
+                harvest,
+                weather,
+                spared,
+            };
+            out.push((id, year));
+        }
+        out
+    }
+
+    /// Step 2 for one state, after the trade. Returns what a head ate of its need.
+    pub(super) fn account(&mut self, id: u32, ky: u64, t: &Tech, year: StateYear) -> f64 {
+        let (p0, k) = (self.st.states[id as usize].p, self.st.states[id as usize].k);
+        let at_war = self.wars_of(id) > 0;
+        let mut ate = 0.0;
+        if p0 > 0.0 && k > 0.0 {
+            let StateYear {
+                usual,
+                harvest,
+                weather,
+                spared,
+            } = year;
+            let pace = people::pace(self.cfg.maturity_y);
+            let by_food = self.by_food();
+            let [has, common] = self.had(id);
+            let left = has + self.brought(&self.st.states[id as usize].provinces) / p0;
             let before = self.st.states[id as usize].food;
-            let (food, fed) = feed_year(before, left(usual * harvest), common);
+            let (food, fed) = feed_year(before, left, common);
+            ate = fed;
             let up = people::growth(fed, pace) * spared;
             // What a cataclysm adds to the hunger of the year counts with its dead.
-            let dry = feed_year(before, left(usual * weather), common).1;
+            let dry = feed_year(before, left + usual * (weather - harvest), common).1;
             let dry = people::growth(dry, pace) * spared;
             if up < dry {
                 for p in self.st.states[id as usize].provinces.clone() {
@@ -993,6 +1050,7 @@ impl PolitySim {
         };
         let y = self.st.year;
         self.log.ledger.entry(id).or_insert((y, vec![])).1.push(row);
+        ate
     }
 
     /// Income, upkeep, army, tax and stability of a state of an age of machines, by its table.

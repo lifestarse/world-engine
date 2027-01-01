@@ -522,6 +522,39 @@ fn goods_prices_follow_resources() {
     assert!((iron(&poor) - iron(&rich)).abs() < 1e-9 && iron(&poor) > 1.0);
 }
 
+/// Grain moves until no load more would pay its way, and nowhere at a loss, between lands that are open to each other. The
+/// market stops when an edge moves less than a half of a percent of the need: with several of them a price is known to some.
+fn settled(year: &PolitySim) {
+    let np = year.geo.provs.len();
+    let ware = migration_and_trade::Ware::grain();
+    let edges = year.edges_of(&ware);
+    let people: Vec<f64> = (0..np).map(|p| year.province_people(p)).collect();
+    let lies: Vec<f64> = (0..np).map(|p| people[p] * year.st.has[p][0]).collect();
+    let x = year.flow(&edges, &lies, &people, &ware, &mut None);
+    let price = |p: usize| price_index(people[p], lies[p] + x.net[p] - x.eaten[p]);
+    let mut pays = vec![false; np];
+    for e in &edges {
+        if let (Some(x), Some(y)) = (year.st.own[e.at.0], year.st.own[e.at.1]) {
+            let deals = year.has_treaty(x, y, TreatyKind::Trade) || year.related(x, y);
+            assert!(x == y || deals && !year.at_war(x, y), "{x} and {y} deal");
+        }
+        for (nth, h) in e.ways.iter().enumerate() {
+            let (src, dst) = if nth == 0 { e.at } else { (e.at.1, e.at.0) };
+            let Some(h) = h.filter(|_| people[dst] > 0.0) else {
+                continue;
+            };
+            let (here, costs) = (price(dst), price(src) * (1.0 + h.own) + h.pay);
+            pays[dst] |= here >= 0.97 * costs;
+            if h.part > 0.999 {
+                assert!(here <= 1.03 * costs, "{src} to {dst}: {here} for {costs}");
+            }
+        }
+    }
+    for p in (0..np).filter(|p| x.net[*p] > 1e-3 * people[*p]) {
+        assert!(pays[p], "grain came to {p} at a loss");
+    }
+}
+
 #[test]
 fn trade_prices_react_to_famine_and_war_and_treasuries_are_capped() {
     let mut s = sim(TechTier::Medieval);
@@ -533,21 +566,49 @@ fn trade_prices_react_to_famine_and_war_and_treasuries_are_capped() {
         .market
         .iter()
         .all(|m| (PRICE_MIN..=PRICE_MAX).contains(m)));
-    // Trade only moves food: net imports sum to zero.
-    let net: f64 = s.st.imports.iter().sum();
-    let gross: f64 = s.st.imports.iter().map(|x| x.abs()).sum();
+    // In a year that is alike everywhere no price pays a way of weeks; where the harvests differ grain moves, and what is
+    // bought was sold.
+    let t = *s.tech();
+    let input = uneven(&s);
+    s.st.input.provinces = input.clone();
+    let after = |x: &PolitySim, input: BTreeMap<u32, ProvinceInput>| {
+        let mut x = x.clone();
+        x.st.input.provinces = input;
+        let harvest = x.apply_outside(&t);
+        x.harvested(&harvest);
+        x.trade(&t);
+        x
+    };
+    let alike = after(&s, BTreeMap::new());
+    assert!(alike.st.imports.iter().all(|x| *x == 0.0));
+    let year = after(&s, input.clone());
+    let net: f64 = year.st.imports.iter().sum();
+    let gross: f64 = year.st.imports.iter().map(|x| x.abs()).sum();
     assert!(net.abs() <= 1e-6 * gross.max(1.0), "net {net} of {gross}");
     assert!(gross > 0.0, "some grain moves");
+    settled(&year);
+    let people: Vec<f64> = (0..np).map(|p| year.province_people(p)).collect();
+    let lies: Vec<f64> = (0..np).map(|p| people[p] * year.st.has[p][0]).collect();
+    // Where grain came it is cheaper than it was.
+    for p in (0..np).filter(|p| year.st.imports[*p] > 1e-3 * people[*p]) {
+        let bare = price_index(people[p] * crate::people::even_fed(), lies[p]);
+        assert!(year.grain_index(p as u32) < bare, "{p}: {bare}");
+    }
     // A failed harvest in one state raises its prices against a normal year.
     let a = s.alive()[0];
-    let mut bad = s.clone();
-    bad.st.states[a as usize].harvest = 0.5;
-    let t = *bad.tech();
-    let mut good = s.clone();
-    good.st.states[a as usize].harvest = 1.0;
-    bad.trade(&t);
-    good.trade(&t);
     let provs = s.state(a).unwrap().provinces.clone();
+    let failed = |harvest: f64| {
+        let x = ProvinceInput {
+            harvest,
+            harvest_weather: harvest,
+            ..ProvinceInput::default()
+        };
+        provs
+            .iter()
+            .map(|p| (*p, x))
+            .collect::<BTreeMap<u32, ProvinceInput>>()
+    };
+    let (bad, good) = (after(&s, failed(0.5)), after(&s, failed(1.0)));
     let mean =
         |x: &PolitySim| provs.iter().map(|p| x.grain_index(*p)).sum::<f64>() / provs.len() as f64;
     assert!(
@@ -569,8 +630,15 @@ fn trade_prices_react_to_famine_and_war_and_treasuries_are_capped() {
     });
     if let Some(x) = sealed {
         let mut w = s.clone();
-        w.st.treaties.clear();
         for b in w.neighbours(x) {
+            // What was agreed on before the war opens no border in it.
+            w.st.treaties.push(Treaty {
+                kind: TreatyKind::Trade,
+                a: x,
+                b,
+                since: w.st.year,
+                until: None,
+            });
             w.st.wars.push(War {
                 a: x,
                 b,
@@ -578,16 +646,51 @@ fn trade_prices_react_to_famine_and_war_and_treasuries_are_capped() {
                 score: 0.0,
             });
         }
-        w.trade(&t);
+        let w = after(&w, input);
         let pv = w.state(x).unwrap().provinces.clone();
         let inflow: f64 = pv.iter().map(|p| w.st.imports[*p as usize]).sum();
         let vol: f64 = w.st.imports.iter().map(|v| v.abs()).sum();
+        assert!(vol > 0.0, "others trade that year");
         assert!(
             inflow.abs() <= 1e-9 * vol.max(1.0),
             "grain crossed a front: {inflow}"
         );
     }
     s.run_to(1300);
+    // With machines every land is near to many, and the prices go round among them all.
+    let mut m = sim(TechTier::Industrial);
+    m.run_to(1010);
+    settled(&after(&m, uneven(&m)));
+    // A war shuts a border that a treaty had opened.
+    let (a, b) = (m.alive().into_iter())
+        .find_map(|a| Some((a, *m.neighbours(a).first()?)))
+        .unwrap();
+    let across = |m: &PolitySim| {
+        let own = |p: usize| m.st.own[p];
+        let between = |e: &migration_and_trade::Edge| {
+            let ends = (own(e.at.0), own(e.at.1));
+            ends == (Some(a), Some(b)) || ends == (Some(b), Some(a))
+        };
+        let edges = m.edges_of(&migration_and_trade::Ware::grain());
+        edges.iter().filter(|e| between(e)).count()
+    };
+    let mut w = m.clone();
+    w.st.wars.clear();
+    w.st.treaties.push(Treaty {
+        kind: TreatyKind::Trade,
+        a,
+        b,
+        since: w.st.year,
+        until: None,
+    });
+    let open = across(&w);
+    w.st.wars.push(War {
+        a,
+        b,
+        start: w.st.year,
+        score: 0.0,
+    });
+    assert!(open > 0 && across(&w) == 0);
     // With machines treasuries never exceed TREASURY_YEARS of income (plus this year's duties).
     let mut m = sim(TechTier::Industrial);
     m.run_to(1300);
@@ -844,16 +947,24 @@ fn sold_grain_leaves_the_store() {
     (supply[a], supply[b]) = (110.0, 90.0);
     (demand[a], demand[b]) = (100.0, 100.0);
     (own[a], own[b]) = (Some(0u32), Some(1u32));
-    // One edge that moves all of the surplus in the first round.
-    let edges = [(a, b, 1.0 / TRADE_STEP, 0.0)];
+    // A way that costs nothing: the prices meet where both have as much as they need.
+    let edges = [migration_and_trade::Edge {
+        at: (a, b),
+        ways: [Some(migration_and_trade::Haul::free()); 2],
+    }];
+    let grain = migration_and_trade::Ware::grain();
+    let whose = |p: usize| usize::from(p == b);
     let stores = |seller: f64, buyer: f64| {
         let months = |x: f64| x * 100.0 / YEAR_MONTHS;
         let room = migration_and_trade::GrainRoom {
-            own: &own,
-            sell: BTreeMap::from([(0, months(seller)), (1, months(buyer))]),
-            buy: BTreeMap::from([(0, months(BARNS - seller)), (1, months(BARNS - buyer))]),
+            at: (0..np).map(whose).collect(),
+            sell: vec![months(seller), months(buyer)],
+            buy: vec![months(BARNS - seller), months(BARNS - buyer)],
+            pay: vec![f64::INFINITY; np],
         };
-        let (net, _, _) = s.flow(&edges, &supply, &demand, Some(room));
+        let net = s
+            .flow(&edges, &supply, &demand, &grain, &mut Some(room))
+            .net;
         assert!((net[a] + net[b]).abs() < 1e-12);
         (
             seller + YEAR_MONTHS * net[a] / 100.0,
@@ -872,42 +983,99 @@ fn sold_grain_leaves_the_store() {
         );
     }
     // Without a border there is no store to keep to.
-    let (net, _, _) = s.flow(&edges, &supply, &demand, None);
+    let net = s.flow(&edges, &supply, &demand, &grain, &mut None).net;
     assert!((net[b] - 10.0).abs() < 1e-9);
+}
 
-    // On the map: what the stores of all states gain is what unowned land sold them.
-    let mut s = sim(TechTier::Medieval);
-    let t = *s.tech();
-    let stock = |s: &PolitySim| {
-        s.st.states
-            .iter()
-            .filter(|x| x.alive)
-            .map(|x| x.food * x.p / YEAR_MONTHS)
-            .sum::<f64>()
+/// A year in which every province has its own harvest, between a fifth of the usual one and one and a half of it.
+fn uneven(s: &PolitySim) -> BTreeMap<u32, ProvinceInput> {
+    let of = |p: u32| {
+        let harvest = 0.2 + 1.3 * unit(s.st.year as u64, u64::from(p), 1);
+        ProvinceInput {
+            harvest,
+            harvest_weather: harvest,
+            ..ProvinceInput::default()
+        }
     };
-    let mut sold = false;
-    for _ in 0..50 {
-        s.step();
-        let mut c = s.clone();
-        c.trade(&t);
-        let bought: f64 = (0..c.geo.provs.len())
-            .filter(|p| c.st.own[*p].is_some())
-            .map(|p| c.st.imports[p])
-            .sum();
-        let gained = stock(&c) - stock(&s);
+    (0..s.geo.provs.len() as u32).map(|p| (p, of(p))).collect()
+}
+
+/// Every year: what one sells another buys, what is paid is earned, what the carriers eat was somebody's harvest, and what a
+/// state bought lies in its stores or was eaten there. Nobody sells what he needs himself.
+#[test]
+fn bread_and_pay_close_every_year() {
+    for tier in [TechTier::Medieval, TechTier::Industrial] {
+        let mut s = sim(tier);
+        let t = *s.tech();
+        let (mut sold, mut hauled) = (0.0, 0.0);
+        for _ in 0..10 {
+            s.st.input.provinces = uneven(&s);
+            let mut c = s.clone();
+            let harvest = c.apply_outside(&t);
+            let years = c.harvested(&harvest);
+            let purses = |c: &PolitySim| c.st.states.iter().map(|x| x.treasury).sum::<f64>();
+            let before = purses(&c);
+            c.trade(&t);
+            let gross: f64 = c.st.imports.iter().map(|x| x.abs()).sum();
+            assert!(c.st.imports.iter().sum::<f64>().abs() <= 1e-9 * gross.max(1.0));
+            let duty = (purses(&c) - before) / t.output;
+            let paid: f64 = c.st.paid.iter().map(|x| x.abs()).sum();
+            assert!((c.st.paid.iter().sum::<f64>() + duty).abs() <= 1e-9 * paid.max(1.0));
+            assert!(c.st.hauled.iter().all(|x| *x >= 0.0));
+            hauled += c.st.hauled.iter().sum::<f64>();
+            // Who goes with a load eats on the way and does not plough on those days.
+            let (eaten, days) = crate::power::to_carry(tier.index(), 1.0, 1.0);
+            for (p, h) in c.st.holds.iter().enumerate().filter(|_| c.by_food()) {
+                let gave = h.lost_work * crate::people::grown_part() * 365.0 * c.province_people(p);
+                let went = c.st.hauled[p] * days / eaten;
+                assert!(
+                    (gave - went).abs() <= 1e-6 * went.max(1.0),
+                    "{p}: {gave} of {went}"
+                );
+            }
+            let ky = c.year_key();
+            for (id, year) in years {
+                // The same year with nothing bought and sold.
+                let (mut with, mut without) = (c.clone(), c.clone());
+                without.st.imports.fill(0.0);
+                without.st.hauled.fill(0.0);
+                let got = |x: &mut PolitySim| {
+                    let (p, was) = (x.st.states[id as usize].p, x.st.states[id as usize].food);
+                    let fed = x.account(id, ky, &t, year);
+                    let food = x.st.states[id as usize].food;
+                    assert!(fed >= 0.0 && (0.0..=BARNS).contains(&food));
+                    (p * (fed + (food - was) / YEAR_MONTHS), p, fed, food)
+                };
+                let (a, p, fed, food) = got(&mut with);
+                let (b, _, _, alone) = got(&mut without);
+                let lands = &c.st.states[id as usize].provinces;
+                let lands = lands.iter().map(|q| *q as usize);
+                let came: f64 = lands.map(|q| c.st.imports[q] - c.st.hauled[q]).sum();
+                // What does not go into full barns is nobody's: it was there to sell.
+                if alone < BARNS && food < BARNS {
+                    assert!(
+                        (a - b - came).abs() <= 1e-9 * p,
+                        "{id}: {} and {came}",
+                        a - b
+                    );
+                }
+                let [has, common] = c.had(id);
+                if came < 0.0 {
+                    sold -= came;
+                    // A people eats no more in a good year than in a common one.
+                    assert!(
+                        fed >= has.min(common).min(1.0) - 1e-9,
+                        "{id} sold its need: {fed} of {has}"
+                    );
+                }
+            }
+            s.step();
+        }
         assert!(
-            (gained - bought).abs() <= 1e-9 * stock(&s).max(1.0),
-            "year {}: stores {gained}, trade {bought}",
-            s.st.year
+            sold > 0.0 && hauled > 0.0,
+            "{tier:?}: sold {sold}, eaten on the way {hauled}"
         );
-        sold |=
-            c.st.states
-                .iter()
-                .zip(&s.st.states)
-                .any(|(x, y)| x.alive && x.food < y.food - 1e-9);
-        assert!(c.st.states.iter().all(|x| (0.0..=9.0).contains(&x.food)));
     }
-    assert!(sold, "no state ever sold grain from its store");
 }
 
 #[test]

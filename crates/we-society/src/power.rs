@@ -108,13 +108,24 @@ static EATEN: LazyLock<[f64; TIERS]> = LazyLock::new(|| {
 /// \[NEW\] Days of work of those who go with a need of bread for each day of way, there and back, by tier. A need is what a
 /// mean head eats in a year, and who marches eats `eats_day` of its days.
 static CARRIERS: LazyLock<[f64; TIERS]> = LazyLock::new(|| {
-    let need_kg = 365.0 * WALKS_KCAL / rules().eats_day / makeup::kcal_per_kg("grain").max(1.0);
-    std::array::from_fn(|t| need_kg * carriage(tier_at(t), 1.0, 0.0).hands_s / market().workday_s)
+    std::array::from_fn(|t| need_kg() * carriage(tier_at(t), 1.0, 0.0).hands_s / market().workday_s)
 });
 /// \[NEW\] Those of a people who are grown and work the land.
 static HANDS: LazyLock<f64> = LazyLock::new(people::grown_part);
 /// \[A\] What a grown man eats on a day of carrying, kcal.
 const WALKS_KCAL: f64 = 3200.0;
+
+/// \[NEW\] Grain in a need, kg.
+pub fn need_kg() -> f64 {
+    365.0 * WALKS_KCAL / rules().eats_day / makeup::kcal_per_kg("grain").max(1.0)
+}
+
+/// \[NEW\] What it takes to bring so many kg over so many days of way, whatever it is: the needs of grain that the carriers and
+/// their beasts eat, and the days of those who go.
+pub fn to_carry(tier: usize, days: f64, kg: f64) -> (f64, f64) {
+    let (t, needs) = (tier.min(TIERS - 1), kg / need_kg() * days.max(0.0));
+    (EATEN[t] * needs, CARRIERS[t] * needs)
+}
 
 /// Part of a load of grain eaten over so many days of way.
 pub fn eaten(tier: usize, days: f64) -> f64 {
@@ -179,6 +190,11 @@ impl Hold {
             lost_work: 0.0,
             foes_ate: 0.0,
         }
+    }
+
+    /// So many of `heads` have given so many days to the carrying.
+    pub fn carried(&mut self, days: f64, heads: f64) {
+        self.lost_work += days / (*HANDS * 365.0 * heads.max(1e-9));
     }
 
     /// What is won of a harvest by those who have been away for a part of the year. Nobody ploughs on the day he carries.
@@ -952,8 +968,8 @@ pub trait Realm {
             h.store -= gone;
             sent += gone * heads;
             if fed {
-                let carry = gone / way * days * CARRIERS[tier.min(TIERS - 1)];
-                h.lost_work += carry / (*HANDS * 365.0);
+                let (_, carry) = to_carry(tier, days, gone / way * need_kg());
+                h.carried(carry, 1.0);
             }
         }
         sent

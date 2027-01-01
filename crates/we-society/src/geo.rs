@@ -204,10 +204,6 @@ pub struct PolityGeo {
     /// Sorted by neighbour; weight in days. The reach of migration and trade between provinces, not the journey of a
     /// person.
     pub padj: Vec<Vec<(u32, f64)>>,
-    /// \[NEW\] The part of the way between two provinces (a < b) that lies on the sea; without a row there is land between
-    /// them.
-    #[serde(with = "we_contracts::validate::pairs")]
-    pub straits: BTreeMap<(u32, u32), f64>,
     /// \[NEW\] Per settlement, sorted by province: who comes there.
     pub near: Vec<Vec<Near>>,
     pub roads: Vec<Road>,
@@ -986,14 +982,12 @@ impl PolityGeo {
                 !s.sea[i]
             }
         };
-        let mut contact: BTreeMap<(u32, u32), (f64, bool)> = BTreeMap::new();
-        let mut link = |a: i32, b: i32, x: f64, wet: bool| {
+        let mut contact: BTreeMap<(u32, u32), f64> = BTreeMap::new();
+        let mut link = |a: i32, b: i32, x: f64| {
             if a >= 0 && b >= 0 && a != b {
                 let key = (a.min(b) as u32, a.max(b) as u32);
-                let e = contact.entry(key).or_insert((f64::INFINITY, false));
-                if x < e.0 {
-                    *e = (x, wet);
-                }
+                let e = contact.entry(key).or_insert(f64::INFINITY);
+                *e = e.min(x);
             }
         };
         for i in 0..n {
@@ -1002,7 +996,7 @@ impl PolityGeo {
             }
             for (slot, j) in s.nbr[i].iter().enumerate() {
                 if passable(*j as usize) && i < *j as usize {
-                    link(pcell[i], pcell[*j as usize], w[i][slot], false);
+                    link(pcell[i], pcell[*j as usize], w[i][slot]);
                 }
             }
         }
@@ -1037,22 +1031,18 @@ impl PolityGeo {
                     };
                     let width = km - step;
                     if other >= 0 && other != sl[i] && width <= limit {
-                        link(sl[i], other, km / t.kmd / t.sea.max(0.03), true);
+                        link(sl[i], other, km / t.kmd / t.sea.max(0.03));
                     }
                 }
             }
         }
         let mut padj: Vec<Vec<(u32, f64)>> = vec![Vec::new(); np];
-        let mut straits = BTreeMap::new();
-        for ((a, b), (cw, wet)) in &contact {
+        for ((a, b), cw) in &contact {
             let (ma, mb) = (
                 sites[provs[*a as usize].main as usize].cell as usize,
                 sites[provs[*b as usize].main as usize].cell as usize,
             );
             let days = s.km(ma, mb) / t.kmd + 2.0 * cw;
-            if *wet {
-                straits.insert((*a, *b), 2.0 * cw / days.max(1e-9));
-            }
             padj[*a as usize].push((*b, days));
             padj[*b as usize].push((*a, days));
         }
@@ -1248,7 +1238,6 @@ impl PolityGeo {
             pcell,
             provs,
             padj,
-            straits,
             roads,
             n_langs: nl as u32,
             faiths,

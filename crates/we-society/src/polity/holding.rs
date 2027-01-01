@@ -201,9 +201,9 @@ impl PolitySim {
     }
 
     /// The year of the armed and the barns of a state whose heads win `usual` times their need in a common year, and so many
-    /// times that in this one. Returns what the dues took of a head, the part of the people the robbers left, and what a head
-    /// is left with in a common year.
-    pub(super) fn held_year(&mut self, id: u32, usual: f64, harvest: f64) -> (f64, f64, f64) {
+    /// times that in this one. What a head is left with in this year and in a common one is in `has`. Returns the part of the
+    /// people the robbers left.
+    pub(super) fn held_year(&mut self, id: u32, usual: f64, harvest: f64) -> f64 {
         let won = usual * harvest;
         let lord = self.st.states[id as usize].overlord;
         let lord = lord.filter(|o| self.st.states[*o as usize].alive);
@@ -214,19 +214,17 @@ impl PolitySim {
         };
         let pace = people::pace(self.cfg.maturity_y);
         let (lands, came) = self.year_of_dues(id, lord, pace, here);
-        let (mut all, mut dues, mut spared, mut taken, mut left) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        let (mut all, mut spared, mut taken) = (0.0, 0.0, 0.0);
         for (p, y, common) in lands {
             let i = p as usize;
             let people = self.province_people(i);
             all += people;
             taken += self.st.holds[i].dues * people;
-            // What the robbers spoiled was won by nobody.
-            dues += people * (won * self.st.yields[i] - y.fed);
             spared += people * y.spared;
-            left += people * common;
+            self.st.has[i] = [y.fed, common];
         }
         if !(all > 0.0) {
-            return (0.0, 1.0, usual);
+            return 1.0;
         }
         let output = self.tech().output;
         let s = &mut self.st.states[id as usize];
@@ -236,7 +234,7 @@ impl PolitySim {
             0.0
         };
         s.last_tax = came * output;
-        (dues / all, spared / all, left / all)
+        spared / all
     }
 
     /// What is said of a state when it begins, by how its lands live: what a common year leaves a head after the dues, what
@@ -344,15 +342,12 @@ impl PolitySim {
                 break;
             }
         }
-        // Want: grain is dear here and cheap there.
-        let price = |s: &PolitySim, of: u32| s.grain_index(s.seat(of));
+        // Want: something is dear here and so cheap there that it is worth its way.
         for o in nb.iter().copied() {
-            let (here, there) = (price(self, id), price(self, o));
-            if here > 1.0
-                && there < 0.8 * here
-                && !self.at_war(id, o)
-                && !self.has_treaty(id, o, TreatyKind::Trade)
-            {
+            if self.at_war(id, o) || self.has_treaty(id, o, TreatyKind::Trade) {
+                continue;
+            }
+            if let Some(here) = self.wants(id, o) {
                 let until = Some(y + truce_y());
                 let (kind, a, b) = (TreatyKind::Trade, id.min(o), id.max(o));
                 self.st.treaties.push(Treaty {
