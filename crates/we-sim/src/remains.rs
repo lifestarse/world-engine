@@ -276,10 +276,6 @@ pub fn place_kind(st: &WorldState, place: PlaceId) -> Option<KnownPlace> {
             }
         }
     }
-    let on_street = |s: &SiteId| crate::homes::stretch_at(st, *s, place).is_some();
-    if let Some(site) = st.sites.keys().find(on_street) {
-        return Some(known(site, false, false));
-    }
     for (_, p) in st.people.iter() {
         let left = p.ext.left.as_ref();
         if p.ext.home == Some(place) {
