@@ -1654,3 +1654,4 @@ The owner, 2026-12-28, after live trials of entries 108 to 117: food, the dead a
     - A town on a planet is opened after a kill and after a close, at midnight, at noon, while somebody walks, while somebody is at something and after a skip of 31 days; it is its untouched twin at once and an hour later.
     - **Found, not mended:** the instant of a row depends on how time is cut (`daily::clock_advance::stamp`): 4 of 1701 rows carry another minute, state and order are the same. `known::STAMPED` leaves those instants out in one test and goes with the fault.
     - **Left:** sessions and scenes are compared by the fingerprint only; the tests of we-sim and we-world are not moved yet.
+221. **Who chooses what to do reads the purse and the larder as they are at the moment of the choice [NEW].** No folded copy of them is kept across a slice: between two turns he, or another of his household, may have eaten or paid (`DailyWorld::econ`, `household::planned_econ`).

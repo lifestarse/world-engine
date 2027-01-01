@@ -14,6 +14,7 @@ use crate::person::money::{rent_owed, Accounts, SitePrices};
 use crate::person::verbs::{finish_verb, outcome_effects, precheck, NeedGain, OpenCtx, VerbArgs};
 use crate::person::work::{start_econ, StartEcon};
 use crate::person::{apply_batch, total_cash, Econ};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use we_body::needs::plate_kcal;
 use we_contracts::actions::ActionRequest;
@@ -147,8 +148,8 @@ impl DailyWorld for Toy {
     fn verbs(&self, _pid: PersonId) -> BTreeMap<VerbKey, Role> {
         default_verbs(self.cfg.agency.planner)
     }
-    fn econ(&self, pid: PersonId) -> Option<&Econ> {
-        self.people.get(&pid).map(|p| &p.econ)
+    fn econ(&self, pid: PersonId) -> Option<Cow<'_, Econ>> {
+        self.people.get(&pid).map(|p| Cow::Borrowed(&p.econ))
     }
     fn plan_inputs(&self, pid: PersonId, pm: i64) -> PlanInputs {
         let m = pm.rem_euclid(1440) as u32;

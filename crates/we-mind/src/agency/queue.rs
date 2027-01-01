@@ -21,6 +21,7 @@ use crate::person::money::SitePrices;
 use crate::person::verbs::{too_tired, vkey, VerbArgs};
 use crate::person::Econ;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::actions::{ActionRequest, TargetRef};
 use we_contracts::keys::VerbKey;
@@ -91,8 +92,9 @@ pub trait DailyWorld {
     fn local_minute(&self, pid: PersonId, pm: i64) -> u32;
     /// Selectable verbs and their roles.
     fn verbs(&self, pid: PersonId) -> BTreeMap<VerbKey, Role>;
-    /// The person's economy (for the planner, who reads neither its goods nor its dues: they may be left out).
-    fn econ(&self, pid: PersonId) -> Option<&Econ>;
+    /// The person's economy as it is at this very moment: between two questions he or another of his household may have
+    /// eaten or paid. For the planner, who reads neither its goods nor its dues: they may be left out.
+    fn econ(&self, pid: PersonId) -> Option<Cow<'_, Econ>>;
     /// Planner inputs at pm.
     fn plan_inputs(&self, pid: PersonId, pm: i64) -> PlanInputs;
     /// Road minutes to where the request is done (0 = here) for a person who sets out at personal minute
@@ -177,12 +179,11 @@ fn pick(
         });
     }
     let inp = world.plan_inputs(pid, view.pm);
-    let empty = Econ::default();
-    let econ = world.econ(pid).unwrap_or(&empty);
+    let econ = world.econ(pid).unwrap_or_default();
     let partner = talk_target(view, cfg);
     let hurt = help_target(view);
     let ctx = PlanCtx {
-        econ,
+        econ: &econ,
         prices: inp.prices,
         day: inp.day,
         minute: inp.minute,
@@ -418,7 +419,7 @@ mod tests {
         fn verbs(&self, _pid: PersonId) -> BTreeMap<VerbKey, Role> {
             default_verbs(false)
         }
-        fn econ(&self, _pid: PersonId) -> Option<&Econ> {
+        fn econ(&self, _pid: PersonId) -> Option<Cow<'_, Econ>> {
             None
         }
         fn plan_inputs(&self, _pid: PersonId, _pm: i64) -> PlanInputs {
@@ -497,7 +498,7 @@ mod tests {
         fn verbs(&self, _pid: PersonId) -> BTreeMap<VerbKey, Role> {
             default_verbs(false)
         }
-        fn econ(&self, _pid: PersonId) -> Option<&Econ> {
+        fn econ(&self, _pid: PersonId) -> Option<Cow<'_, Econ>> {
             None
         }
         fn plan_inputs(&self, _pid: PersonId, _pm: i64) -> PlanInputs {

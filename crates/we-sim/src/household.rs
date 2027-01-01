@@ -4,6 +4,7 @@
 //! dependent who holds no wage of its own can never pay for food, and the only thing keeping it
 //! alive used to be the free off-screen ration handed to every NPC even on screen.
 use crate::state::{Person, PersonCore, Relation, WorldState};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use we_contracts::effect::{Effect, FoodAt, Party};
 use we_contracts::keys::SpecKey;
@@ -106,24 +107,30 @@ pub fn purse_head(st: &WorldState, pid: PersonId) -> Option<PersonId> {
 /// The economy a member plans and pays with: its own, plus the head's cash, goods and food.
 pub fn pooled_econ(st: &WorldState, pid: PersonId) -> Option<Econ> {
     let p = st.people.get(pid)?;
-    let head = purse_head(st, pid).and_then(|h| st.people.get(h));
+    let Some(head) = purse_head(st, pid).and_then(|h| st.people.get(h)) else {
+        return Some(p.econ.clone());
+    };
     let mut e = without_goods(p, head);
     e.dues = p.econ.dues.clone();
     e.stock = p.econ.stock.clone();
-    for (g, n) in head.iter().flat_map(|h| &h.econ.stock.0) {
+    for (g, n) in &head.econ.stock.0 {
         *e.stock.0.entry(g.clone()).or_insert(0) += *n;
     }
     Some(e)
 }
 
-/// \[NEW\] `pooled_econ` as the planner reads it (`DailyWorld::econ`): without the goods and the dues.
-pub(crate) fn planned_econ(st: &WorldState, pid: PersonId) -> Option<Econ> {
-    let head = purse_head(st, pid).and_then(|h| st.people.get(h));
-    Some(without_goods(st.people.get(pid)?, head))
+/// \[NEW\] `pooled_econ` as the planner reads it (`DailyWorld::econ`): his own as it is, else the one he shares, without
+/// the goods and the dues.
+pub(crate) fn planned_econ(st: &WorldState, pid: PersonId) -> Option<Cow<'_, Econ>> {
+    let p = st.people.get(pid)?;
+    Some(match purse_head(st, pid).and_then(|h| st.people.get(h)) {
+        Some(head) => Cow::Owned(without_goods(p, head)),
+        None => Cow::Borrowed(&p.econ),
+    })
 }
 
 /// The purse, the food, the home and the work of `pooled_econ`.
-fn without_goods(p: &Person, head: Option<&Person>) -> Econ {
+fn without_goods(p: &Person, head: &Person) -> Econ {
     let mut e = Econ {
         wallet: p.econ.wallet,
         stock: Default::default(),
@@ -133,17 +140,15 @@ fn without_goods(p: &Person, head: Option<&Person>) -> Econ {
         dues: Vec::new(),
         income: p.econ.income,
     };
-    if let Some(head) = head {
-        e.wallet.cash = Money(
-            e.wallet
-                .cash
-                .0
-                .max(0)
-                .saturating_add(head.econ.wallet.cash.0.max(0)),
-        );
-        for lot in &head.econ.larder.0 {
-            e.larder.put(lot.clone());
-        }
+    e.wallet.cash = Money(
+        e.wallet
+            .cash
+            .0
+            .max(0)
+            .saturating_add(head.econ.wallet.cash.0.max(0)),
+    );
+    for lot in &head.econ.larder.0 {
+        e.larder.put(lot.clone());
     }
     e
 }

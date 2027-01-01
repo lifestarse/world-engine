@@ -151,6 +151,8 @@ impl Doings {
 
 /// What came of an act that is over.
 pub(crate) struct Settled {
+    /// Whose act it was; only the tests ask.
+    #[allow(dead_code)]
     pub who: PersonId,
     pub at: Instant,
     pub events: Vec<SimEvent>,

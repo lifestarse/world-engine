@@ -8,7 +8,8 @@ use crate::events::SimEvent;
 use crate::oracles::{road_gaps, WalkPace, WorldOracles, ROAD_MUD_ABOUT, ROAD_SNOW_ABOUT};
 use crate::sky::{OutsideGround, MUD_GAP, SNOW_GAP};
 use crate::state::{ControlKind, Person, WorldState};
-use std::cell::{Cell, OnceCell, RefCell, RefMut};
+use std::borrow::Cow;
+use std::cell::{Cell, RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet};
 use we_body::body::StepCtx;
 use we_body::params::BodyParams;
@@ -203,9 +204,6 @@ struct Daily<'a> {
     exec: &'a mut dyn ActExecutor,
     events: Vec<SimEvent>,
     actors: Vec<PersonId>,
-    /// The economy each actor plans with: its own plus the purse and the larder of its household (`household`). Folded
-    /// when the first turn begins (`hold`): in a slice without turns nobody plans.
-    pooled: OnceCell<BTreeMap<PersonId, Econ>>,
     /// The last commute lead asked for: person, personal minute, minutes. One decision asks for it in
     /// the view, for the road of the Work role and again on every retry; an action that ran ends it.
     lead: Cell<Option<(PersonId, i64, u32)>>,
@@ -254,7 +252,6 @@ impl<'a> Daily<'a> {
             exec,
             events: Vec::new(),
             actors,
-            pooled: OnceCell::new(),
             lead: Cell::new(None),
             outside: RefCell::default(),
             ground_gaps: RefCell::default(),
@@ -344,36 +341,6 @@ impl<'a> Daily<'a> {
             return Vec::new();
         }
         open
-    }
-    fn pooled(&self) -> &BTreeMap<PersonId, Econ> {
-        self.pooled.get_or_init(|| {
-            self.actors
-                .iter()
-                .filter_map(|id| crate::household::planned_econ(self.st, *id).map(|e| (*id, e)))
-                .collect()
-        })
-    }
-    /// After `pid` acted: its purse and the purse of everybody who shares it changed.
-    fn repool(&mut self, pid: PersonId) {
-        // Nobody has planned yet: whoever does folds them as they are then.
-        if self.pooled.get().is_none() {
-            return;
-        }
-        let head = crate::household::purse_head(self.st, pid).unwrap_or(pid);
-        let touched: Vec<PersonId> = self
-            .actors
-            .iter()
-            .copied()
-            .filter(|o| {
-                *o == pid || *o == head || crate::household::purse_head(self.st, *o) == Some(head)
-            })
-            .collect();
-        for o in touched {
-            let e = crate::household::planned_econ(self.st, o);
-            if let (Some(e), Some(pooled)) = (e, self.pooled.get_mut()) {
-                pooled.insert(o, e);
-            }
-        }
     }
 }
 
@@ -604,13 +571,13 @@ fn stall_for(st: &WorldState, pid: PersonId) -> Option<Stall> {
 
 /// \[NEW\] Who is hungry, has nothing to eat and no coin for a meal buys it against the work the till owes him, else asks those of his settlement who have more than they
 /// need (`larder::helpers`), as off screen: the first who can gives him the food of a day out of his larder, else the
-/// money for it. Who gave, and the rows of it. None = he does not ask, or nobody gives.
+/// money for it. The rows of it. None = he does not ask, or nobody gives.
 fn ask_for_food(
     st: &mut WorldState,
     or: &WorldOracles,
     pid: PersonId,
     at: Instant,
-) -> Option<(PersonId, Vec<SimEvent>)> {
+) -> Option<Vec<SimEvent>> {
     let p = st.people.get(pid)?;
     let site = p.core.site;
     if body_needs(p, &st.step_ctx(pid, at), &or.body).hunger == 0 {
@@ -637,7 +604,7 @@ fn ask_for_food(
                 .map_or(1.0, |k| k / day_kcal(st, pid));
         let mut ev = Vec::new();
         if crate::larder::shop_for(st, or, pid, site, share.max(1.0), (at, at), &mut ev) >= 1.0 {
-            return Some((pid, ev));
+            return Some(ev);
         }
     }
     for helper in crate::larder::helpers(st, or, site, pid) {
@@ -674,7 +641,7 @@ fn ask_for_food(
         };
         let Some(gift) = gift else { continue };
         if let Ok(ev) = crate::effects::apply_effects(st, or, &[gift], None, at) {
-            return Some((helper, ev));
+            return Some(ev);
         }
     }
     None
@@ -892,10 +859,10 @@ impl DailyWorld for Daily<'_> {
         }
         m
     }
-    fn econ(&self, pid: PersonId) -> Option<&Econ> {
-        self.pooled()
-            .get(&pid)
-            .or_else(|| self.st.people.get(pid).map(|p| &p.econ))
+    /// His own plus the purse and the larder of his household. Nothing of it is kept from one question to the next: his body
+    /// eats when it lives on (`hold`, `go_and_act`), and so do those who share the larder.
+    fn econ(&self, pid: PersonId) -> Option<Cow<'_, Econ>> {
+        crate::household::planned_econ(self.st, pid)
     }
     fn plan_inputs(&self, pid: PersonId, pm: i64) -> PlanInputs {
         let at = Instant::at_minute(pm);
@@ -907,6 +874,7 @@ impl DailyWorld for Daily<'_> {
             .get(pid)
             .and_then(|p| crate::prices::site_prices(self.st, self.or, p.core.site, at))
             .unwrap_or(SitePrices::normal(Money::ZERO));
+        let econ = self.econ(pid);
         let meal_kcal = (self.st.people.get(pid))
             .map_or_else(we_body::needs::plate_kcal, crate::larder::meal_of);
         PlanInputs {
@@ -919,7 +887,7 @@ impl DailyWorld for Daily<'_> {
             day_minutes: lt.day_minutes,
             to_wake: None,
             // From the minute he is there: the road comes first.
-            to_shift_end: self.econ(pid).and_then(|e| e.job.as_ref()?.shift).map(|s| {
+            to_shift_end: econ.as_ref().and_then(|e| e.job.as_ref()?.shift).map(|s| {
                 let there = Instant::at_minute(pm + i64::from(self.lead(pid, pm)));
                 let minute = self.st.clock_of(pid).local(there).minute;
                 let waking = crate::lacks::waking(self.st, self.or, pid, at);
@@ -930,8 +898,7 @@ impl DailyWorld for Daily<'_> {
                 sleep_len(lt.day_minutes, crate::life::human_age(self.or, &p.core, at))
             }),
             // Who has a meal at home does not ask what the stall has.
-            stall: self
-                .econ(pid)
+            stall: econ
                 .filter(|e| {
                     in_store(&e.larder, false, false) + in_store(&e.larder, true, false) < meal_kcal
                 })
@@ -945,8 +912,6 @@ impl DailyWorld for Daily<'_> {
     /// It is the first question of every turn, so here the turn gets its instant (`WorldState::moment`): the world clock
     /// stands still while the turns run.
     fn hold(&mut self, pid: PersonId, pm: i64) -> Option<u32> {
-        // The purses as they are before anybody has his turn.
-        self.pooled();
         let at = Instant::at_minute(pm);
         self.st.worked = Some(at);
         let driven = self.st.people.get(pid)?.control != ControlKind::Npc;
@@ -1036,10 +1001,8 @@ impl DailyWorld for Daily<'_> {
                 u32::MAX
             });
         }
-        if let Some((helper, ev)) = ask_for_food(self.st, self.or, pid, at) {
+        if let Some(ev) = ask_for_food(self.st, self.or, pid, at) {
             self.events.extend(ev);
-            self.repool(pid);
-            self.repool(helper);
         }
         None
     }
@@ -1082,7 +1045,6 @@ impl DailyWorld for Daily<'_> {
         let changed = out.n > 0 || !ev.is_empty();
         self.events.extend(ev);
         if changed {
-            self.repool(pid);
             // It may have moved or hurt somebody.
             self.lead.set(None);
             // He walked a road whose ground was undecided at the minute he set out.
@@ -1206,7 +1168,6 @@ impl Daily<'_> {
     fn settle(&mut self, at: Instant) {
         for s in action::doing::settle(self.st, self.or, at) {
             self.events.extend(s.events);
-            self.repool(s.who);
             self.lead.set(None);
         }
     }
@@ -1512,14 +1473,14 @@ mod tests {
             st.people.get_mut(member).expect("p").econ.wallet.cash = Money(hers);
             for pid in ids.iter().copied() {
                 let full = pooled_econ(&st, pid).expect("econ");
-                let lean = planned_econ(&st, pid).expect("econ");
-                assert!(lean.stock.0.is_empty() && lean.dues.is_empty());
+                let lean = planned_econ(&st, pid).expect("econ").into_owned();
                 let bare = Econ {
                     stock: Default::default(),
                     dues: Vec::new(),
                     ..full.clone()
                 };
-                assert_eq!(lean, bare);
+                // Who shares no purse plans with his own as it is.
+                assert_eq!(lean, if pid == member { bare } else { full.clone() });
                 let both = if pid == member {
                     his.max(0) + hers.max(0)
                 } else {
@@ -1567,33 +1528,77 @@ mod tests {
         assert!(steps > 0);
     }
 
-    /// The purses are folded before the first turn and not for a slice without one; what changes them later comes by
-    /// `repool`.
-    #[test]
-    fn purses_are_folded_when_the_first_turn_begins() {
+    /// The energy of the sound food in a larder.
+    fn in_larder(e: &Econ) -> f64 {
+        in_store(&e.larder, false, false) + in_store(&e.larder, true, false)
+    }
+
+    /// A head and a member of one household at the end of a day nobody acted on, with food for `meals` meals; one of the
+    /// two is hurt, so that his body lives the day, and eats, when his turn begins.
+    fn table_for_two(hurt: usize, meals: f64) -> (WorldState, WorldOracles, [PersonId; 2], i64) {
         let or = oracles(false);
         let (mut st, ids) = world(27, &or);
-        let (me, pm) = (ids[0], st.now.minute().0);
-        let plan = |busy_until| Plan {
-            busy_until,
-            ..Plan::default()
-        };
+        let two = [ids[0], ids[1]];
+        for pid in two {
+            st.people.get_mut(pid).expect("p").ext.home = Some(HOME);
+        }
+        assert_eq!(crate::household::purse_head(&st, two[1]), Some(two[0]));
+        tie_the_leg(&mut st, two[hurt]);
+        let meal = crate::larder::meal_of(st.person(two[hurt]).expect("p"));
+        let head = st.people.get_mut(two[0]).expect("head");
+        let too_much = 1.0 - meals * meal / in_larder(&head.econ);
+        assert!(too_much > 0.0);
+        for lot in head.econ.larder.0.clone() {
+            (head.econ.larder).take(&lot.spec, lot.lump.kg() * too_much);
+        }
+        let evening = st.now.minute().0 + 20 * 60;
+        (st, or, two, evening)
+    }
+
+    /// His body may eat when his turn begins: he chooses by the larder as it is then, and who finds no meal in it looks at
+    /// the stall.
+    #[test]
+    fn who_ate_before_he_chose_chooses_by_what_is_left() {
+        let (mut st, or, [_, me], pm) = table_for_two(1, 1.5);
         let mut exec = NoExecutor;
+        let ids = actors(&st, None);
         let mut d = Daily::new(&mut st, &or, &mut exec, ids);
-        let mut plans = BTreeMap::from([(me, plan(pm + 1))]);
-        let rep = we_mind::step_people(&mut d, &mut plans, pm, 8, &or.mind);
-        assert_eq!((rep.turns, d.pooled.get().is_none()), (0, true));
-        d.hold(me, pm);
-        assert!(d.pooled.get().is_some());
-        let had = d.econ(me).expect("econ").wallet.cash;
-        let purse = |d: &mut Daily<'_>| {
-            let p = d.st.people.get_mut(me).expect("me");
-            p.econ.wallet.cash.0 += 11;
-        };
-        purse(&mut d);
-        assert_eq!(d.econ(me).expect("econ").wallet.cash, had);
-        d.repool(me);
-        assert_eq!(d.econ(me).expect("econ").wallet.cash.0, had.0 + 11);
+        let before = in_larder(&d.econ(me).expect("econ"));
+        assert!(d.plan_inputs(me, pm).stall.is_none(), "a meal is there");
+        assert_eq!(d.hold(me, pm), None, "he chooses now");
+        let left = in_larder(&crate::household::pooled_econ(d.st, me).expect("econ"));
+        assert!(left < before, "he ate nothing: {left} of {before}");
+        assert_eq!(in_larder(&d.econ(me).expect("econ")), left);
+        let inp = d.plan_inputs(me, pm);
+        assert!(
+            left < inp.meal_kcal && inp.stall.is_some(),
+            "{left} {inp:?}"
+        );
+    }
+
+    /// Whoever of a household eats, the other, who has his turn in the same slice, chooses by what he left.
+    #[test]
+    fn who_shares_the_larder_chooses_by_what_the_other_left() {
+        for hurt in [0, 1] {
+            let (mut st, or, two, pm) = table_for_two(hurt, 1.5);
+            let other = two[1 - hurt];
+            let mut exec = NoExecutor;
+            let ids = actors(&st, None);
+            let mut d = Daily::new(&mut st, &or, &mut exec, ids);
+            d.hold(two[hurt], pm);
+            let now = |d: &Daily<'_>| {
+                in_larder(&crate::household::pooled_econ(d.st, other).expect("econ"))
+            };
+            let left = now(&d);
+            assert_eq!(d.hold(other, pm), None, "he chooses now");
+            assert_eq!(now(&d), left, "the other has eaten nothing");
+            assert_eq!(in_larder(&d.econ(other).expect("econ")), left);
+            let inp = d.plan_inputs(other, pm);
+            assert!(
+                left < inp.meal_kcal && inp.stall.is_some(),
+                "{left} {inp:?}"
+            );
+        }
     }
 
     /// home - street - work, 600 m each under the open sky.
