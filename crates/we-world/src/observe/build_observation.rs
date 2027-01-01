@@ -199,7 +199,9 @@ impl<S: EventStore> Engine<S> {
             out.extend(self.care_draft(pid, we_sim::action::PRESS, None));
         }
         // The same healer a person without a controller goes to.
-        if let Ok(h) = we_sim::care::healer_for(&self.st, pid, self.st.now).map(|h| h.who) {
+        if let Ok(h) =
+            we_sim::care::healer_for(&self.st, &self.or, pid, pid, self.st.now).map(|h| h.who)
+        {
             let who = self.person_ref(s, pid, h).0;
             out.extend(healer(h, who));
         }
@@ -1126,8 +1128,8 @@ impl<S: EventStore> Engine<S> {
                         && we_sim::marks::held_fast(&self.st, pid, self.st.now).is_none();
                     if free {
                         for to in self.roads_out(pid, g, here) {
-                            // The door he cannot open is no way out.
-                            if self.or.barred(&self.st, pid, here, to) {
+                            // The door he knows he cannot open is no way out.
+                            if self.thinks_barred(pid, here, to) {
                                 continue;
                             }
                             let shown = EntityRef::Place(Handle(s.handle(HKey::Place(to))));

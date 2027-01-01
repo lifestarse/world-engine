@@ -20,9 +20,10 @@ use we_contracts::control::{
 use we_contracts::keys::{ControllerId, SpecKey, TopicKey, VerbKey};
 use we_contracts::perception::{Percept, PerceptSource, Senses, SpeechText};
 use we_contracts::scales::{
-    Band4, BearingKey, Breath, CostClass, EntityKind, FearState, FeltKind, GestureKind, HearLevel,
-    LightView, MoveClass, NeedKey, PainBand, PendingKind, PerceptLevel, PersonSlot, Posture,
-    SceneKind, SightLevel, SmellLevel, SoundKind, TargetKind, ThingClass, VibrationLevel, Volume,
+    Band4, BearingKey, Breath, CostClass, DoorState, EntityKind, FearState, FeltKind, GestureKind,
+    HearLevel, LightView, MoveClass, NeedKey, PainBand, PendingKind, PerceptLevel, PersonSlot,
+    Posture, SceneKind, SightLevel, SmellLevel, SoundKind, TargetKind, ThingClass, VibrationLevel,
+    Volume,
 };
 use we_contracts::scene::{move_class, move_rank};
 use we_core::id::{ActorId, CreatureId, ItemId, PersonId, PlaceId, SiteId};
@@ -636,7 +637,16 @@ impl<S: EventStore> Engine<S> {
                     .iter()
                     .find(|l| (l.a == here && l.b == to) || (l.b == here && l.a == to))
                     .and_then(|l| l.door_id);
-                let door = door_id.map(|d| self.st.marks.door_now(d));
+                // From outside a locked door looks like a shut one.
+                let door = door_id.map(|d| match self.st.marks.door_now(d) {
+                    DoorState::Locked
+                        if !we_sim::ports::has_key(&self.st, &self.or, me, d, now)
+                            && !we_sim::known::thinks_locked(&self.st, &self.or, pid, d, now) =>
+                    {
+                        DoorState::Closed
+                    }
+                    other => other,
+                });
                 let bearing = own_door.filter(|_| door_id.is_some()).and_then(|run| {
                     let x = run.scene.actors.get(&me)?;
                     let rel = stage::facing(x.pos?, run.scene.door_xy?) - x.facing.deg();

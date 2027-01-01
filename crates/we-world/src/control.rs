@@ -72,8 +72,8 @@ pub(crate) enum NoWay {
     CannotWalk,
     /// Nobody knows a road there.
     Unknown,
-    /// A door on the way is locked to him.
-    Locked,
+    /// A door on the way is locked to him. So many minutes he walked before he knew.
+    Locked(i64),
 }
 
 /// What a menu row does when chosen.

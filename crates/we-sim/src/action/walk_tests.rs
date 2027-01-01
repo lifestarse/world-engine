@@ -657,6 +657,8 @@ fn the_hurt_man_is_dressed_by_his_healer() {
         .expect("a neighbour")
         .core
         .occupation = Some("healer".to_string());
+    // There he is looked for.
+    st.people.get_mut(healer).expect("a neighbour").ext.home = Some(MARKET);
     let wound = Wound::new(WoundId(1), BodyPart::LeftArm, WoundKind::Cut, 2, 5.0, now);
     st.people
         .get_mut(me)
@@ -683,7 +685,7 @@ fn the_hurt_man_is_dressed_by_his_healer() {
         &ask,
         Some(now),
     );
-    // Refused before he sets out.
+    // He finds him senseless.
     assert_eq!(
         out.verdict.code.as_ref().map(|c| c.as_str()),
         Some("care.no_healer")

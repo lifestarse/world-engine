@@ -206,10 +206,10 @@ pub(crate) fn commute_from(
     way_home_from(st, pid, at, here)
 }
 
-/// \[NEW\] Where a request takes its actor, whoever drives him, when he sets out at `at`: to the healer for `seek_care` (the
-/// healer opens his door to who comes for care); to the shop for `buy`, else `commute_target`. Who stands in a shop or at
-/// the market buys there. In a settlement whose places have no shop he buys at home, as before. Who is held buys where he
-/// is held.
+/// \[NEW\] Where a request takes its actor, whoever drives him, when he sets out at `at`: to where he looks for the healer
+/// (`known::looks_for`) for `seek_care`, who opens his door to who comes for care; to the shop for `buy`, else
+/// `commute_target`. Who stands in a shop or at the market buys there. In a settlement whose places have no shop he buys at
+/// home, as before. Who is held buys where he is held.
 pub fn destination(
     st: &WorldState,
     or: &WorldOracles,
@@ -229,8 +229,8 @@ pub fn destination(
         if !may_walk(p) {
             return None;
         }
-        let healer = req.target.as_ref()?.actor()?;
-        return crate::agents::actor_at(st, healer, at).filter(|to| *to != here);
+        let healer = req.target.as_ref()?.actor()?.person()?;
+        return crate::known::looks_for(st, or, pid, healer, at).filter(|to| *to != here);
     }
     if !may_walk(p) || crate::law::in_custody(st, pid) {
         return None;
@@ -279,8 +279,8 @@ pub(super) fn shop_of(
 }
 
 /// \[NEW\] Can he set out for `place` at `at` ("go to place", w1 3.21.5)? Not who is under way or there already, and not by a
-/// road known to lead nowhere (infinite, `RoadOracle::road_minutes`) or through a locked door that keeps him out
-/// (`WorldOracles::barred`).
+/// road known to lead nowhere (infinite, `RoadOracle::road_minutes`) or through a door that he knows is locked to him
+/// (`known::thinks_barred`).
 pub(super) fn can_go(
     st: &WorldState,
     or: &WorldOracles,
@@ -302,7 +302,7 @@ pub(super) fn can_go(
     let Some(from) = here else {
         return Ok(());
     };
-    if or.barred(st, pid, from, place) {
+    if crate::known::thinks_barred(st, or, pid, from, place, at) {
         return Err("door.locked");
     }
     if named.is_none() && sound_minutes(st, or, pid, from, place) == Some(f64::INFINITY) {
@@ -312,7 +312,7 @@ pub(super) fn can_go(
 }
 
 /// The minutes of the road the request itself names.
-fn road_named(req: &ActionRequest) -> Result<Option<u32>, &'static str> {
+pub(super) fn road_named(req: &ActionRequest) -> Result<Option<u32>, &'static str> {
     optional_arg(req, "road_min", "args.road_min", |v| {
         v.as_u64().and_then(|m| u32::try_from(m).ok())
     })

@@ -172,7 +172,26 @@ pub fn run_after_road(
 ) -> (Outcome, Vec<SimEvent>) {
     let start = at.unwrap_or_else(|| start_of(st, req));
     st.at_moment(start, |st| {
-        run_at(st, or, exec, req, start, road_min, begins)
+        let (out, ev) = run_at(st, or, exec, req, start, road_min, begins);
+        // He remembers who could do nothing for him.
+        if let (SEEK_CARE, 0, Some(pid), Some(h)) = (
+            req.verb.as_str(),
+            out.n,
+            req.actor.person(),
+            person_of(req.target.as_ref().and_then(|t| t.actor())),
+        ) {
+            use crate::care::NoCare::{NoBandage, NoHealer};
+            let said = [&out.verdict.reason, &out.verdict.code];
+            let why = [NoBandage.code(), NoHealer.code()].into_iter().find(|c| {
+                said.iter()
+                    .any(|x| x.as_ref().is_some_and(|x| x.as_str() == *c))
+            });
+            let why = why.filter(|_| crate::contacts::together(st, pid, h, start));
+            if let Some(why) = why {
+                crate::known::sent_away(st, pid, h, why, start);
+            }
+        }
+        (out, ev)
     })
 }
 
@@ -230,6 +249,25 @@ fn run_at(
         told.extend(lived);
         return (Outcome::refused(0, no), told);
     }
+    // Then his feet: what he could not know stops him on the way or at its end, and the act is not begun.
+    let road = Span::minutes(i64::from(road_min));
+    let ev = match sets_out(st, or, &asked, road) {
+        Ok(ev) => ev,
+        Err((no, minutes, ev)) => {
+            let mut out = Outcome::refused(0, no);
+            out.cost.minutes = minutes;
+            return (
+                out,
+                species_gap.into_iter().chain(lived).chain(ev).collect(),
+            );
+        }
+    };
+    if to.is_some() && entry.handler == Handler::SeekCare {
+        // He stands before the healer now, and is judged by what both see.
+        let (out, mut events) = run_at(st, or, exec, req, start, road_min, begins);
+        events.extend(species_gap.into_iter().chain(lived).chain(ev));
+        return (out, events);
+    }
     let (out, mut events) = carry_out(
         st,
         or,
@@ -240,7 +278,7 @@ fn run_at(
             entry,
             judged: j,
             verdict,
-            road: Span::minutes(i64::from(road_min)),
+            road,
             begins,
             to,
             answer: said,
@@ -250,6 +288,95 @@ fn run_at(
     // The action stays the first event.
     events.extend(lived);
     (out, events)
+}
+
+/// \[NEW\] Why his way came to nothing, the minutes he walked, and what the world writes of it.
+type Stopped = (Verdict, u32, Vec<SimEvent>);
+
+/// \[NEW\] What he who may begin learns only by going: a locked door nobody told him of stops him before it, and the healer
+/// is not where he looked for him. `road`: he left so much before the start. Of the walks only that to a healer is done
+/// here; of the others he has the whole road yet.
+fn sets_out(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    a: &Asked<'_>,
+    road: Span,
+) -> Result<Vec<SimEvent>, Stopped> {
+    let (pid, start) = (a.pid, a.judged.start);
+    let to = match (a.entry.handler, &a.req.target, a.to) {
+        (Handler::GoPlace, Some(TargetRef::Place(to)), _) => Some(*to),
+        (Handler::Flee, ..) => flee_target(st, or, pid, start),
+        (_, _, to) => to,
+    };
+    let Some((to, here)) = to.zip(crate::agents::where_at(st, pid, start)) else {
+        return Ok(Vec::new());
+    };
+    if let (Handler::SeekCare, Some(h)) = (a.entry.handler, a.target()) {
+        let (walked, ev) = walk_to_healer(st, or, pid, h, to, (road, start));
+        if crate::known::comes_for(st, pid, h, to, start) {
+            return Ok(ev);
+        }
+        let no = RefusalCode::Care(crate::care::NoCare::NoHealer).verdict();
+        return Err((no, walked, ev));
+    }
+    let Some(shut) = crate::known::shut_on(st, or, pid, here, to) else {
+        return Ok(Vec::new());
+    };
+    // A walk that is the act itself begins now, one before an act is over by now.
+    let (left, minutes) = if a.to.is_some() {
+        (start.saturating_add(Span(-road.0)), road.as_minutes_ceil())
+    } else {
+        let named = road_named(a.req).ok().flatten();
+        let whole = || crate::agents::road_between(st, or, pid, here, to, start);
+        (start, named.unwrap_or_else(whole).into())
+    };
+    let (walked, ev) = stops_before(st, or, pid, &shut, left, minutes);
+    let why = handler_refusal(&a.req.verb, CodeKey::new("door.locked").ok());
+    Err((why, walked, ev))
+}
+
+/// \[NEW\] He walks up to the locked door, having left at `left` for a road of `road` minutes, and tries it. Gives the
+/// minutes he walked.
+fn stops_before(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    shut: &crate::known::Shut,
+    left: Instant,
+    road: i64,
+) -> (u32, Vec<SimEvent>) {
+    let walked = Span::minutes(shut.minutes(road));
+    let at = left.saturating_add(walked);
+    let goes = crate::agents::where_at(st, pid, left) != Some(shut.before);
+    let ev = goes.then(|| walk_to(st, or, pid, shut.before, walked, at));
+    crate::known::comes_to(st, pid, shut, at);
+    (
+        walked.as_minutes_ceil() as u32,
+        ev.into_iter().flatten().collect(),
+    )
+}
+
+/// \[NEW\] `pid` goes to `to`, where he looks for the healer `h`, and is there at `there`, having left `road` before. The healer
+/// opens to him; where he is not at home a locked door stays shut. Gives the minutes he walked; whether he finds him says
+/// `known::comes_for`.
+pub(crate) fn walk_to_healer(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    h: PersonId,
+    to: PlaceId,
+    (road, there): (Span, Instant),
+) -> (u32, Vec<SimEvent>) {
+    let left = there.saturating_add(Span(-road.0));
+    let in_ = crate::agents::where_at(st, h, there) == Some(to);
+    let here = crate::agents::where_at(st, pid, left).filter(|_| !in_);
+    match here.and_then(|here| crate::known::shut_on(st, or, pid, here, to)) {
+        Some(shut) => stops_before(st, or, pid, &shut, left, road.as_minutes_ceil()),
+        None => (
+            road.as_minutes_ceil() as u32,
+            walk_to(st, or, pid, to, road, there),
+        ),
+    }
 }
 
 /// \[NEW\] `pid` is at `to` at `there`, having left `road` earlier: the walk before an act. He has walked it, whatever comes

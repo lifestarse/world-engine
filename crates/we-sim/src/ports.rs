@@ -84,16 +84,19 @@ fn gesture_of(call: &PortCall<'_>) -> GestureKind {
     }
 }
 
-/// \[NEW\] Has `me` a key of `d`: the thing on him, or by the place graph (who lives or works there).
+/// \[NEW\] Has `me` a key of `d`: the thing on him, or as who lives or works there, by the place graph or since it was
+/// drawn.
 pub fn holds_key(st: &WorldState, or: &WorldOracles, me: ActorId, d: DoorId) -> bool {
     let holder = || {
-        let site = st.people.get(me.person()?)?.core.site;
+        let p = st.people.get(me.person()?)?;
+        let job = p.econ.job.as_ref().and_then(|j| j.place);
+        let his = [p.ext.home, job].into_iter().flatten();
+        let by_graph = |g: &we_contracts::space::PlaceGraph| {
+            g.door(d).is_ok_and(|d| d.key_holders.contains(&me))
+        };
         Some(
-            or.place_graph(site)?
-                .door(d)
-                .ok()?
-                .key_holders
-                .contains(&me),
+            his.into_iter().any(|x| crate::marks::door_of(x) == d)
+                || or.place_graph(p.core.site).is_some_and(by_graph),
         )
     };
     st.items.keys_of(me).contains(&d) || holder().unwrap_or(false)

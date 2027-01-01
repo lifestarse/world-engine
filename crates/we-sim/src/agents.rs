@@ -461,6 +461,25 @@ pub fn people_at(st: &WorldState, place: PlaceId, at: Instant) -> Vec<PersonId> 
         .collect()
 }
 
+/// \[NEW\] The workplace of a person whose hours of work these are, and where he is else: under his roof, or in the street.
+pub(crate) fn by_hours(
+    st: &WorldState,
+    pid: PersonId,
+    at: Instant,
+) -> Option<(Option<PlaceId>, PlaceId)> {
+    let p = st.people.get(pid)?;
+    let lt = st.clock_of(pid).local(at);
+    let work = p
+        .econ
+        .job
+        .as_ref()
+        .filter(|j| we_mind::person::work::on_shift(j, lt.minute, lt.day_minutes))
+        .and_then(|j| j.place)
+        .filter(|w| !crate::hazards::place_ruined(st, p.core.site, *w));
+    let home = action::roof_of(st, pid, at).unwrap_or_else(|| street_of(st, p.core.site));
+    Some((work, home))
+}
+
 /// \[NEW\] Where his schedule has a person at `at`: at work inside a shift, else under his roof, else in the street. Who
 /// cannot walk is brought home by the people he lives with. None = he is not free to go: dead, in a scene, a squad or
 /// custody, held fast, on a journey, still at an act, or he cannot walk and nobody brings him.
@@ -485,18 +504,11 @@ pub fn by_schedule(
     let fit = |to: PlaceId| {
         here == Some(to) || (conscious(p) && !action::cannot_walk(st, or, pid, to, at))
     };
-    let lt = st.clock_of(pid).local(at);
-    let work = p
-        .econ
-        .job
-        .as_ref()
-        .filter(|j| we_mind::person::work::on_shift(j, lt.minute, lt.day_minutes))
-        .and_then(|j| j.place)
-        .filter(|w| !crate::hazards::place_ruined(st, p.core.site, *w) && fit(*w));
+    let (work, home) = by_hours(st, pid, at)?;
+    let work = work.filter(|w| fit(*w));
     if work.is_some() {
         return work;
     }
-    let home = action::roof_of(st, pid, at).unwrap_or_else(|| street_of(st, p.core.site));
     if fit(home) {
         return Some(home);
     }
@@ -738,7 +750,7 @@ pub(crate) fn agent_view(
         healer: if body.wound == WoundNeed::None {
             None
         } else {
-            care::healer_for(st, pid, at)
+            care::healer_for(st, or, pid, pid, at)
                 .ok()
                 .filter(|h| {
                     // Who is driven from outside and knows of it already is not asked again and again.
@@ -913,6 +925,7 @@ impl DailyWorld for Daily<'_> {
     /// stands still while the turns run.
     fn hold(&mut self, pid: PersonId, pm: i64) -> Option<u32> {
         let at = Instant::at_minute(pm);
+        crate::known::looks(self.st, pid, at);
         self.st.worked = Some(at);
         let driven = self.st.people.get(pid)?.control != ControlKind::Npc;
         if !driven {
@@ -1069,7 +1082,12 @@ impl DailyWorld for Daily<'_> {
             }
         }
         if let (true, Some((healer, patient, _))) = (out.done, errand) {
-            self.tell_healer(healer, patient, at + i64::from(out.cost.minutes));
+            self.tell_healer(pid, healer, patient, at + i64::from(out.cost.minutes));
+        }
+        if !out.done && walked > 0 && walked < road {
+            // He stands before a locked door and decides anew there.
+            let came = at - i64::from(road) + i64::from(walked);
+            self.pulled.push((pid, came));
         }
         spent_on(&out, walked)
     }
@@ -1089,7 +1107,7 @@ fn spent_on(out: &we_contracts::actions::Outcome, walked: u32) -> Result<u32, St
 /// \[NEW\] `action::run` for `pid`, who walks `road` minutes and arrives at minute `at`: the one way of the queue and of who
 /// is driven from outside. Also the minutes he walked: none when he was refused before he set out. Before an act of care
 /// both bodies live up to its minute, so there he sets out by what he knows then, and what became of him and of the other
-/// on the way he learns when he is there.
+/// on the way, and whether the healer is there at all, he learns when he comes.
 fn go_and_act(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -1100,25 +1118,30 @@ fn go_and_act(
     road: u32,
 ) -> (we_contracts::actions::Outcome, Vec<SimEvent>, u32) {
     let v = req.verb.as_str();
-    let mut events = Vec::new();
+    let (mut events, mut walked) = (Vec::new(), 0);
     let there = Instant::at_minute(at);
     // A dressing works from now on, not for the time his body has not lived yet.
     let aid = |e: &action::CatalogEntry| matches!(e.handler, action::Handler::Port("aid", _));
     let cares = v == action::SEEK_CARE || action::entry(v).is_some_and(aid);
     if cares {
-        if road > 0 {
-            let leaves = Instant::at_minute(at - i64::from(road));
+        let leaves = Instant::at_minute(at - i64::from(road));
+        let to = action::destination(st, or, pid, req, leaves);
+        if to.is_some() || road > 0 {
             let may = action::may_begin(st, or, exec, req, leaves);
             if !may.ok {
                 let no = we_contracts::actions::Outcome::refused(0, may);
                 return (no, events, 0);
             }
-            if let Some(to) = action::destination(st, or, pid, req, leaves) {
-                let road = Span::minutes(i64::from(road));
-                events.extend(action::walk_to(st, or, pid, to, road, there));
-            }
         }
-        for who in [pid, person_of(req).unwrap_or(pid)] {
+        let goal = person_of(req).zip(to);
+        if let Some((h, to)) = goal {
+            let way = (Span::minutes(i64::from(road)), there);
+            let (m, ev) = action::walk_to_healer(st, or, pid, h, to, way);
+            events.extend(ev);
+            walked = m;
+        }
+        let other = person_of(req).filter(|o| crate::contacts::together(st, pid, *o, there));
+        for who in [pid, other.unwrap_or(pid)] {
             events.extend(crate::daily::catch_up_person(st, or, who, there));
         }
         if road > 0 && !crate::contacts::conscious(st, pid) {
@@ -1127,11 +1150,23 @@ fn go_and_act(
             if let Some(place) = where_at(st, pid, last) {
                 (st.whereabouts).relocate(ActorId::Person(pid), place, None, there);
             }
+        } else if let Some((h, to)) = goal {
+            let found = crate::known::comes_for(st, pid, h, to, there);
+            if !found {
+                let no = action::RefusalCode::Care(care::NoCare::NoHealer).verdict();
+                let out = we_contracts::actions::Outcome::refused(0, no);
+                return (out, events, walked);
+            }
         }
     }
-    let (out, ev) = action::run_after_road(st, or, exec, req, Some(there), road, true);
+    let (mut out, ev) = action::run_after_road(st, or, exec, req, Some(there), road, true);
     events.extend(ev);
-    let walked = if out.n > 0 || cares { road } else { 0 };
+    if out.n > 0 {
+        walked = road;
+    } else if !cares && road > 0 {
+        // He came as far as a locked door.
+        walked = std::mem::take(&mut out.cost.minutes);
+    }
     (out, events, walked)
 }
 
@@ -1262,17 +1297,24 @@ impl Daily<'_> {
         if !b.vit.conscious() && b.pressed().is_empty() {
             return None;
         }
-        let healer = care::healer_for(self.st, patient, at).ok()?;
+        let healer = care::healer_for(self.st, self.or, pid, patient, at).ok()?;
         let there = healer.place.filter(|p| *p != place)?;
         let knows = self.st.people.get(healer.who)?.mind.alarm.who == Some(patient);
         // One who sleeps is woken by the messenger.
         (!knows && care::would_heed(self.st, self.or, healer.who, patient, at))
             .then_some((healer.who, patient, there))
     }
-    /// \[NEW\] The messenger stands before the healer at personal minute `pm`, wakes him if he sleeps and tells him who
-    /// bleeds and where.
-    fn tell_healer(&mut self, healer: PersonId, patient: PersonId, pm: i64) {
+    /// \[NEW\] The messenger `by` stands before the healer at personal minute `pm`, if he finds him, wakes him if he sleeps
+    /// and tells him who bleeds and where.
+    fn tell_healer(&mut self, by: PersonId, healer: PersonId, patient: PersonId, pm: i64) {
         let at = Instant::at_minute(pm);
+        // He went where he thought the healer was.
+        let Some(here) = where_at(self.st, by, at) else {
+            return;
+        };
+        if !crate::known::comes_for(self.st, by, healer, here, at) {
+            return;
+        }
         let Some(place) = where_at(self.st, patient, at) else {
             return;
         };
@@ -1381,6 +1423,7 @@ pub fn run_npcs(
         if rep.turns < limit {
             w.settle(clock);
         }
+        crate::known::all_look(w.st, clock);
         (rep.turns, w.events)
     });
     for (id, plan) in plans {
@@ -2832,7 +2875,7 @@ mod wspec06_tests {
                     Some("healer".to_string());
             }
             assert_eq!(
-                care::healer_for(&st, me, now).ok().map(|h| h.who),
+                care::healer_for(&st, &or, me, me, now).ok().map(|h| h.who),
                 healer.then_some(other)
             );
             assert_eq!(
@@ -2857,7 +2900,7 @@ mod wspec06_tests {
     }
 
     /// Who sets out and then cannot do what he went for has gone: the minutes are over, and he is where his feet had carried
-    /// him. What he could know before, he does not set out for.
+    /// him. That the healer bleeds himself he sees when he is there, and does not go to him again at once.
     #[test]
     fn a_way_gone_for_nothing_is_gone() {
         for (bleeds, healer_bleeds) in [(2000.0, false), (0.0, true)] {
@@ -2870,7 +2913,7 @@ mod wspec06_tests {
             st.people.get_mut(healer).expect("healer").core.occupation = Some("healer".to_string());
             cut(&mut st, me, 2, bleeds);
             if healer_bleeds {
-                cut(&mut st, healer, 2, 20.0);
+                cut(&mut st, healer, 2, 60.0);
             }
             let mut ask = crate::tests::req(me, action::SEEK_CARE);
             ask.target = Some(TargetRef::Actor(ActorId::Person(healer)));
@@ -2884,8 +2927,19 @@ mod wspec06_tests {
             let lived = st.person(me).expect("me").body.as_ref().map(|b| b.t_s);
             let is_at = where_at(&st, me, Instant::at_minute(there));
             if healer_bleeds {
-                assert!(took.is_err(), "{took:?}");
-                assert_eq!((is_at, lived), (Some(HOME), Some(0.0)));
+                assert_eq!(
+                    (took, is_at),
+                    (Ok(0), Some(WORK)),
+                    "the queue adds the road"
+                );
+                assert_eq!(st.act.n, 0);
+                st.whereabouts
+                    .relocate(ActorId::Person(me), HOME, None, Instant::at_minute(there));
+                let mind = |h: i64| {
+                    let at = Instant::at_minute(there).saturating_add(Span::hours(h));
+                    care::healer_for(&st, &or, me, me, at).ok().map(|h| h.who)
+                };
+                assert_eq!((mind(1), mind(24)), (None, Some(healer)));
             } else {
                 assert_eq!(took, Ok(0), "the queue adds the road");
                 let senseless = !crate::contacts::conscious(&st, me);

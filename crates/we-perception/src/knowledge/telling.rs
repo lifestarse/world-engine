@@ -184,11 +184,21 @@ pub fn from_utterance(
         let Some(key) = target_key(fact, &u.speaker.known_as) else {
             continue;
         };
-        let lr = Learn::new(key.clone(), value.clone(), now)
+        let mut lr = Learn::new(key.clone(), value.clone(), now)
             .with_source(src)
             .with_from(from.clone())
             .with_conf(conf)
             .with_imp(imp);
+        // He tells since when he knows it, where it is so only for a while.
+        lr.as_of = (u.speaker.actor)
+            .and_then(|sa| l.belief(sa, fact, now))
+            .and_then(|b| b.record.as_of);
+        if let Some(seen) = lr.as_of {
+            let Some(replaced) = l.replaces(listener, &key, seen, now) else {
+                continue;
+            };
+            lr.supersedes = replaced;
+        }
         if skip_dead(l.learn(listener, lr))?.is_some() {
             out.push(key);
         }

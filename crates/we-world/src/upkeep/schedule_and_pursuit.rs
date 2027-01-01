@@ -94,7 +94,7 @@ impl<S: EventStore> Engine<S> {
                 continue;
             };
             let there = matches!(self.go_road(pid, work, at), RoadTime::Minutes(_));
-            if there && !self.or.barred(&self.st, pid, run.spec.place, work) {
+            if there && !self.thinks_barred(pid, run.spec.place, work) {
                 out.push((a, work));
             }
         }

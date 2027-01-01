@@ -20,8 +20,9 @@ const YARD: PlaceId = PlaceId(93);
 
 /// No way leads there.
 const ISLAND: PlaceId = PlaceId(94);
+const SHOP: PlaceId = PlaceId(95);
 
-/// A home and a yard on one street.
+/// A home, a shop and a yard on one street.
 fn town() -> GraphRoads {
     let link = |a, b, kind, door_id| Link {
         a,
@@ -30,7 +31,7 @@ fn town() -> GraphRoads {
         length_m: Some(100.0),
         door_id,
     };
-    let door = Some(crate::marks::door_of(HOME));
+    let door = |p| Some(crate::marks::door_of(p));
     let graph = PlaceGraph {
         seed: we_core::id::WorldSeed(1),
         settlement: site_a(),
@@ -39,9 +40,11 @@ fn town() -> GraphRoads {
             spot(STREET, PlaceKind::Street, Light::Outdoor),
             spot(YARD, PlaceKind::Street, Light::Outdoor),
             spot(ISLAND, PlaceKind::Street, Light::Outdoor),
+            spot(SHOP, PlaceKind::Shop, Light::Indoor),
         ],
         links: vec![
-            link(STREET, HOME, LinkKind::Door, door),
+            link(STREET, HOME, LinkKind::Door, door(HOME)),
+            link(STREET, SHOP, LinkKind::Door, door(SHOP)),
             link(STREET, YARD, LinkKind::Street, None),
         ],
         doors: Vec::new(),
@@ -96,9 +99,11 @@ const CASES: &[Case] = &[
     }),
     ("locked out", |st, or, [me, _]| {
         stand(st, or, me, YARD);
-        let (door, to) = (crate::marks::door_of(HOME), DoorState::Locked);
-        let now = st.now;
-        apply_effects(st, or, &[Effect::Door { door, to }], None, now).expect("door");
+        // To his home he has the key.
+        for door in [HOME, SHOP].map(crate::marks::door_of) {
+            let (now, to) = (st.now, DoorState::Locked);
+            apply_effects(st, or, &[Effect::Door { door, to }], None, now).expect("door");
+        }
     }),
     ("apart", |st, or, [me, _]| stand(st, or, me, YARD)),
     ("hurt", |st, _, [me, _]| {
@@ -183,7 +188,7 @@ fn asks(st: &WorldState, [me, you]: [PersonId; 2]) -> Vec<ActionRequest> {
     let other = ActorId::Person(you);
     let thing = st.items.on(ActorId::Person(me)).first().map(|i| i.id);
     let mut about = vec![None, Some(TargetRef::Actor(other))];
-    about.extend([HOME, STREET, YARD, ISLAND].map(|p| Some(TargetRef::Place(p))));
+    about.extend([HOME, STREET, YARD, ISLAND, SHOP].map(|p| Some(TargetRef::Place(p))));
     about.push(Some(TargetRef::Door(crate::marks::door_of(HOME))));
     about.extend(thing.map(|i| Some(TargetRef::Item(i))));
     let mut out = Vec::new();
@@ -211,7 +216,7 @@ fn asks(st: &WorldState, [me, you]: [PersonId; 2]) -> Vec<ActionRequest> {
 #[test]
 fn who_is_allowed_an_act_does_it() {
     let (start, or, two) = two();
-    let (mut asked, mut done) = (0, 0);
+    let (mut asked, mut done, mut learnt) = (0, 0, 0);
     let mut faults: BTreeMap<String, u32> = BTreeMap::new();
     for (name, set) in CASES {
         let mut st = start.clone();
@@ -222,12 +227,24 @@ fn who_is_allowed_an_act_does_it() {
             let (out, _) =
                 run_after_road(&mut then, &or, &mut LocalExecutor, &r, Some(now), 0, true);
             let moved = then.whereabouts.bound_for(r.actor) != st.whereabouts.bound_for(r.actor);
+            let why = out.verdict.reason.as_ref().map_or("", |c| c.as_str());
+            // Nobody told him of the door: he goes there once, and not again at once.
+            if moved && out.n == 0 && why == "door.locked" {
+                let stands = then.whereabouts.bound_for(r.actor);
+                let soon = now.saturating_add(Span::minutes(30));
+                let mut exec = LocalExecutor;
+                let (again, _) = run_after_road(&mut then, &or, &mut exec, &r, Some(soon), 0, true);
+                let stays = then.whereabouts.bound_for(r.actor) == stands;
+                assert!(!again.done && again.n == 0 && stays, "{name}: {r:?}");
+                then = st.clone();
+                learnt += 1;
+                continue;
+            }
             if out.n > 0 || moved {
                 then = st.clone();
             }
             asked += 1;
             done += u32::from(out.done);
-            let why = out.verdict.reason.as_ref().map_or("", |c| c.as_str());
             // What a search finds nobody knows before, nor what somebody else says to it.
             let asks = refuse_reason(&out.verdict) == Ok(Some(RefuseReason::OtherRefused));
             if out.done || why == "search.nothing" || asks {
@@ -240,7 +257,10 @@ fn who_is_allowed_an_act_does_it() {
             }
         }
     }
-    assert!(asked > 10_000 && done > 1000, "{asked} {done}");
+    assert!(
+        asked > 10_000 && done > 1000 && learnt > 0,
+        "{asked} {done} {learnt}"
+    );
     assert!(faults.is_empty(), "{} sorts: {faults:#?}", faults.len());
 }
 

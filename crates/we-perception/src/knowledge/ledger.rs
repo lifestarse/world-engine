@@ -106,6 +106,10 @@ pub struct Record {
     pub repeats: Vec<Instant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supersedes: Option<RecordId>,
+    /// \[NEW\] When whoever saw it last saw it so, of a thing that is so only for a while (a locked door): hearsay keeps
+    /// it, and the later sight wins over the earlier. None = nobody asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<Instant>,
     /// Index layer (s08 3.2.5 cold store): set by `forget_tick`, never changes an answer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cold: bool,
@@ -182,6 +186,8 @@ pub struct Learn {
     pub alts: Option<Vec<Value>>,
     pub gist: Option<Value>,
     pub supersedes: Option<RecordId>,
+    /// \[NEW\] `Record::as_of`.
+    pub as_of: Option<Instant>,
 }
 
 impl Learn {
@@ -198,7 +204,13 @@ impl Learn {
             alts: None,
             gist: None,
             supersedes: None,
+            as_of: None,
         }
+    }
+    /// \[NEW\] Somebody saw it so at `seen`, and it may have changed since.
+    pub fn with_as_of(mut self, seen: Instant) -> Learn {
+        self.as_of = Some(seen);
+        self
     }
     pub fn with_source(mut self, s: MemorySource) -> Learn {
         self.source = s;
@@ -231,6 +243,13 @@ impl Learn {
     pub fn with_supersedes(mut self, r: RecordId) -> Learn {
         self.supersedes = Some(r);
         self
+    }
+}
+
+impl Belief {
+    /// \[NEW\] As of when he knows it: when it was seen so, else when he learnt it.
+    pub fn as_of(&self) -> Instant {
+        self.record.as_of.unwrap_or(self.record.t)
     }
 }
 

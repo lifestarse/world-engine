@@ -124,9 +124,17 @@ fn pass_items(
         {
             continue;
         }
-        if l.can_assert(m.hearer, key.as_str(), Some(&item.item.value), now) == Verdict::Ok {
+        // Of what is so only for a while the hearer takes the later sight, his own or that of somebody else.
+        let seen = item.belief.record.as_of;
+        let replaced = match seen {
+            Some(t) => l.replaces(m.hearer, &key, t, now),
+            None => Some(None).filter(|_| {
+                l.can_assert(m.hearer, key.as_str(), Some(&item.item.value), now) != Verdict::Ok
+            }),
+        };
+        let Some(replaced) = replaced else {
             continue;
-        }
+        };
         if cfg
             .secret_prefixes
             .iter()
@@ -172,11 +180,12 @@ fn pass_items(
         } else {
             math::round_to(place, 6)
         };
-        let lr = Learn::new(key.clone(), value, now)
+        let mut lr = Learn::new(key.clone(), value, now)
             .with_source(MemorySource::Heard)
             .with_from(from)
             .with_conf(conf)
             .with_imp(imp);
+        (lr.as_of, lr.supersedes) = (seen, replaced);
         match l.learn(m.hearer, lr) {
             Ok(_) => {
                 passed.push(key);

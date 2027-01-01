@@ -628,7 +628,7 @@ pub(super) fn facts_of(
         let h = person_of(req.target.as_ref().and_then(|t| t.actor()));
         f.trip = h
             .ok_or(crate::care::NoCare::NoHealer)
-            .and_then(|h| crate::care::healer(st, h, pid, start))
+            .and_then(|h| crate::care::healer_in_mind(st, or, pid, h, pid, start))
             .err()
             .map(RefusalCode::Care);
         f.impossible |= destination(st, or, pid, req, start)

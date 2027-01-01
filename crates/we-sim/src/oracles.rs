@@ -13,11 +13,11 @@ use we_contracts::larder::Lot;
 use we_contracts::laws::{LawSet, Laws};
 use we_contracts::lump::{Lump, Stuff};
 use we_contracts::polity::{NearSite, SiteReason, SocietyFault, SpaceLore};
-use we_contracts::scales::{DoorState, LinkKind, PlaceKind, PlaceMedium, Sex};
+use we_contracts::scales::{LinkKind, PlaceKind, PlaceMedium, Sex};
 use we_contracts::space::{Address, Place, PlaceGraph};
 use we_contracts::world::SpeciesCount;
 use we_contracts::world_acts::LevyWay;
-use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
+use we_core::id::{PersonId, PlaceId, SiteId};
 use we_core::time::{Instant, Span};
 use we_hazards::local::DayHours;
 use we_society::civ::crafts::Lore;
@@ -905,29 +905,6 @@ impl WorldOracles {
         }
     }
 
-    /// \[NEW\] Does a locked door on the way from `from` to `to` keep `who` out? Going out of a place its bolt is opened
-    /// from inside; going in needs a key. A closed door that is not locked is opened and shut again on the way (seconds,
-    /// below the whole minutes of a road) and keeps its state.
-    pub fn barred(&self, st: &WorldState, who: PersonId, from: PlaceId, to: PlaceId) -> bool {
-        let Some(g) = st
-            .people
-            .get(who)
-            .and_then(|p| self.place_graph(p.core.site))
-        else {
-            return false;
-        };
-        let r = we_space::route::route(g, from, to, &Default::default());
-        // `r.places[k]` is where link k starts.
-        r.ok && r.links.iter().zip(&r.places).any(|(i, here)| {
-            let Some(d) = g.links[*i].door_id else {
-                return false;
-            };
-            st.marks.door_now(d) == DoorState::Locked
-                && crate::marks::door_of(*here) != d
-                && !crate::ports::holds_key(st, self, ActorId::Person(who), d)
-        })
-    }
-
     /// \[NEW\] `road_minutes` that tells a person who cannot walk the road from a road nobody knows: the
     /// first stays where he is, the second costs no known time (w1 3.14).
     pub fn road_time(
@@ -985,9 +962,9 @@ mod tests {
     use super::*;
     use crate::tests::{oracles, site_a, site_b, spot, world};
     use we_contracts::effect::{Effect, Location};
-    use we_contracts::scales::{Light, PlaceKind, Posture, Surface};
+    use we_contracts::scales::{DoorState, Light, PlaceKind, Posture, Surface};
     use we_contracts::space::Link;
-    use we_core::id::WorldSeed;
+    use we_core::id::{ActorId, WorldSeed};
     use we_mind::agency::schedule::Role;
 
     const HOME: PlaceId = PlaceId(1);
@@ -1184,9 +1161,10 @@ mod tests {
                 now,
             )
             .expect("door");
-            assert_eq!(or.barred(&st, me, STREET, HOME), inward, "{state:?}: in");
-            assert!(!or.barred(&st, me, HOME, STREET), "{state:?}: out");
-            assert!(!or.barred(&st, me, STREET, MARKET), "{state:?}: past it");
+            let barred = |a, b| crate::known::shut_on(&st, &or, me, a, b).is_some();
+            assert_eq!(barred(STREET, HOME), inward, "{state:?}: in");
+            assert!(!barred(HOME, STREET), "{state:?}: out");
+            assert!(!barred(STREET, MARKET), "{state:?}: past it");
         }
     }
 

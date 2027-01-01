@@ -152,6 +152,7 @@ impl Ledger {
             rehearsals: Vec::new(),
             repeats: Vec::new(),
             supersedes: l.supersedes,
+            as_of: l.as_of,
             cold: false,
             holds: Holds::default(),
         };
@@ -191,6 +192,7 @@ impl Ledger {
                 && r.supersedes.is_none()
                 && r.because.is_empty()
                 && r.from == l.from
+                && r.as_of == l.as_of
         };
         let bucket = self.minds.get_mut(&a)?.records.get_mut(&l.fact)?;
         if !bucket.iter().any(&member) {
@@ -270,6 +272,7 @@ impl Ledger {
                 rehearsals: explicit.iter().copied().filter(|x| *x > t).collect(),
                 repeats: Vec::new(),
                 supersedes: None,
+                as_of: l.as_of,
                 cold: false,
                 holds: Holds::default(),
             }
@@ -458,6 +461,21 @@ impl Ledger {
     /// Engine-side belief (s08 3.2.4).
     pub fn belief(&self, a: ActorId, fact: &FactId, t: Instant) -> Option<Belief> {
         self.mind(a)?.belief(fact, t)
+    }
+
+    /// \[NEW\] What he knows of a thing that is so only for a while and is told of as of `seen`: the record the later
+    /// sight replaces, if he has one. None = he knows it as late or later himself.
+    pub(crate) fn replaces(
+        &self,
+        a: ActorId,
+        fact: &FactId,
+        seen: Instant,
+        now: Instant,
+    ) -> Option<Option<RecordId>> {
+        match self.belief(a, fact, now) {
+            Some(b) if b.as_of() >= seen => None,
+            held => Some(held.map(|b| b.record.id)),
+        }
     }
 
     /// Every belief of an actor at t, by fact.
@@ -678,7 +696,7 @@ pub(super) fn record_id(
     gist: &Option<Value>,
 ) -> RecordId {
     let j = |x: &dyn erased::Ser| x.json();
-    let parts: Vec<serde_json::Value> = vec![
+    let mut parts: Vec<serde_json::Value> = vec![
         j(&a),
         j(&l.fact),
         value.to_json(),
@@ -696,6 +714,7 @@ pub(super) fn record_id(
             .unwrap_or(serde_json::Value::Null),
         j(&l.supersedes),
     ];
+    parts.extend(l.as_of.as_ref().map(|t| j(t)));
     let bytes = we_core::canon::to_canon_bytes(&parts).unwrap_or_default();
     RecordId(we_core::canon::hash128(&bytes).hex()[..20].to_string())
 }

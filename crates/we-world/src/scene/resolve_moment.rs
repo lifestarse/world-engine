@@ -1860,7 +1860,7 @@ impl<S: EventStore> Engine<S> {
             Ok(_) => None,
             Err(NoWay::CannotWalk) => Some(LEGS),
             Err(NoWay::Unknown) => Some(("exit.no_road", RefuseReason::PlaceNoRoad)),
-            Err(NoWay::Locked) => Some(("exit.locked", RefuseReason::PlaceLocked)),
+            Err(NoWay::Locked(_)) => Some(("exit.locked", RefuseReason::PlaceLocked)),
         }
     }
 

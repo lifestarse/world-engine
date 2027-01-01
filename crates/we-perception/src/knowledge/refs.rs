@@ -156,8 +156,9 @@ pub enum PortProvenance {
 
 /// Prefixes of private bookkeeping facts never retold (s08 3.8).
 pub const PRIVATE_PREFIXES: [&str; 2] = ["told.", "seen_by."];
-/// Prefixes of facts that already carry a perspective (s08 3.8).
-pub const FOREIGN_PREFIXES: [&str; 3] = ["about.", "heard.", "read."];
+/// Prefixes of facts that already carry a perspective (s08 3.8) or name what they are about: a place is the same for
+/// whoever tells of it.
+pub const FOREIGN_PREFIXES: [&str; 4] = ["about.", "heard.", "read.", "place."];
 
 /// Key under which a hearer stores a teller's fact (s08 3.8 `target_key`; also used by telling,
 /// which fixes bug B2): private keys are not passed; foreign keys are kept; anything else becomes

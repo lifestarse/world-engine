@@ -171,7 +171,7 @@ impl<S: EventStore> Engine<S> {
             }
             RoadTime::Minutes(m) => {
                 let here = self.place_of(person).map(|(_, here)| here);
-                if here.is_some_and(|here| self.or.barred(&self.st, person, here, to)) {
+                if here.is_some_and(|here| self.thinks_barred(person, here, to)) {
                     return Err(RefuseReason::PlaceLocked);
                 }
                 Ok((m.ceil() as i64).max(1))

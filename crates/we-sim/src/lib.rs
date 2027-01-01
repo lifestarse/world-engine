@@ -18,6 +18,7 @@
 //! * `home_goods`: the things of a home and its pile of wood; `wares`: what the trades make and the shop sells.
 //! * `illness`: first cases, contagion and foul water; `species`: the species of a settlement and the draw among them.
 //! * `care`: who heals, helps, presses, dresses, is woken for it and cries for it, in every mode of the world.
+//! * `known`: what people know of the doors and the healers they do not see.
 //! * `prices`: what food costs at a site, one price for the live, the skipped and the folded day.
 //! * `flood`: the water a hazard left at the places of a site; `lights`: the one table of lights and their burning.
 //! * `waterside`: the open water nearest to a settlement.
@@ -63,6 +64,7 @@ pub mod homes;
 pub mod household;
 pub mod illness;
 pub mod kin;
+pub mod known;
 pub mod lacks;
 pub mod langs;
 pub mod larder;
@@ -102,6 +104,8 @@ pub mod work;
 
 #[cfg(test)]
 mod care_tests;
+#[cfg(test)]
+mod known_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

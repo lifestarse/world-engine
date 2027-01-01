@@ -1,6 +1,7 @@
 //! \[NEW\] What the handler of a verb answers before anything is done. The judge asks it before the act has a number and
-//! before anybody sets out, and who then does the act does what it said: there is no second opinion. It knows the world as
-//! it stands when he sets out; what changes while he walks or works he learns on the spot.
+//! before anybody sets out, and who then does the act does what it said: there is no second opinion. Of his body, his purse,
+//! his things and what is before him it knows how they are; of a door he does not stand before and of a healer he does not
+//! see, what he knows himself (`known`). The rest he learns on the spot.
 
 use super::*;
 
@@ -81,6 +82,13 @@ pub(super) fn answer(
     look: Option<&CheckResult>,
 ) -> Answer {
     let (pid, req, start) = (a.pid, a.req, a.judged.start);
+    // The healer opens his door to who comes for care.
+    let to = a.to.filter(|_| a.entry.handler != Handler::SeekCare);
+    let here = to.and_then(|_| crate::agents::where_at(st, pid, start));
+    let barred = |(to, here)| crate::known::thinks_barred(st, or, pid, here, to, start);
+    if to.zip(here).is_some_and(barred) {
+        return Answer::open(Err("door.locked"));
+    }
     Answer::Whole(match a.entry.handler {
         Handler::None => Done::ok(Vec::new(), Span::ZERO),
         Handler::Wait => match arg(req, "minutes").and_then(|v| v.as_i64()) {

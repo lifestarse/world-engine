@@ -496,6 +496,8 @@ fn tell_news(
         talk_share: Some(st.traits(teller).share(Trait::Talk)),
         hearer_salience: None,
     };
+    // What the teller has just found at a door he can tell.
+    crate::known::looks(st, teller, Instant::at_minute(m));
     let rng = rumor_stream(st.seed, "talk", m);
     // Each piece of news takes its part of the talk.
     let mut cfg = std::borrow::Cow::Borrowed(&or.cfg.rumor);

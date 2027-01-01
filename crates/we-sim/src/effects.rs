@@ -1717,7 +1717,11 @@ fn apply_batch(
                 });
             }
             Effect::Door { door, to } => {
+                let was = st.marks.door_now(*door);
                 st.marks.set_door(*door, *to);
+                if was != *to {
+                    out.extend(crate::known::turned(st, or, *door, *to, at));
+                }
                 out.push(SimEvent::Applied {
                     owner: "space".to_string(),
                     effect: Box::new(e.clone()),

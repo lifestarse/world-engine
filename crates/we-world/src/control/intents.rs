@@ -257,8 +257,8 @@ impl<S: EventStore> Engine<S> {
                 }
                 MenuKind::Go { to } | MenuKind::Leave { to } => {
                     let way = self.set_out(person, to, now);
-                    if let Ok(m) = way {
-                        minutes = m;
+                    if let Ok(m) | Err(NoWay::Locked(m)) = way {
+                        minutes = m.max(1);
                     }
                     self.emit(WorldEvent::Acted {
                         person,
@@ -274,7 +274,7 @@ impl<S: EventStore> Engine<S> {
                         // Who cannot walk there stays where he is, and so does everybody on a road nobody
                         // knows or behind a locked door: the attempt costs the minute.
                         Err(NoWay::CannotWalk) => stays(Some(RefuseReason::BodyPosture)),
-                        Err(NoWay::Locked) => stays(Some(RefuseReason::PlaceLocked)),
+                        Err(NoWay::Locked(_)) => stays(Some(RefuseReason::PlaceLocked)),
                         Err(NoWay::Unknown) => stays(Some(RefuseReason::PlaceNoRoad)),
                     };
                 }
@@ -503,8 +503,13 @@ impl<S: EventStore> Engine<S> {
         )
     }
 
-    /// Whole minutes of the road of `person` to the neighbouring place `to` at `at`, or why he does not get
-    /// there.
+    /// \[NEW\] Whether he takes the way for barred by a locked door, by what he knows now.
+    pub(crate) fn thinks_barred(&self, person: PersonId, here: PlaceId, to: PlaceId) -> bool {
+        we_sim::known::thinks_barred(&self.st, &self.or, person, here, to, self.st.now)
+    }
+
+    /// Whole minutes of the road of `person` to the neighbouring place `to` at `at`, or why he does not set out, by what
+    /// he knows.
     pub(crate) fn way_minutes(
         &mut self,
         person: PersonId,
@@ -518,11 +523,9 @@ impl<S: EventStore> Engine<S> {
                 Err(NoWay::Unknown)
             }
             RoadTime::Minutes(m) => {
-                let shut = self
-                    .place_of(person)
-                    .is_some_and(|(_, here)| self.or.barred(&self.st, person, here, to));
-                if shut {
-                    Err(NoWay::Locked)
+                let here = self.place_of(person).map(|(_, here)| here);
+                if here.is_some_and(|here| self.thinks_barred(person, here, to)) {
+                    Err(NoWay::Locked(0))
                 } else {
                     Ok((m.ceil() as i64).max(1))
                 }
@@ -532,7 +535,8 @@ impl<S: EventStore> Engine<S> {
 
     /// The one timed move of a person of this crate: a walk from the menu, leaving a scene, leaving for a
     /// shift. He sets out at `at`, the effort is logged, he arrives and is free at the end of the road, and the
-    /// arrival counts for his work. The time on the road is no off-screen rest (DECISIONS.md 35).
+    /// arrival counts for his work. The time on the road is no off-screen rest (DECISIONS.md 35). A door that is locked and
+    /// that he did not know of stops him before it.
     pub(crate) fn set_out(
         &mut self,
         person: PersonId,
@@ -540,6 +544,19 @@ impl<S: EventStore> Engine<S> {
         at: Instant,
     ) -> Result<i64, NoWay> {
         let minutes = self.way_minutes(person, to, at)?;
+        let here = self.place_of(person).map(|(_, here)| here);
+        let shut = here.and_then(|h| we_sim::known::shut_on(&self.st, &self.or, person, h, to));
+        let (to, minutes) = match &shut {
+            Some(s) => (s.before, s.minutes(minutes)),
+            None => (to, minutes),
+        };
+        if let Some(s) = &shut {
+            let tried = at.saturating_add(Span::minutes(minutes));
+            we_sim::known::comes_to(&mut self.st, person, s, tried);
+            if minutes == 0 {
+                return Err(NoWay::Locked(0));
+            }
+        }
         for (code, about) in self.go_ground_gaps(person, to, at) {
             self.gap(code, about);
         }
@@ -580,7 +597,7 @@ impl<S: EventStore> Engine<S> {
             p.plan.busy_until = at.minute().0.saturating_add(minutes);
         }
         self.st.schedule_wake(person, old);
-        Ok(minutes)
+        shut.map_or(Ok(minutes), |_| Err(NoWay::Locked(minutes)))
     }
 }
 

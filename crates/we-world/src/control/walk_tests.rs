@@ -382,7 +382,7 @@ fn somebody_off_the_graph_walks_from_the_street() {
     assert_eq!(i64::from(w.minutes), (road.ceil() as i64).max(1));
 }
 
-/// A locked door keeps out who has no key, and he is told so; who lives there walks in.
+/// A locked door keeps out who has no key, and he is told so; who lives there walks in. The way is offered until he knows.
 #[test]
 fn a_locked_door_keeps_the_neighbour_out() {
     use we_contracts::scales::DoorState;
@@ -404,10 +404,28 @@ fn a_locked_door_keeps_the_neighbour_out() {
     let before = |home: PlaceId| g.neighbours(home)[0].0;
     let ways = [(other, before(other), false), (own, before(own), true)];
     for (home, from, gets_in) in ways {
+        // Where he came from he is offered to go back to.
+        assert!(crate::engine::put(&mut e.st, me, home));
+        e.st.now = e.st.now.saturating_add(Span::minutes(1));
         assert!(crate::engine::put(&mut e.st, me, from));
         e.st.marks
             .set_door(we_sim::marks::door_of(home), DoorState::Locked);
         let now = e.now().minute().0;
+        // What he sees of the door from where he stands, and whether the way is offered.
+        let sees = |e: &mut Engine<MemStore>| {
+            let o = e.observe(c).unwrap();
+            let g = &e.graphs[&e.st.people.get(who).unwrap().core.site];
+            let nth = g.neighbours(from).iter().position(|(to, _)| *to == home);
+            let door = o.place.exits[nth.unwrap()].door;
+            let to_it = |m: &MenuEntry| m.kind == MenuKind::Go { to: home };
+            (door, e.sessions[&c].menu.iter().any(to_it))
+        };
+        let looks = if gets_in {
+            DoorState::Locked
+        } else {
+            DoorState::Closed
+        };
+        assert_eq!(sees(&mut e), (Some(looks), true));
         e.sessions.get_mut(&c).unwrap().menu = vec![MenuEntry {
             id: MoveId(77),
             kind: MenuKind::Go { to: home },
@@ -425,6 +443,9 @@ fn a_locked_door_keeps_the_neighbour_out() {
         if !gets_in {
             let busy = e.st.people.get(who).unwrap().plan.busy_until;
             assert_eq!(busy, now + 1, "the attempt costs the minute");
+            e.run(e.now().saturating_add(Span::minutes(1)), false)
+                .unwrap();
+            assert_eq!(sees(&mut e), (Some(DoorState::Locked), false), "he knows");
         }
     }
 }

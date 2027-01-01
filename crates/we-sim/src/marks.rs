@@ -135,6 +135,9 @@ pub struct ExtProcess {
 pub struct Marks {
     #[serde(default)]
     pub doors: BTreeMap<DoorId, DoorState>,
+    /// \[NEW\] Who comes to a door that keeps him out, and when he tries it (`known::looks`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tries: BTreeMap<PersonId, (DoorId, Instant)>,
     /// (holder, held).
     #[serde(default)]
     pub grabs: BTreeSet<(ActorId, ActorId)>,

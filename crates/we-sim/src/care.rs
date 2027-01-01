@@ -164,15 +164,74 @@ pub fn healer(
     })
 }
 
-/// The healer of his settlement a hurt person can turn to at `at`: one at his own place first, then who is awake, then
-/// who decides for himself, then the lowest id. The offer, the judge, the messenger and the day off screen ask this.
-pub fn healer_for(st: &WorldState, patient: PersonId, at: Instant) -> Result<Healer, NoCare> {
+/// \[NEW\] The healer `h` as `seeker` has him in mind for `patient`: whom he sees beside him as he is (`healer`), of anybody
+/// else only his trade, where he would look for him and what he remembers of him (`known`). Whether he is there, awake, with
+/// two hands and with cloth, the way shows.
+pub fn healer_in_mind(
+    st: &WorldState,
+    or: &WorldOracles,
+    seeker: PersonId,
+    h: PersonId,
+    patient: PersonId,
+    at: Instant,
+) -> Result<Healer, NoCare> {
+    if seeker == h || together(st, seeker, h, at) {
+        return healer(st, h, patient, at);
+    }
+    let p = st.people.get(patient).ok_or(NoCare::NoWound)?;
+    let wound = (p.body.as_ref()).and_then(|b| b.aid_target(AidKind::Bandage, None));
+    wound.ok_or(NoCare::NoWound)?;
+    let x = (st.people.get(h))
+        .filter(|x| h != patient && x.core.alive && x.core.site == p.core.site && is_healer(x))
+        .ok_or(NoCare::NoHealer)?;
+    let place = crate::known::looks_for(st, or, seeker, h, at).ok_or(NoCare::NoHealer)?;
+    if let Some(why) = crate::known::no_care(st, or, seeker, h, at) {
+        if why != NoCare::NoBandage.code() {
+            return Err(NoCare::NoHealer);
+        }
+        // His own cloth he knows of.
+        if !crate::ports::has_bandage_in_reach(st, ActorId::Person(patient), at) {
+            return Err(NoCare::NoBandage);
+        }
+    }
+    let day = crate::lacks::waking(st, or, h, at);
+    let minute = i32::from(st.clock_of(h).local(at).to_std());
+    let up = we_mind::agency::schedule::in_window(minute, day.wake.into(), day.bed.into());
+    Ok(Healer {
+        who: h,
+        place: Some(place),
+        asleep: !up,
+        driven: driven(x),
+    })
+}
+
+/// The healer of his settlement whom `seeker` would go to for `patient` at `at`, as he knows them: one at his own place
+/// first, then who is awake, then who decides for himself, then the lowest id. The offer, the choice and the messenger ask
+/// this.
+pub fn healer_for(
+    st: &WorldState,
+    or: &WorldOracles,
+    seeker: PersonId,
+    patient: PersonId,
+    at: Instant,
+) -> Result<Healer, NoCare> {
+    first_healer(st, patient, where_at(st, seeker, at), |h| {
+        healer_in_mind(st, or, seeker, h, patient, at)
+    })
+}
+
+/// The first healer of the settlement of `patient` by the order of `healer_for`, of those `can` lets pass.
+fn first_healer(
+    st: &WorldState,
+    patient: PersonId,
+    here: Option<PlaceId>,
+    can: impl Fn(PersonId) -> Result<Healer, NoCare>,
+) -> Result<Healer, NoCare> {
     let site = st.people.get(patient).ok_or(NoCare::NoWound)?.core.site;
-    let here = where_at(st, patient, at);
     let mut best: Option<((bool, bool, bool, PersonId), Healer)> = None;
     let mut why = NoCare::NoHealer;
     for id in st.residents(site) {
-        match healer(st, id, patient, at) {
+        match can(id) {
             Ok(h) => {
                 let key = (h.place != here, h.asleep, h.driven, id);
                 if best.as_ref().is_none_or(|(k, _)| key < *k) {
@@ -556,6 +615,12 @@ pub(crate) fn can_seek(
     there: Option<PlaceId>,
     at: Instant,
 ) -> Result<(), &'static str> {
+    // Whom he goes to he sees when he is there.
+    if !together(st, patient, h, at) {
+        let mind = healer_in_mind(st, or, patient, h, patient, at).map_err(NoCare::code)?;
+        let goes = mind.place == there && there != where_at(st, patient, at);
+        return goes.then_some(()).ok_or(NoCare::NoHealer.code());
+    }
     let found = healer(st, h, patient, at).map_err(NoCare::code)?;
     let held = st.people.get(h).is_some_and(|p| p.scene_held.is_some());
     if found.place != there || found.asleep && held {
@@ -875,7 +940,10 @@ fn see_to(
     let messenger = helped.len() > usize::from(down);
     let mut sent = false;
     if healer.is_none() {
-        healer = healer_for(st, pid, at).ok().and_then(|h| {
+        // On a day nobody acts out nobody is anywhere: the one way he goes is the one that finds somebody.
+        let able = |h| self::healer(st, h, pid, at);
+        let found = first_healer(st, pid, where_at(st, pid, at), able).ok();
+        healer = found.and_then(|h| {
             let road = meet_in(st, or, pid, &h, at, false);
             sent = road.is_none() && messenger;
             let road = road.or_else(|| meet_in(st, or, pid, &h, at, sent))?;
