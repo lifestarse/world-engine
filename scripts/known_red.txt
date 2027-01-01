@@ -4,7 +4,6 @@
 # on 2026-12-31 (f91a315), and this list was first written from the run of 2027-01-01 (d9f5da3).
 we-sky::all p4_spec_checks::thunder_days_are_those_of_the_climate | f91a315 2026-12-31, the first run of all tests, or earlier | temperate land: 2 thunder days a year
 we-society civ::crafts::tests::a_craft_is_lost_with_its_last_master_and_comes_back_over_the_roads | dea4730 2026-12-31, never green | assertion `left == right` failed left: 90 right: 100
-we-society engine::tests::genesis_polity_has_armies_and_wars | bbdfdc8 2026-12-31 | a century of a genesis world has some war
 we-society engine::tests::history_runs_on_across_the_old_era_boundaries | bbdfdc8 2026-12-31 | one year later most countries stand: 6 of 49
 we-society polity::tests::a_collapse_breaks_the_state | bbdfdc8 2026-12-31 | the largest state of the test map has 1 provinces
 we-society polity::tests::five_centuries_at_three_tiers_keep_the_polity_invariants | bbdfdc8 2026-12-31 | Neolithic: no war in 500 years: {StateFounded: 107, Epidemic: 203, Succession: 1735, SuccessionCrisis: 46, HouseChange: 46}

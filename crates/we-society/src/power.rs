@@ -7,6 +7,7 @@
 //!
 //! Food is counted in needs: what a mean head needs in a year.
 use crate::carriage::carriage;
+use crate::geo::Near;
 use crate::people::{self, Siler};
 use crate::tech::{machine_yield, tier_at, TIERS};
 use serde::{Deserialize, Serialize};
@@ -266,12 +267,13 @@ pub fn feed_year(food: f64, won: f64, usual: f64) -> (f64, f64) {
 
 /// The armed of one land who are called to a place.
 #[derive(Copy, Clone, Debug, PartialEq)]
-pub struct Band {
+pub struct Band<'a> {
     pub armed: f64,
     /// Part of them that follows the caller.
     pub follows: f64,
     pub tier: usize,
-    pub days: f64,
+    /// How their people lie to the place.
+    pub near: &'a Near,
     /// It is their own land.
     pub home: bool,
 }
@@ -290,22 +292,18 @@ pub struct Host {
 }
 
 impl Host {
-    pub fn gather(bands: impl Iterator<Item = Band>) -> Host {
+    pub fn gather<'a>(bands: impl Iterator<Item = Band<'a>>) -> Host {
         let mut h = Host::default();
         for b in bands {
-            let there = at_hand(b.tier, b.days);
-            if !(there > 0.0) {
-                continue;
-            }
-            let arms = rules().arms[b.tier.min(TIERS - 1)];
-            let come = b.armed * b.follows;
+            let worth = b.near.worth(b.tier) * rules().arms[b.tier.min(TIERS - 1)];
             if b.home {
-                h.own += b.armed * arms;
-                h.home += come * arms;
+                h.own += b.armed * worth;
+                h.home += b.armed * b.follows * worth;
             }
-            h.force += come * there * arms;
+            h.force += b.armed * b.follows * worth;
+            let come = b.armed * b.follows * b.near.part;
             h.heads += come;
-            h.days += come * b.days;
+            h.days += come * b.near.days;
         }
         h.days /= h.heads.max(1e-9);
         h
@@ -518,7 +516,10 @@ pub trait Realm {
     fn hold_mut(&mut self, land: u32) -> &mut Hold;
     fn heads(&self, land: u32) -> f64;
     fn tier(&self, land: u32) -> usize;
-    fn days(&self, from: u32, to: u32) -> f64;
+    /// The state that holds a land.
+    fn holder(&self, land: u32) -> Option<u32>;
+    /// Who comes to the chief place of a land, sorted by land.
+    fn comes(&self, land: u32) -> &[Near];
     /// How far the armed of a land follow its state.
     fn follows(&self, land: u32) -> f64;
     fn set_follows(&mut self, land: u32, part: f64);
@@ -534,24 +535,36 @@ pub trait Realm {
     /// Part of those in the chief place of a land starves; how many that is.
     fn starve(&mut self, state: u32, land: u32, part: f64) -> f64;
 
+    /// How the people of a land lie to the chief place of another. None = nobody of them gets there in time.
+    fn way(&self, from: u32, to: u32) -> Option<&Near> {
+        let row = self.comes(to);
+        let at = row.binary_search_by_key(&from, |x| x.prov).ok()?;
+        row.get(at)
+    }
+
+    fn days(&self, from: u32, to: u32) -> f64 {
+        self.way(from, to).map_or(f64::INFINITY, |x| x.days)
+    }
+
     /// Those of the armed of a state that follow it to a land, its own or another's.
     fn host(&self, state: u32, to: u32) -> Host {
-        // Who has no time left to come back is not asked.
-        let in_time = 0.5 * rules().season_d;
-        let way = |p: u32| if p == to { 0.0 } else { self.days(p, to) };
-        let come = self.lands(state).map(|p| (p, way(p)));
-        Host::gather(come.filter(|(_, d)| *d < in_time).map(|(p, days)| Band {
-            armed: self.hold(p).armed * self.heads(p),
-            follows: self.follows(p),
-            tier: self.tier(p),
-            days,
-            home: p == to,
+        let near = self.comes(to).iter();
+        let near = near.filter(|x| self.holder(x.prov) == Some(state));
+        Host::gather(near.map(|near| {
+            let p = near.prov;
+            Band {
+                armed: self.hold(p).armed * self.heads(p),
+                follows: self.follows(p),
+                tier: self.tier(p),
+                near,
+                home: p == to,
+            }
         }))
     }
 
     /// Needs a year that the lands of a state bring to the gates of its seat, those apart who live inside; what their own armed
-    /// eat stays there, and the way takes its part (`days` from a land to the seat).
-    fn bread_of_seat(&self, state: u32, inside: f64, days: impl Fn(u32) -> f64) -> f64 {
+    /// eat stays there, and the way takes its part.
+    fn bread_of_seat(&self, state: u32, inside: f64) -> f64 {
         let seat = self.seat(state);
         let fed = self.lands(state).filter(|p| holds_in(self.tier(*p)));
         let brings = |p: u32| {
@@ -559,7 +572,7 @@ pub trait Realm {
             if p == seat {
                 hold.dues * (heads - inside).max(0.0)
             } else {
-                let left = 1.0 - eaten(self.tier(p), days(p));
+                let left = 1.0 - eaten(self.tier(p), self.days(p, seat));
                 hold.sends(self.follows(p)) * heads * left
             }
         };
@@ -574,7 +587,9 @@ pub trait Realm {
     /// How far the armed of a land would follow those who come, whatever state it belongs to.
     fn would_heed(&self, host: &Host, land: u32) -> f64 {
         let r = rules();
-        let own = self.hold(land).armed * self.heads(land) * r.arms[self.tier(land)] * r.walls;
+        let tier = self.tier(land);
+        let there = self.way(land, land).map_or(0.0, |x| x.worth(tier));
+        let own = self.hold(land).armed * self.heads(land) * there * r.arms[tier] * r.walls;
         following(host.force / own.max(1e-9))
     }
 
@@ -711,12 +726,11 @@ pub trait Realm {
         if !holds_in(self.tier(self.seat(state))) {
             return;
         }
-        let lands: Vec<u32> = self.lands(state).collect();
-        for p in lands {
-            if p != at && !(at_hand(self.tier(p), self.days(p, at)) > 0.0) {
-                continue;
-            }
-            let part = part * self.follows(p);
+        let came = self.comes(at).iter();
+        let came = came.filter(|x| self.holder(x.prov) == Some(state));
+        let came: Vec<(u32, f64)> = came.map(|x| (x.prov, x.part)).collect();
+        for (p, came) in came {
+            let part = part * self.follows(p) * came;
             self.bury(state, p, self.hold(p).armed * self.heads(p) * part);
             self.hold_mut(p).lose(part);
         }

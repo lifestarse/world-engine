@@ -10,6 +10,44 @@ pub(crate) fn sim(tier: TechTier) -> PolitySim {
     PolitySim::genesis(Arc::new(g), cfg, 1000)
 }
 
+/// A state brings to a place its own armed and nobody else's, each as far as his people get there; and nothing comes from a land
+/// that has no way there.
+#[test]
+fn a_host_is_gathered_from_the_lands_of_its_state_by_their_way() {
+    let mut s = sim(TechTier::Medieval);
+    for h in &mut s.st.holds {
+        h.armed = 0.02;
+    }
+    let mut from_afar = 0;
+    for to in 0..s.geo.provs.len() as u32 {
+        let row = &s.geo.near[s.geo.provs[to as usize].main as usize];
+        let mut all = 0.0;
+        for state in s.alive() {
+            let host = s.host(state, to);
+            let armed: f64 = s
+                .lands(state)
+                .map(|p| 0.02 * s.heads(p) * s.follows(p))
+                .sum();
+            assert!(host.heads <= armed * (1.0 + 1e-9), "{state} {to}");
+            assert!(host.days < 0.5 * crate::power::rules().season_d);
+            from_afar += usize::from(s.st.own[to as usize] != Some(state) && host.force > 0.0);
+            all += host.heads;
+        }
+        let owned = row.iter().filter(|x| s.st.own[x.prov as usize].is_some());
+        let come: f64 = owned
+            .map(|x| 0.02 * s.heads(x.prov) * s.follows(x.prov) * x.part)
+            .sum();
+        assert!(
+            (all - come).abs() <= 1e-9 * come.max(1.0),
+            "{to}: {all} {come}"
+        );
+        for p in 0..s.geo.provs.len() as u32 {
+            assert_eq!(s.days(p, to).is_finite(), row.iter().any(|x| x.prov == p));
+        }
+    }
+    assert!(from_afar > 0);
+}
+
 /// Fire needs the oxygen of the planet the polity stands on.
 #[test]
 fn fire_follows_the_oxygen_of_the_planet() {

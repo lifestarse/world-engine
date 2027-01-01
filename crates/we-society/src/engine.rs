@@ -18,7 +18,7 @@ use crate::geo::{settles, ClimateTest, FoodTest, Land, Outside, PolityGeo, Reaso
 use crate::hist::{Hist, HistInput, ShockKind, Year, WINDOW};
 use crate::household::KinFacts;
 use crate::people;
-use crate::power::{holds_in, rules, Realm};
+use crate::power::{holds_in, Realm};
 use crate::rngx;
 use crate::surface::{arc, xyz_of, Surface};
 use crate::tales::{languages, told, Sky, Tellers, FORGOTTEN_Y};
@@ -236,17 +236,13 @@ impl Reading {
         for sid in hist.alive() {
             capital_of.insert(geo.provs[hist.states[sid as usize].cap as usize].main, sid);
         }
-        let urban: Vec<u64> = geo
-            .sites
-            .iter()
-            .enumerate()
-            .map(|(i, st)| {
+        let urban: Vec<u64> = (0..geo.sites.len())
+            .map(|i| {
                 let seat = capital_of.get(&(i as u32)).map(|sid| {
                     // B.3: the capital bonus ramps in over CAP_RAMP years from cap_since.
                     let s = &hist.states[*sid as usize];
                     let grown = (hist.year - s.cap_since) as f64 / crate::hist::CAP_RAMP as f64;
-                    let way = geo.ways_from(st.prov, 0.5 * rules().season_d);
-                    let bread = hist.bread_of_seat(*sid, people[i] as f64, |p| way[p as usize]);
+                    let bread = hist.bread_of_seat(*sid, people[i] as f64);
                     (grown, bread)
                 });
                 geo.townspeople(i, people[i], seat, t.max_city)
@@ -880,13 +876,11 @@ impl SocietyEngine {
         to: Year,
     ) -> HistInput {
         let t = tech(geo.tier);
-        let adj = (0..geo.provs.len())
-            .map(|p| {
-                geo.padj[p]
-                    .iter()
-                    .map(|(q, d)| (*q, *d, geo.near_km(&w.surface, p, *q as usize)))
-                    .collect()
-            })
+        let adj = (geo.padj.iter())
+            .map(|row| row.iter().map(|x| x.0).collect())
+            .collect();
+        let comes = (geo.provs.iter())
+            .map(|p| geo.near[p.main as usize].clone())
             .collect();
         let mut shocks = Vec::new();
         if let (CivMode::Chronicle { .. }, Some(mf)) = (&w.civ.mode, w.civ.world.minds_from) {
@@ -945,7 +939,7 @@ impl SocietyEngine {
             pace: (w.species.iter().find(|s| s.id == lead))
                 .map_or(1.0, |s| crate::people::pace(s.maturity_y)),
             adj,
-            area_km2: geo.provs.iter().map(|p| p.area_km2).collect(),
+            comes,
             prov_of: geo.sites.iter().map(|s| s.prov as i32).collect(),
             share: geo
                 .sites
@@ -1051,11 +1045,15 @@ impl SocietyEngine {
                 h.run_to(year);
                 h
             }
-            None => we_core::kept::kept("history", &(&input, year), || {
-                let mut h = Hist::new(input.clone());
-                h.run_to(year);
-                h.bare()
-            }),
+            None => {
+                let mut h = we_core::kept::kept("history", &(&input, year), || {
+                    let mut h = Hist::new(input.clone());
+                    h.run_to(year);
+                    h.bare()
+                });
+                h.input.comes = input.comes;
+                h
+            }
         };
         let mut cache = lock(&self.hists);
         if cache.get(&k).is_none_or(|old| old.year < h.year) {

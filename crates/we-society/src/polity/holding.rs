@@ -3,12 +3,9 @@
 //! names of a rule, read off from who feeds whom.
 
 use super::*;
+use crate::geo::Near;
 use crate::people;
 use crate::power::{dares_from, feed_year, following, rules, steps, sworn, truce_y, Aim, Realm};
-use std::sync::OnceLock;
-
-/// Days of way between all provinces, as far as an army gets.
-pub(super) type Ways = Arc<OnceLock<Vec<Vec<f64>>>>;
 
 /// \[A\] Writing keeps a law from this tier on.
 const WRITES_FROM: usize = 1;
@@ -45,8 +42,12 @@ impl Realm for PolitySim {
         self.tier_now().index()
     }
 
-    fn days(&self, from: u32, to: u32) -> f64 {
-        self.ways()[to as usize][from as usize]
+    fn holder(&self, land: u32) -> Option<u32> {
+        self.st.own[land as usize]
+    }
+
+    fn comes(&self, land: u32) -> &[Near] {
+        &self.geo.near[self.geo.provs[land as usize].main as usize]
     }
 
     fn follows(&self, land: u32) -> f64 {
@@ -98,15 +99,6 @@ impl PolitySim {
     /// Whether the states live by this law now: an age of machines has its tables.
     pub(super) fn by_food(&self) -> bool {
         crate::power::holds_in(self.tier_now().index())
-    }
-
-    /// Days of way from a province to every other.
-    fn ways(&self) -> &Vec<Vec<f64>> {
-        self.ways.get_or_init(|| {
-            let n = self.geo.provs.len();
-            let far = 0.5 * rules().season_d;
-            (0..n as u32).map(|p| self.geo.ways_from(p, far)).collect()
-        })
     }
 
     /// The armed and the robbers of a province for each head, where this law says them.

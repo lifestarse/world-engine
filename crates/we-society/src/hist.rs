@@ -9,6 +9,7 @@
 //! many by the ways of its tier, and the births and deaths of a year are those of a people fed so (`crate::people`). Disorder
 //! takes from the harvest and kills. No series and no table says how many there are.
 
+use crate::geo::Near;
 use crate::plague::{self, Plague};
 use crate::power::{self, Hold};
 use crate::rngx::{key, mix, normal, pick, unit};
@@ -21,7 +22,7 @@ use we_core::canon::{hash128_chain, Hash128};
 use we_core::math;
 
 pub type Year = i64;
-pub const VERSION: &str = "proto8-3";
+pub const VERSION: &str = "proto8-4";
 pub const WINDOW: Year = 1000;
 pub const NOEND: Year = Year::MIN;
 
@@ -132,9 +133,10 @@ pub struct HistInput {
     pub most: Vec<[f64; TIERS]>,
     /// Human years that the species lives through in one (`crate::people::pace`).
     pub pace: f64,
-    /// Sorted by neighbour: (province, days, near_km).
-    pub adj: Vec<Vec<(u32, f64, f64)>>,
-    pub area_km2: Vec<f64>,
+    /// The neighbours, sorted.
+    pub adj: Vec<Vec<u32>>,
+    /// Who comes to the chief place of each province (`PolityGeo::near`).
+    pub comes: Vec<Vec<Near>>,
     /// Per settlement: province or -1.
     pub prov_of: Vec<i32>,
     /// Per settlement: its share of the province capacity.
@@ -514,11 +516,6 @@ pub fn params_hash() -> String {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Geom {
-    dkm: Vec<Vec<f64>>,
-    /// Reach distance Dr\[c\]\[q\].
-    dr: Vec<Vec<f64>>,
-    /// The same in days of way: days\[q\]\[c\], those who come to one place in a row.
-    days: Vec<Vec<f64>>,
     /// The chance that a ruler dies within the year, by his age in years (`Hist::dies_in`).
     dies: Vec<f64>,
     m: Vec<u32>,
@@ -527,38 +524,6 @@ struct Geom {
 
 fn build_geom(inp: &HistInput) -> Geom {
     let n = inp.keeps.len();
-    let mut d = vec![vec![f64::INFINITY; n]; n];
-    for p in 0..n {
-        d[p][p] = 0.0;
-        for (q, w, _) in &inp.adj[p] {
-            d[p][*q as usize] = d[p][*q as usize].min(w * inp.kmd);
-        }
-    }
-    for k in 0..n {
-        for i in 0..n {
-            let dik = d[i][k];
-            if !dik.is_finite() {
-                continue;
-            }
-            for j in 0..n {
-                let x = dik + d[k][j];
-                if x < d[i][j] {
-                    d[i][j] = x;
-                }
-            }
-        }
-    }
-    let mut dr = d.clone();
-    for c in 0..n {
-        for q in 0..n {
-            if c == q {
-                continue;
-            }
-            for (p, _, near) in &inp.adj[q] {
-                dr[c][q] = dr[c][q].min(d[c][*p as usize] + near);
-            }
-        }
-    }
     let mut lists: Vec<Vec<(f64, usize)>> = vec![Vec::new(); n];
     for (i, p) in inp.prov_of.iter().enumerate() {
         if *p >= 0 {
@@ -579,14 +544,10 @@ fn build_geom(inp: &HistInput) -> Geom {
         }
         cum.push(c);
     }
-    let to = |q: usize| dr.iter().map(|row| row[q] / inp.kmd).collect();
     Geom {
-        days: (0..n).map(to).collect(),
         dies: (0..200)
             .map(|age| holding::dies_at_pace(age, inp.pace))
             .collect(),
-        dkm: d,
-        dr,
         m,
         cum,
     }

@@ -2,7 +2,7 @@
 //! catchments, urban fractions, provinces with adjacency (incl. straits), roads and cultures.
 //! A pure function of (surface, seed, species, tech tier).
 
-use crate::surface::{arc, Surface};
+use crate::surface::Surface;
 use crate::tech::{
     diet_factor, machine_yield, tech, Species, Tech, MACHINES_FILL, MAX_SETTLEMENTS, TIERS,
 };
@@ -208,6 +208,8 @@ pub struct PolityGeo {
     /// them.
     #[serde(with = "we_contracts::validate::pairs")]
     pub straits: BTreeMap<(u32, u32), f64>,
+    /// \[NEW\] Per settlement, sorted by province: who comes there.
+    pub near: Vec<Vec<Near>>,
     pub roads: Vec<Road>,
     pub n_langs: u32,
     /// Faith kind index into FAITH_KINDS per faith.
@@ -245,6 +247,26 @@ const MEAN_WAY: f64 = 0.376;
 pub fn town_fed(most: f64, eaten: f64) -> f64 {
     let over = (most - 1.0).max(0.0) * (1.0 - eaten.clamp(0.0, 1.0));
     over / (1.0 + over)
+}
+
+/// \[NEW\] The people of a province against a place: how many of them get there and home again within the season of an army,
+/// by the cheapest way over the land and the water. They stand on the cells as the land feeds them. It is the one measure of
+/// how far a place is for those who come to it.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Near {
+    pub prov: u32,
+    /// The part of them who get there in time, and the mean days of way of these.
+    pub part: f64,
+    pub days: f64,
+    /// What one of all of them is worth there by the ways of a tier (`crate::power::at_hand`).
+    pub worth: [f64; FED_TIERS],
+}
+
+impl Near {
+    /// What one of them is worth there by the ways of a tier; an age of machines goes as the last before it.
+    pub fn worth(&self, tier: usize) -> f64 {
+        self.worth[tier.min(FED_TIERS - 1)]
+    }
 }
 
 /// Multi-source Dijkstra. Ties: smaller distance, then smaller node; a node keeps its first label.
@@ -1169,7 +1191,55 @@ impl PolityGeo {
         let faiths = (0..nf)
             .map(|f| ((stream(seed, DOM_CULTURE).unit(("kind", f as u32)) * 7.0) as u8).min(6))
             .collect();
+        // 9. who comes where
+        let mut heads = vec![0.0; np];
+        for (p, k) in pcell.iter().zip(&k).filter(|(p, _)| **p >= 0) {
+            heads[*p as usize] += k;
+        }
+        let ways = |i: usize, out: &mut Vec<(u32, f64)>| {
+            out.extend(s.nbr[i].iter().copied().zip(w[i].iter().copied()))
+        };
+        let in_time = 0.5 * crate::power::rules().season_d;
+        let comes_to = |cell: u32| -> Vec<Near> {
+            let days = dijkstra(n, &[(cell, 0)], in_time, &ways).0;
+            let mut row: BTreeMap<u32, Near> = BTreeMap::new();
+            for (i, d) in days.into_iter().enumerate() {
+                if !(d < in_time && pcell[i] >= 0 && k[i] > 0.0) {
+                    continue;
+                }
+                let p = pcell[i] as u32;
+                // Those of the cell itself stand around the place.
+                let d = if i == cell as usize {
+                    MEAN_WAY * math::sqrt(s.cell_area_km2(i)) * tf[i] / t.kmd
+                } else {
+                    d
+                };
+                let part = k[i] / heads[p as usize];
+                let x = row.entry(p).or_insert(Near {
+                    prov: p,
+                    part: 0.0,
+                    days: 0.0,
+                    worth: [0.0; FED_TIERS],
+                });
+                x.part += part;
+                x.days += part * d;
+                for (tier, worth) in x.worth.iter_mut().enumerate() {
+                    *worth += part * crate::power::at_hand(tier, d);
+                }
+            }
+            let mean = |x: Near| Near {
+                days: x.days / x.part,
+                ..x
+            };
+            row.into_values().map(mean).collect()
+        };
+        let mut at: BTreeMap<u32, Vec<Near>> = BTreeMap::new();
+        for x in &sites {
+            at.entry(x.cell).or_insert_with(|| comes_to(x.cell));
+        }
+        let near = sites.iter().map(|x| at[&x.cell].clone()).collect();
         PolityGeo {
+            near,
             tier,
             k,
             terr,
@@ -1227,12 +1297,6 @@ impl PolityGeo {
         Arc::new(g)
     }
 
-    /// \[NEW\] Days of way from a province to every other, no farther than `far`.
-    pub fn ways_from(&self, p: u32, far: f64) -> Vec<f64> {
-        let edges = |p: usize, out: &mut Vec<(u32, f64)>| out.extend(self.padj[p].iter());
-        dijkstra(self.provs.len(), &[(p, 0)], far, &edges).0
-    }
-
     /// The townspeople of a settlement of so many, `most` of them at most. `seat`: for a capital, how far it has grown into one
     /// (0..1), and the needs a year that the lands that obey it bring to its gates: a court is as large as its bread.
     pub fn townspeople(&self, i: usize, people: u64, seat: Option<(f64, f64)>, most: u64) -> u64 {
@@ -1247,24 +1311,6 @@ impl PolityGeo {
 
     pub fn has_sites(&self) -> bool {
         !self.sites.is_empty()
-    }
-
-    /// near_km of two adjacent provinces: arc between their two closest settlements (A.3.10).
-    pub fn near_km(&self, s: &Surface, p: usize, q: usize) -> f64 {
-        let mut best = f64::INFINITY;
-        for a in &self.provs[p].sites {
-            for b in &self.provs[q].sites {
-                best = best.min(arc(
-                    s.xyz[self.sites[*a as usize].cell as usize],
-                    s.xyz[self.sites[*b as usize].cell as usize],
-                ));
-            }
-        }
-        if best.is_finite() {
-            best * s.radius_km
-        } else {
-            0.0
-        }
     }
 }
 
@@ -1371,6 +1417,61 @@ pub(crate) mod tests {
             }
             assert!(g.sites.iter().any(|x| x.uf > 0.01));
         }
+    }
+
+    /// Whoever lives at the border is near a place beyond it, however far the chief place of his province is; the farther a
+    /// people lies, the less it is worth there, and nobody counts who would not be home again within the season.
+    #[test]
+    fn those_come_to_a_place_who_live_near_it() {
+        let (_, g) = geo(TechTier::Medieval);
+        let in_time = 0.5 * crate::power::rules().season_d;
+        let at = TechTier::Medieval.index();
+        assert_eq!(g.near.len(), g.sites.len());
+        let (mut beside, mut by_part) = (0, 0);
+        for (site, row) in g.sites.iter().zip(&g.near) {
+            assert!(row.windows(2).all(|x| x[0].prov < x[1].prov));
+            let of = |p: u32| row.iter().find(|x| x.prov == p);
+            let own = of(site.prov).expect("those who live there");
+            for x in row {
+                assert!(
+                    x.part > 0.0 && x.part < 1.0 + 1e-9 && x.days < in_time,
+                    "{x:?}"
+                );
+                // The worth falls ever slower with the way, so that of a crowd is no less than at its mean way, and no more than
+                // that of men who are there already.
+                let mean = x.part * crate::power::at_hand(at, x.days);
+                assert!(
+                    x.worth(at) >= mean * (1.0 - 1e-9) && x.worth(at) < x.part,
+                    "{x:?}"
+                );
+                by_part += usize::from(x.prov != site.prov && x.part < 1.0 - 1e-9);
+            }
+            assert!(own.days < in_time);
+        }
+        // Between neighbours somebody gets to some place of the other.
+        for (p, row) in g.padj.iter().enumerate() {
+            for (q, _) in row {
+                let sites = g.provs[*q as usize].sites.iter();
+                let mut rows = sites.flat_map(|i| &g.near[*i as usize]);
+                beside += usize::from(rows.any(|x| x.prov == p as u32));
+            }
+        }
+        let pairs: usize = g.padj.iter().map(Vec::len).sum();
+        assert!(beside * 100 >= pairs * 95, "{beside} of {pairs}");
+        // And by far the most have a place of the other nearer to them than the chief one.
+        let nearer = (g.padj.iter().enumerate())
+            .flat_map(|(p, row)| row.iter().map(move |(q, _)| (p as u32, *q as usize)))
+            .filter(|(p, q)| {
+                let to = |i: u32| {
+                    let row = g.near[i as usize].iter();
+                    (row.filter(|x| x.prov == *p)).fold(f64::INFINITY, |_, x| x.days)
+                };
+                let chief = to(g.provs[*q].main);
+                g.provs[*q].sites.iter().any(|i| to(*i) < chief)
+            })
+            .count();
+        assert!(nearer * 100 >= pairs * 80, "{nearer} of {pairs}");
+        assert!(by_part > 0, "a far people comes in part");
     }
 
     #[test]

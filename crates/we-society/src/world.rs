@@ -867,7 +867,6 @@ impl PolityWorld {
                 cfg: s.cfg,
                 st: s.st,
                 log: s.log,
-                ways: Default::default(),
             },
             now: s.now,
             pinned: s.pinned,

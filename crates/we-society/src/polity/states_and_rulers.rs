@@ -147,10 +147,7 @@ impl PolitySim {
         let seat = self.settlement_owner(i).and_then(|o| {
             let s = &self.st.states[o as usize];
             let grown = (self.st.year - s.cap_since) as f64 / CAPITAL_RAMP_YEARS as f64;
-            (s.capital as usize == i).then(|| {
-                let days = |p| self.days(p, self.geo.sites[i].prov);
-                (grown, self.bread_of_seat(o, pop as f64, days))
-            })
+            (s.capital as usize == i).then(|| (grown, self.bread_of_seat(o, pop as f64)))
         });
         let urban = self.geo.townspeople(i, pop, seat, self.tech().max_city);
         (urban, pop - urban)

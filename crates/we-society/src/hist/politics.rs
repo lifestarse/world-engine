@@ -75,7 +75,7 @@ impl Hist {
             let mut comp = vec![*s];
             let mut stack = vec![*s];
             while let Some(p) = stack.pop() {
-                for (q, _, _) in &self.input.adj[p as usize] {
+                for q in &self.input.adj[p as usize] {
                     if set.contains(q) && seen.insert(*q) {
                         comp.push(*q);
                         stack.push(*q);
@@ -115,7 +115,7 @@ impl Hist {
                 continue;
             }
             let st = &self.states[o];
-            let mut t = self.dec(g, st.cap, p as u32) / (1.0 + st.w_s / W_REF);
+            let mut t = self.dec(st.cap, p as u32) / (1.0 + st.w_s / W_REF);
             if self.prov[p].fa != st.faith {
                 t *= FAITH_PEN;
             }
@@ -149,7 +149,7 @@ impl Hist {
             if self.state_by_food(a) {
                 continue;
             }
-            for (q, _, near) in &self.input.adj[p as usize] {
+            for q in &self.input.adj[p as usize] {
                 let t = self.prov[*q as usize].owner;
                 let sa = &self.states[a as usize];
                 if t == a || !(sa.war_t < 0 || sa.war_t == i64::from(t)) {
@@ -163,12 +163,11 @@ impl Hist {
                     self.truce_blocked += 1;
                     continue;
                 }
-                let da = g.dkm[sa.cap as usize][p as usize] + near;
-                let dec_a = math::exp(-da / self.input.reach_km[self.prov[sa.cap as usize].tk]);
-                let dec_t = self.dec(g, self.states[t as usize].cap, *q);
+                let dec_a = self.dec(sa.cap, *q);
+                let dec_t = self.dec(self.states[t as usize].cap, *q);
                 let r = if self.state_by_food(t) {
                     let arms = power::rules().arms[self.prov[sa.cap as usize].tk];
-                    let there = self.stands(g, &army, t, *q);
+                    let there = self.stands(&army, t, *q);
                     army[a as usize] * dec_a * arms / (there + 1e-300)
                 } else {
                     army[a as usize] * dec_a / (army[t as usize] * dec_t * DEF_BONUS + 1e-300)
@@ -182,7 +181,7 @@ impl Hist {
                 }
             }
         }
-        self.quarrels(g, &army, &mut best);
+        self.quarrels(&army, &mut best);
         let mut attempts: Vec<(f64, u32, u32, u32, u32, u32)> = Vec::new();
         for a in living.iter().copied() {
             let st = &self.states[a as usize];
@@ -321,7 +320,7 @@ impl Hist {
                 .flat_map(|p| {
                     h.input.adj[*p as usize]
                         .iter()
-                        .map(|x| h.prov[x.0 as usize].owner)
+                        .map(|x| h.prov[*x as usize].owner)
                 })
                 .filter(|o| *o != a)
                 .collect()
@@ -368,7 +367,7 @@ impl Hist {
             if used.contains(&b) || !sb.alive || !(sa.p_s < sb.p_s || (sa.p_s == sb.p_s && a > b)) {
                 continue;
             }
-            let mut t = self.dec(g, sb.cap, sa.cap) / (1.0 + sb.w_s / W_REF);
+            let mut t = self.dec(sb.cap, sa.cap) / (1.0 + sb.w_s / W_REF);
             if self.prov[sa.cap as usize].fa != sb.faith {
                 t *= FAITH_PEN;
             }
@@ -461,7 +460,7 @@ impl Hist {
             let factors = [
                 // A.3.8(d): ties broken by tuple order (value, label), labels distance < faith < size <
                 // war; min_by keeps the first minimum, so the array is in label order.
-                (self.dec(g, st.cap, q), Main::Distance),
+                (self.dec(st.cap, q), Main::Distance),
                 (if pr.fa != st.faith { FAITH_PEN } else { 1.0 }, Main::Faith),
                 (
                     if self.state_by_food(sid) {
@@ -607,7 +606,7 @@ impl Hist {
         let Some(told) = &self.input.told else {
             let deg = adj.len() as u64;
             return (u < CONVERT && deg > 0)
-                .then(|| adj[pick(k, p as u64, 1, deg) as usize].0 as usize);
+                .then(|| adj[pick(k, p as u64, 1, deg) as usize] as usize);
         };
         let seat = self.states[self.prov[p].owner as usize].cap as usize;
         u -= CONVERT * self.input.pace * self.prov[p].coh;
@@ -621,7 +620,7 @@ impl Hist {
             u -= **h;
             u < 0.0
         });
-        near.map(|(q, _)| q.0 as usize)
+        near.map(|(q, _)| *q as usize)
     }
 
     pub(super) fn faith(&mut self, k: u64) {
@@ -804,12 +803,16 @@ impl Hist {
         m
     }
 
-    pub(super) fn dec(&self, g: &Geom, cap: u32, q: u32) -> f64 {
+    /// What the way from a seat to the chief place of a land leaves of a force.
+    pub(super) fn dec(&self, cap: u32, q: u32) -> f64 {
         let t = self.prov[cap as usize].tk;
+        let Some(near) = self.way(cap, q) else {
+            return 0.0;
+        };
         if power::holds_in(t) {
-            return power::at_hand(t, g.dr[cap as usize][q as usize] / self.input.kmd);
+            return near.worth(t);
         }
-        math::exp(-g.dr[cap as usize][q as usize] / self.input.reach_km[t])
+        math::exp(-near.days * self.input.kmd / self.input.reach_km[t])
     }
 
     pub(super) fn truce(&self, a: u32, b: u32) -> bool {

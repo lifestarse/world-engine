@@ -38,7 +38,7 @@ pub type Year = i64;
 /// what they eat (`crate::people`), the germs of a state and the later tiers + 1 for trade that goes as far as it is worth
 /// its way (`crate::carriage`) + 1 for states that are what they can feed and reach (`crate::power`) + 1 for new states read off
 /// their lands and houses that eat as in a common year.
-pub const POLITY_VERSION: u32 = 10;
+pub const POLITY_VERSION: u32 = 11;
 /// A new capital reaches its urban bonus over this time (B.1).
 pub const CAPITAL_RAMP_YEARS: i64 = 20;
 /// Period of settlement-level population sync (B.1).
@@ -441,8 +441,6 @@ pub struct PolitySim {
     pub cfg: SimConfig,
     pub st: PolityState,
     pub log: Journal,
-    /// Days of way between the provinces, counted once.
-    pub(crate) ways: holding::Ways,
 }
 
 // Draw addressing: entity spaces and channels.
@@ -542,7 +540,6 @@ impl PolitySim {
             },
             geo,
             cfg,
-            ways: Default::default(),
         }
     }
 

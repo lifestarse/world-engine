@@ -112,6 +112,7 @@ impl Hist {
     /// \[NEW\] Without what is built again from the input: as it reads back from a record.
     pub(crate) fn bare(mut self) -> Hist {
         self.geom = None;
+        self.input.comes = Vec::new();
         self
     }
 
@@ -310,9 +311,7 @@ impl Hist {
         let edges = self.input.adj.iter().any(|a| !a.is_empty());
         for q in 0..n {
             if old[q] < target {
-                let high = self.input.adj[q]
-                    .iter()
-                    .any(|(p, _, _)| old[*p as usize] > old[q]);
+                let high = self.input.adj[q].iter().any(|p| old[*p as usize] > old[q]);
                 if !edges {
                     new[q] = target;
                 } else if high && unit(k, q as u64, 2) < TECH_SPREAD {
@@ -368,7 +367,7 @@ impl Hist {
                 vec![],
             );
             let hit: Vec<usize> = std::iter::once(p)
-                .chain(self.input.adj[p].iter().map(|x| x.0 as usize))
+                .chain(self.input.adj[p].iter().map(|x| *x as usize))
                 .collect();
             for q in hit {
                 self.prov[q].shock = 1.0 - (1.0 - self.prov[q].shock) * (1.0 - SHOCK_LOSS);
@@ -504,7 +503,7 @@ impl Hist {
         let fed = people::fed_on(people, self.cp(p), most, self.tilled(p));
         let crowd = self.crowd(p, people, fed);
         let mut mine = std::mem::take(&mut self.prov[p].plague);
-        let near: Vec<usize> = self.input.adj[p].iter().map(|x| x.0 as usize).collect();
+        let near: Vec<usize> = self.input.adj[p].iter().map(|x| *x as usize).collect();
         let around: Vec<&Plague> = near.iter().map(|q| &self.prov[*q].plague).collect();
         let dice = |name: &str, i: u64| {
             let germ = name.bytes().fold(0, |h, b| mix(h, u64::from(b), 0));

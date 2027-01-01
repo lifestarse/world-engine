@@ -34,9 +34,12 @@ impl Realm for Hist {
         self.prov[land as usize].tk
     }
 
-    fn days(&self, from: u32, to: u32) -> f64 {
-        let far = |g: &Arc<Geom>| g.days[to as usize][from as usize];
-        self.geom.as_ref().map_or(f64::INFINITY, far)
+    fn holder(&self, land: u32) -> Option<u32> {
+        Some(self.prov[land as usize].owner)
+    }
+
+    fn comes(&self, land: u32) -> &[Near] {
+        &self.input.comes[land as usize]
     }
 
     fn follows(&self, land: u32) -> f64 {
@@ -110,7 +113,7 @@ impl Hist {
         let sky: Vec<f64> = (0..n as u64).map(|p| normal(k, p, SKY)).collect();
         let weather = |p: usize| {
             let near = &self.input.adj[p];
-            let around: f64 = near.iter().map(|x| sky[x.0 as usize]).sum();
+            let around: f64 = near.iter().map(|x| sky[*x as usize]).sum();
             let own = sky[p] + around / (near.len().max(1) as f64).sqrt();
             math::exp(rules().weather * own * std::f64::consts::FRAC_1_SQRT_2)
         };
@@ -143,20 +146,19 @@ impl Hist {
     }
 
     /// What stands against somebody who comes to a province of a state.
-    pub(super) fn stands(&self, g: &Geom, army: &[f64], t: u32, q: u32) -> f64 {
+    pub(super) fn stands(&self, army: &[f64], t: u32, q: u32) -> f64 {
         if self.state_by_food(t) {
             return self.behind_walls(t, q);
         }
         let cap = self.states[t as usize].cap;
         let arms = rules().arms[self.prov[cap as usize].tk];
-        army[t as usize] * self.dec(g, cap, q) * arms * DEF_BONUS
+        army[t as usize] * self.dec(cap, q) * arms * DEF_BONUS
     }
 
     /// The war that is worth most to each state that lives by this law, of those its ruler dares: in `best` as
     /// `politics` counts them. Who is at war goes on with it or not at all.
     pub(super) fn quarrels(
         &self,
-        g: &Geom,
         army: &[f64],
         best: &mut BTreeMap<u32, (f64, u32, u32, u32, f64, f64)>,
     ) {
@@ -168,7 +170,7 @@ impl Hist {
             // Every land over the border, with one of his own beside it.
             let mut over: BTreeMap<u32, u32> = BTreeMap::new();
             for p in &st.mem {
-                for (q, _, _) in &self.input.adj[*p as usize] {
+                for q in &self.input.adj[*p as usize] {
                     let (t, occ) = (self.prov[*q as usize].owner, self.prov[*q as usize].occ);
                     if t != a
                         && (st.war_t == i64::from(t) || st.war_t < 0 && !self.truce(a, t))
@@ -179,7 +181,7 @@ impl Hist {
                 }
             }
             let owner = |q: u32| self.prov[q as usize].owner;
-            let stands = |h: &Hist, q: u32| h.stands(g, army, owner(q), q);
+            let stands = |h: &Hist, q: u32| h.stands(army, owner(q), q);
             let Some(aim) = self.best_aim(a, over.keys().copied(), stands, 0.0) else {
                 continue;
             };
@@ -200,7 +202,7 @@ impl Hist {
             }
             let near: BTreeSet<u32> = (sa.mem.iter())
                 .flat_map(|p| &self.input.adj[*p as usize])
-                .map(|x| self.prov[x.0 as usize].owner)
+                .map(|x| self.prov[*x as usize].owner)
                 .filter(|o| *o != a && (*o as usize) < army.len() && self.state_by_food(*o))
                 .collect();
             let (faith, foe) = (sa.faith, sa.war_t);
