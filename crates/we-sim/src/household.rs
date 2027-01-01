@@ -106,8 +106,34 @@ pub fn purse_head(st: &WorldState, pid: PersonId) -> Option<PersonId> {
 /// The economy a member plans and pays with: its own, plus the head's cash, goods and food.
 pub fn pooled_econ(st: &WorldState, pid: PersonId) -> Option<Econ> {
     let p = st.people.get(pid)?;
-    let mut e = p.econ.clone();
-    if let Some(head) = purse_head(st, pid).and_then(|h| st.people.get(h)) {
+    let head = purse_head(st, pid).and_then(|h| st.people.get(h));
+    let mut e = without_goods(p, head);
+    e.dues = p.econ.dues.clone();
+    e.stock = p.econ.stock.clone();
+    for (g, n) in head.iter().flat_map(|h| &h.econ.stock.0) {
+        *e.stock.0.entry(g.clone()).or_insert(0) += *n;
+    }
+    Some(e)
+}
+
+/// \[NEW\] `pooled_econ` as the planner reads it (`DailyWorld::econ`): without the goods and the dues.
+pub(crate) fn planned_econ(st: &WorldState, pid: PersonId) -> Option<Econ> {
+    let head = purse_head(st, pid).and_then(|h| st.people.get(h));
+    Some(without_goods(st.people.get(pid)?, head))
+}
+
+/// The purse, the food, the home and the work of `pooled_econ`.
+fn without_goods(p: &Person, head: Option<&Person>) -> Econ {
+    let mut e = Econ {
+        wallet: p.econ.wallet,
+        stock: Default::default(),
+        larder: p.econ.larder.clone(),
+        home: p.econ.home.clone(),
+        job: p.econ.job.clone(),
+        dues: Vec::new(),
+        income: p.econ.income,
+    };
+    if let Some(head) = head {
         e.wallet.cash = Money(
             e.wallet
                 .cash
@@ -115,14 +141,11 @@ pub fn pooled_econ(st: &WorldState, pid: PersonId) -> Option<Econ> {
                 .max(0)
                 .saturating_add(head.econ.wallet.cash.0.max(0)),
         );
-        for (g, n) in &head.econ.stock.0 {
-            *e.stock.0.entry(g.clone()).or_insert(0) += *n;
-        }
         for lot in &head.econ.larder.0 {
             e.larder.put(lot.clone());
         }
     }
-    Some(e)
+    e
 }
 
 /// Rewrites the payments of a member's household verb onto the purse: money, goods and food that leave

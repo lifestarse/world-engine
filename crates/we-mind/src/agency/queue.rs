@@ -91,7 +91,7 @@ pub trait DailyWorld {
     fn local_minute(&self, pid: PersonId, pm: i64) -> u32;
     /// Selectable verbs and their roles.
     fn verbs(&self, pid: PersonId) -> BTreeMap<VerbKey, Role>;
-    /// The person's economy (for the planner).
+    /// The person's economy (for the planner, who reads neither its goods nor its dues: they may be left out).
     fn econ(&self, pid: PersonId) -> Option<&Econ>;
     /// Planner inputs at pm.
     fn plan_inputs(&self, pid: PersonId, pm: i64) -> PlanInputs;

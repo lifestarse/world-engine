@@ -8,7 +8,7 @@ use crate::events::SimEvent;
 use crate::oracles::{road_gaps, WalkPace, WorldOracles, ROAD_MUD_ABOUT, ROAD_SNOW_ABOUT};
 use crate::sky::{OutsideGround, MUD_GAP, SNOW_GAP};
 use crate::state::{ControlKind, Person, WorldState};
-use std::cell::{Cell, RefCell, RefMut};
+use std::cell::{Cell, OnceCell, RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet};
 use we_body::body::StepCtx;
 use we_body::params::BodyParams;
@@ -203,8 +203,9 @@ struct Daily<'a> {
     exec: &'a mut dyn ActExecutor,
     events: Vec<SimEvent>,
     actors: Vec<PersonId>,
-    /// The economy each actor plans with: its own plus the purse and the larder of its household (`household`).
-    pooled: BTreeMap<PersonId, Econ>,
+    /// The economy each actor plans with: its own plus the purse and the larder of its household (`household`). Folded
+    /// when the first turn begins (`hold`): in a slice without turns nobody plans.
+    pooled: OnceCell<BTreeMap<PersonId, Econ>>,
     /// The last commute lead asked for: person, personal minute, minutes. One decision asks for it in
     /// the view, for the road of the Work role and again on every retry; an action that ran ends it.
     lead: Cell<Option<(PersonId, i64, u32)>>,
@@ -238,7 +239,6 @@ impl<'a> Daily<'a> {
         exec: &'a mut dyn ActExecutor,
         actors: Vec<PersonId>,
     ) -> Daily<'a> {
-        let pooled = Self::pool(st, &actors);
         let seen = |(code, about): &RoadGap| {
             st.gaps
                 .seen()
@@ -254,7 +254,7 @@ impl<'a> Daily<'a> {
             exec,
             events: Vec::new(),
             actors,
-            pooled,
+            pooled: OnceCell::new(),
             lead: Cell::new(None),
             outside: RefCell::default(),
             ground_gaps: RefCell::default(),
@@ -345,13 +345,20 @@ impl<'a> Daily<'a> {
         }
         open
     }
-    fn pool(st: &WorldState, ids: &[PersonId]) -> BTreeMap<PersonId, Econ> {
-        ids.iter()
-            .filter_map(|id| crate::household::pooled_econ(st, *id).map(|e| (*id, e)))
-            .collect()
+    fn pooled(&self) -> &BTreeMap<PersonId, Econ> {
+        self.pooled.get_or_init(|| {
+            self.actors
+                .iter()
+                .filter_map(|id| crate::household::planned_econ(self.st, *id).map(|e| (*id, e)))
+                .collect()
+        })
     }
     /// After `pid` acted: its purse and the purse of everybody who shares it changed.
     fn repool(&mut self, pid: PersonId) {
+        // Nobody has planned yet: whoever does folds them as they are then.
+        if self.pooled.get().is_none() {
+            return;
+        }
         let head = crate::household::purse_head(self.st, pid).unwrap_or(pid);
         let touched: Vec<PersonId> = self
             .actors
@@ -362,8 +369,9 @@ impl<'a> Daily<'a> {
             })
             .collect();
         for o in touched {
-            if let Some(e) = crate::household::pooled_econ(self.st, o) {
-                self.pooled.insert(o, e);
+            let e = crate::household::planned_econ(self.st, o);
+            if let (Some(e), Some(pooled)) = (e, self.pooled.get_mut()) {
+                pooled.insert(o, e);
             }
         }
     }
@@ -885,7 +893,7 @@ impl DailyWorld for Daily<'_> {
         m
     }
     fn econ(&self, pid: PersonId) -> Option<&Econ> {
-        self.pooled
+        self.pooled()
             .get(&pid)
             .or_else(|| self.st.people.get(pid).map(|p| &p.econ))
     }
@@ -937,6 +945,8 @@ impl DailyWorld for Daily<'_> {
     /// It is the first question of every turn, so here the turn gets its instant (`WorldState::moment`): the world clock
     /// stands still while the turns run.
     fn hold(&mut self, pid: PersonId, pm: i64) -> Option<u32> {
+        // The purses as they are before anybody has his turn.
+        self.pooled();
         let at = Instant::at_minute(pm);
         self.st.worked = Some(at);
         let driven = self.st.people.get(pid)?.control != ControlKind::Npc;
@@ -1468,6 +1478,123 @@ mod tests {
     const HOME: PlaceId = PlaceId(1);
     const STREET: PlaceId = PlaceId(2);
     const WORK: PlaceId = PlaceId(3);
+
+    /// The planner goes by the same steps whether the goods and the dues are in the purse or not, and the rest of it is
+    /// the same to the last gram.
+    #[test]
+    fn the_planner_misses_nothing_in_a_purse_without_goods() {
+        use crate::household::{planned_econ, pooled_econ, purse_head};
+        use we_contracts::keys::GoodId;
+        use we_core::time::LocalDay;
+        use we_mind::agency::planner::{expand, PlanCtx};
+        use we_mind::person::money::{Due, IncomeKind};
+        let or = oracles(false);
+        let (mut st, ids) = world(21, &or);
+        let (head, member) = (ids[0], ids[1]);
+        let now = st.now;
+        for (pid, n) in [(head, 3), (member, 2)] {
+            let p = st.people.get_mut(pid).expect("p");
+            p.ext.home = Some(PlaceId(501));
+            for good in ["rope", "soap"] {
+                p.econ.stock.0.insert(GoodId::new(good).expect("good"), n);
+            }
+            p.econ.dues.push(Due {
+                kind: IncomeKind::Wage,
+                day: LocalDay(3),
+                amount: Money(70),
+                payer: Party::World,
+            });
+        }
+        assert_eq!(purse_head(&st, member), Some(head));
+        let mut steps = 0;
+        for (his, hers) in [(1000, 200), (-50, 30_000), (40_000, -7), (0, 0)] {
+            st.people.get_mut(head).expect("p").econ.wallet.cash = Money(his);
+            st.people.get_mut(member).expect("p").econ.wallet.cash = Money(hers);
+            for pid in ids.iter().copied() {
+                let full = pooled_econ(&st, pid).expect("econ");
+                let lean = planned_econ(&st, pid).expect("econ");
+                assert!(lean.stock.0.is_empty() && lean.dues.is_empty());
+                let bare = Econ {
+                    stock: Default::default(),
+                    dues: Vec::new(),
+                    ..full.clone()
+                };
+                assert_eq!(lean, bare);
+                let both = if pid == member {
+                    his.max(0) + hers.max(0)
+                } else {
+                    st.people.get(pid).expect("p").econ.wallet.cash.0
+                };
+                assert_eq!(lean.wallet.cash, Money(both));
+                let mut exec = NoExecutor;
+                let d = Daily::new(&mut st, &or, &mut exec, ids.clone());
+                let inp = d.plan_inputs(pid, now.minute().0);
+                let ctx = |econ, minute| PlanCtx {
+                    econ,
+                    prices: inp.prices,
+                    day: inp.day,
+                    minute,
+                    day_minutes: inp.day_minutes,
+                    light: inp.light,
+                    raw: inp.raw,
+                    to_wake: None,
+                    to_shift_end: inp.to_shift_end,
+                    wound: WoundNeed::None,
+                    bleeds: false,
+                    healer: false,
+                    help: None,
+                    sleep_min: inp.sleep_min,
+                    stall: inp.stall.as_ref(),
+                    meal_kcal: inp.meal_kcal,
+                    coming: false,
+                };
+                for role in Role::ALL {
+                    for minute in (0..inp.day_minutes).step_by(60) {
+                        let none = BTreeSet::new();
+                        let way = expand(role, &ctx(&lean, minute), &none);
+                        assert_eq!(way, expand(role, &ctx(&full, minute), &none));
+                        steps += way.len();
+                    }
+                }
+            }
+        }
+        let full = pooled_econ(&st, member).expect("econ");
+        let own = |pid| &st.people.get(pid).expect("p").econ;
+        let kcal = |e: &Econ| in_store(&e.larder, false, false) + in_store(&e.larder, true, false);
+        let (a, b) = (kcal(own(head)), kcal(own(member)));
+        assert!(a > 0.0 && (kcal(&full) - a - b).abs() < 1e-6 * a);
+        assert!(full.stock.0.values().filter(|n| **n == 5).count() == 2 && full.dues.len() == 1);
+        assert!(steps > 0);
+    }
+
+    /// The purses are folded before the first turn and not for a slice without one; what changes them later comes by
+    /// `repool`.
+    #[test]
+    fn purses_are_folded_when_the_first_turn_begins() {
+        let or = oracles(false);
+        let (mut st, ids) = world(27, &or);
+        let (me, pm) = (ids[0], st.now.minute().0);
+        let plan = |busy_until| Plan {
+            busy_until,
+            ..Plan::default()
+        };
+        let mut exec = NoExecutor;
+        let mut d = Daily::new(&mut st, &or, &mut exec, ids);
+        let mut plans = BTreeMap::from([(me, plan(pm + 1))]);
+        let rep = we_mind::step_people(&mut d, &mut plans, pm, 8, &or.mind);
+        assert_eq!((rep.turns, d.pooled.get().is_none()), (0, true));
+        d.hold(me, pm);
+        assert!(d.pooled.get().is_some());
+        let had = d.econ(me).expect("econ").wallet.cash;
+        let purse = |d: &mut Daily<'_>| {
+            let p = d.st.people.get_mut(me).expect("me");
+            p.econ.wallet.cash.0 += 11;
+        };
+        purse(&mut d);
+        assert_eq!(d.econ(me).expect("econ").wallet.cash, had);
+        d.repool(me);
+        assert_eq!(d.econ(me).expect("econ").wallet.cash.0, had.0 + 11);
+    }
 
     /// home - street - work, 600 m each under the open sky.
     fn roads() -> GraphRoads {
