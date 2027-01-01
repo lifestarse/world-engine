@@ -612,9 +612,7 @@ pub fn shelter_at(
     Some(raw.room(warm.share(), warm.keep_c))
 }
 
-/// \[NEW\] The air at a place under a roof at `at`, for the things that lie there: that of `air::air_at`, still. None as
-/// the place = a room of the settlement that is no home (a stall, a store). None when the weather or the pressure is
-/// unknown.
+/// \[NEW\] The air of one room at one instant (`air::RoomAirs`).
 pub fn room_air(
     st: &WorldState,
     or: &WorldOracles,
@@ -622,23 +620,7 @@ pub fn room_air(
     room: Option<PlaceId>,
     at: Instant,
 ) -> Option<RoomAir> {
-    let s = st.sites.get(site)?;
-    let place = or.place(st, s.lat, s.lon, at)?;
-    let env = crate::air::air_at(st, or, site, room, at)?;
-    let (air_c, rh) = (env.air_c?, env.rh?);
-    let vapour_kpa = rh.clamp(0.0, 1.0) * we_body::thermal::p_sat_kpa(air_c);
-    let kelvin = air_c + we_core::units::ZERO_CELSIUS_K;
-    // Whether anything lives here whose germs could be in the air.
-    let planet = or.model.as_ref();
-    let life =
-        s.population > 0 || planet.is_some_and(|m| m.biosphere.is_some() || m.conditions.has_life);
-    (kelvin.is_finite() && vapour_kpa.is_finite()).then_some(RoomAir {
-        kelvin,
-        vapour_kpa,
-        wind: INDOOR_WIND_M_S,
-        place,
-        life,
-    })
+    crate::air::RoomAirs::new(st, or).at(site, room, at)
 }
 
 /// \[NEW\] Mean outside air of the `day_min` minutes that end at `at`, C. None when the weather is unknown.

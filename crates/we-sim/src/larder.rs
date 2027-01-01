@@ -4,6 +4,7 @@
 //! every grain. What becomes of a lot is told by the laws of matter behind oracles::MatterOracle, never here.
 //!
 //! The larder of a household is that of who keeps its purse (household::purse_head), as the cash is.
+use crate::air::RoomAirs;
 use crate::daily::OFFSCREEN_PAL;
 use crate::effects::apply_effects;
 use crate::events::SimEvent;
@@ -140,12 +141,17 @@ fn site_of(st: &WorldState, pool: FoodAt) -> Option<SiteId> {
 }
 
 /// The air a larder has: that of the home it stands in.
-fn air_of(st: &WorldState, or: &WorldOracles, pool: FoodAt, at: Instant) -> Option<RoomAir> {
+fn air_in(airs: &RoomAirs<'_>, pool: FoodAt, at: Instant) -> Option<RoomAir> {
     let home = match pool {
-        FoodAt::Of(Party::Person(p)) => st.people.get(p).and_then(|p| p.ext.home),
+        FoodAt::Of(Party::Person(p)) => airs.st.people.get(p).and_then(|p| p.ext.home),
         _ => None,
     };
-    crate::sky::room_air(st, or, site_of(st, pool)?, home, at)
+    airs.at(site_of(airs.st, pool)?, home, at)
+}
+
+/// `air_in` for who asks once.
+fn air_of(st: &WorldState, or: &WorldOracles, pool: FoodAt, at: Instant) -> Option<RoomAir> {
+    air_in(&RoomAirs::new(st, or), pool, at)
 }
 
 /// Whether somebody of the household is driven from outside: his food is worked out like the things in his hand.
@@ -422,10 +428,11 @@ fn age_one(
     let mut airs: BTreeMap<Instant, Option<Vec<(RoomAir, Span)>>> = BTreeMap::new();
     let mut wrong: Vec<(&'static str, String)> = Vec::new();
     let old = |l: &Lot| l.lump.aged_to < at;
+    let rooms = RoomAirs::new(st, or);
     for lot in lots.iter().filter(|l| old(l) && or.matter.is_some()) {
         let from = lot.lump.aged_to;
         airs.entry(from)
-            .or_insert_with(|| cells(st, or, pool, from, at));
+            .or_insert_with(|| cells(&rooms, pool, from, at));
     }
     // Exactly it takes long: all lots at once, and then into the book one after the other.
     let mut fates = or.matter.as_ref().filter(|_| exactly).map(|laws| {
@@ -500,9 +507,10 @@ pub fn lots_at(
         return vec![None; lots.len()];
     };
     let mut airs: BTreeMap<Instant, Option<Vec<(RoomAir, Span)>>> = BTreeMap::new();
+    let rooms = RoomAirs::new(st, or);
     for from in lots.iter().map(|l| l.lump.aged_to) {
         airs.entry(from)
-            .or_insert_with(|| cells(st, or, pool, from, at));
+            .or_insert_with(|| cells(&rooms, pool, from, at));
     }
     let one = |lot: &Lot| {
         let air = airs.get(&lot.lump.aged_to)?.as_ref()?;
@@ -517,12 +525,12 @@ pub fn lots_at(
 
 /// The air of a larder from one instant to another: a cell for each local day, taken at its middle. None = unknown.
 pub fn cells(
-    st: &WorldState,
-    or: &WorldOracles,
+    airs: &RoomAirs<'_>,
     pool: FoodAt,
     from: Instant,
     to: Instant,
 ) -> Option<Vec<(RoomAir, Span)>> {
+    let st = airs.st;
     let site = st.sites.get(site_of(st, pool)?)?;
     let day = Span::minutes(i64::from(site.day_min().max(1))).as_ms();
     let all = to.since(from).as_ms();
@@ -533,7 +541,7 @@ pub fn cells(
         .filter(|(a, b)| a < b)
         .map(|(a, b)| {
             let middle = from.saturating_add(Span::ms(a + (b - a) / 2));
-            let air = air_of(st, or, pool, middle)?;
+            let air = air_in(airs, pool, middle)?;
             Some((air, Span::ms(b - a)))
         })
         .collect()
@@ -807,13 +815,13 @@ fn air_at(key: &AirKey, air: &RoomAir) -> RoomAir {
 /// It only looks; `work_out_recipe` fills them in, on any thread and in any order. The air is that of the step of the table, so
 /// the same recipe is always asked for in the same words. `who`: only what these ask for; None = all.
 pub fn recipes_wanted(
-    st: &WorldState,
-    or: &WorldOracles,
+    airs: &RoomAirs<'_>,
     site: SiteId,
     who: Option<&BTreeSet<PersonId>>,
     at: &[Instant],
 ) -> Vec<(SpecKey, RoomAir)> {
-    let (Some(laws), Some(s)) = (&or.matter, st.sites.get(site)) else {
+    let st = airs.st;
+    let (Some(laws), Some(s)) = (&airs.or.matter, st.sites.get(site)) else {
         return Vec::new();
     };
     let meant = |id: &PersonId| who.is_none_or(|w| w.contains(id));
@@ -835,7 +843,7 @@ pub fn recipes_wanted(
             .iter()
             .flat_map(|(id, p)| [p.ext.home, crate::agents::where_at(st, *id, *at)]);
         for room in rooms.chain([None]).collect::<BTreeSet<_>>() {
-            let Some(air) = crate::sky::room_air(st, or, site, room, *at) else {
+            let Some(air) = airs.at(site, room, *at) else {
                 continue;
             };
             for spec in &specs {
@@ -1034,12 +1042,13 @@ pub fn cook_ahead(
     };
     let from = FoodAt::Of(*by);
     let laws = or.matter.clone()?;
-    let air = air_of(st, or, from, at)?;
+    let rooms = RoomAirs::new(st, or);
+    let air = air_in(&rooms, from, at)?;
     let mut pools = Vec::new();
     for pool in reach(st, from) {
         let lots = larder_at(st, pool).into_iter().flat_map(|l| l.0.iter());
         let raw = lots.filter(|l| l.spec == *spec && !ready(l));
-        let aged = raw.map(|l| (l.clone(), cells(st, or, pool, l.lump.aged_to, at)));
+        let aged = raw.map(|l| (l.clone(), cells(&rooms, pool, l.lump.aged_to, at)));
         pools.push(aged.collect::<Vec<_>>());
     }
     let (spec, way) = (spec.clone(), way.clone());

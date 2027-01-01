@@ -6,11 +6,13 @@
 use crate::clothes::Skin;
 use crate::fires;
 pub use crate::fires::{home_heat, HomeHeat};
-use crate::oracles::WorldOracles;
-use crate::sky::{RawAir, RoomSlice, RoomWarmth, SLICE_MIN};
+use crate::oracles::{RoomAir, WorldOracles};
+use crate::sky::{RawAir, RoomSlice, RoomWarmth, INDOOR_WIND_M_S, SLICE_MIN};
 use crate::state::WorldState;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use we_contracts::body::BodyEnv;
+use we_contracts::env::PlacePhysics;
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::time::{Instant, Span};
 use we_core::units::ZERO_CELSIUS_K;
@@ -59,20 +61,70 @@ pub fn site_air(
     })
 }
 
-/// `site_air` of the hour that holds `at`, whose row the daily step has too.
-fn hour_air(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Option<SiteAir> {
+/// The start of the local day of a site and the end of its hour that holds `at`.
+fn hour_of(st: &WorldState, site: SiteId, at: Instant) -> Option<(Instant, Instant)> {
     let s = st.sites.get(site)?;
     let clock = s.clock(st.epoch);
     let from = clock.day_start(clock.local(at).day);
     let hours = at.since(from).as_minutes_floor().div_euclid(SLICE_MIN) + 1;
     let to = from.saturating_add(Span::minutes(hours * SLICE_MIN));
-    site_air(
-        st,
-        or,
-        site,
-        from,
-        to.min(from.saturating_add(s.local_day.len)),
-    )
+    Some((from, to.min(from.saturating_add(s.local_day.len))))
+}
+
+/// `site_air` of the hour that holds `at`, whose row the daily step has too.
+fn hour_air(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Option<SiteAir> {
+    let (from, to) = hour_of(st, site, at)?;
+    site_air(st, or, site, from, to)
+}
+
+/// \[NEW\] The air of rooms for who asks for many of them at once (`sky::room_air`): all rooms of a settlement have one air outside
+/// in an hour, and it is worked out once. It holds the state, so nothing changes while it is there.
+pub struct RoomAirs<'a> {
+    pub st: &'a WorldState,
+    pub or: &'a WorldOracles,
+    /// By the end of the hour.
+    hours: RefCell<BTreeMap<(SiteId, Instant), Option<SiteAir>>>,
+    places: RefCell<BTreeMap<(SiteId, Instant), Option<PlacePhysics>>>,
+}
+
+impl<'a> RoomAirs<'a> {
+    pub fn new(st: &'a WorldState, or: &'a WorldOracles) -> RoomAirs<'a> {
+        RoomAirs {
+            st,
+            or,
+            hours: RefCell::default(),
+            places: RefCell::default(),
+        }
+    }
+
+    /// The air at a place under a roof at `at`, for the things that lie there: that of `air_at`, still. None as the place = a
+    /// room of the settlement that is no home (a stall, a store). None when the weather or the pressure is unknown.
+    pub fn at(&self, site: SiteId, room: Option<PlaceId>, at: Instant) -> Option<RoomAir> {
+        let (st, or) = (self.st, self.or);
+        let s = st.sites.get(site)?;
+        let mut places = self.places.borrow_mut();
+        let place = places.entry((site, at));
+        let place = (*place.or_insert_with(|| or.place(st, s.lat, s.lon, at)))?;
+        let (from, to) = hour_of(st, site, at)?;
+        let mut hours = self.hours.borrow_mut();
+        let hour = hours.entry((site, to));
+        let hour = hour.or_insert_with(|| site_air(st, or, site, from, to));
+        let env = hour.as_ref()?.at(st, or, room, at)?;
+        let (air_c, rh) = (env.air_c?, env.rh?);
+        let vapour_kpa = rh.clamp(0.0, 1.0) * we_body::thermal::p_sat_kpa(air_c);
+        let kelvin = air_c + ZERO_CELSIUS_K;
+        // Whether anything lives here whose germs could be in the air.
+        let planet = or.model.as_ref();
+        let life = s.population > 0
+            || planet.is_some_and(|m| m.biosphere.is_some() || m.conditions.has_life);
+        (kelvin.is_finite() && vapour_kpa.is_finite()).then_some(RoomAir {
+            kelvin,
+            vapour_kpa,
+            wind: INDOOR_WIND_M_S,
+            place,
+            life,
+        })
+    }
 }
 
 /// The air at a place at an instant. No place = a room that is no home. None = the weather is not known.

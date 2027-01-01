@@ -21,6 +21,7 @@ use we_core::record::EventStore;
 use we_core::sched::Lod;
 use we_core::time::{Instant, Span};
 use we_hazards::cataclysm::{years_of, Detail, Shelter};
+use we_sim::air::RoomAirs;
 use we_sim::fires::Fires;
 use we_sim::oracles::{Fate, MatterOracle, RoomAir};
 use we_sim::state::ControlKind;
@@ -213,10 +214,12 @@ impl<S: EventStore> Engine<S> {
         if let Some(mut ahead) = self.ahead.take() {
             // First what is asked for soonest: a fire at its next mark, a recipe at any look.
             let mut errands = self.fires_ahead(&mut ahead.fires);
-            errands.extend(self.recipes_near(&mut ahead.recipes));
-            errands.extend(self.sniffs_ahead(&mut ahead.sniffs));
+            let airs = self.room_airs();
+            errands.extend(self.recipes_near(&airs, &mut ahead.recipes));
+            errands.extend(self.sniffs_ahead(&airs, &mut ahead.sniffs));
+            let stood = self.stood_ahead(&airs, &mut ahead.stood);
             errands.extend(self.meals_ahead(&mut ahead.meals));
-            errands.extend(self.stood_ahead(&mut ahead.stood));
+            errands.extend(stood);
             errands.extend(self.cookings_ahead(&mut ahead.cookings));
             send(errands, MEAL_HANDS, || ());
             // A dish whose recipe is on the way would not be cooked there.
@@ -352,7 +355,7 @@ impl<S: EventStore> Engine<S> {
     /// Who drives a person soon looks at what he has at home, and smells it: a dish still hot takes the laws long. Only food
     /// that is looked at as it lies; what stands far back is worked out for the very instant first. The air of a store goes by
     /// steps, so all its steps of the next while are asked for. `done`: as in `meals_ahead`.
-    fn sniffs_ahead(&self, done: &mut Vec<Sniff>) -> Vec<Errand> {
+    fn sniffs_ahead(&self, airs: &RoomAirs<'_>, done: &mut Vec<Sniff>) -> Vec<Errand> {
         let Some(laws) = &self.or.matter else {
             return Vec::new();
         };
@@ -368,7 +371,7 @@ impl<S: EventStore> Engine<S> {
             if near.is_empty() {
                 continue;
             }
-            let air = |at| we_sim::sky::room_air(&self.st, &self.or, p.core.site, None, at);
+            let air = |at| airs.at(p.core.site, None, at);
             let of = (near.iter().map(|l| (l.lump.aged_to, l.pieces))).collect::<Vec<_>>();
             let same = done.iter().find(|s| s.whose == id && s.of == of);
             // A new air that was not foreseen (somebody came in, a fire went out) is looked at anew.
@@ -405,7 +408,7 @@ impl<S: EventStore> Engine<S> {
 
     /// What stands at home far back and will be looked at is run up to the minutes of the next while, in every air they have.
     /// `done`: as in `meals_ahead`.
-    fn stood_ahead(&self, done: &mut Vec<Sniff>) -> Vec<Errand> {
+    fn stood_ahead(&self, rooms: &RoomAirs<'_>, done: &mut Vec<Sniff>) -> Vec<Errand> {
         let Some(laws) = &self.or.matter else {
             return Vec::new();
         };
@@ -421,7 +424,7 @@ impl<S: EventStore> Engine<S> {
                 let laid = lot.lump.aged_to;
                 // A look at so much of its time in this air. More than a day has more than one.
                 let look = |at: Instant| {
-                    let cells = we_sim::larder::cells(st, &self.or, pool, laid, at)?;
+                    let cells = we_sim::larder::cells(rooms, pool, laid, at)?;
                     <[(RoomAir, Span); 1]>::try_from(cells)
                         .ok()
                         .map(|[one]| one)
@@ -466,6 +469,11 @@ impl<S: EventStore> Engine<S> {
         out
     }
 
+    /// The air of the rooms while somebody looks.
+    fn room_airs(&self) -> RoomAirs<'_> {
+        RoomAirs::new(&self.st, &self.or)
+    }
+
     /// The settlements that are lived in day by day.
     fn lived_in(&self) -> BTreeSet<SiteId> {
         let sites = self.st.sites.iter();
@@ -476,7 +484,11 @@ impl<S: EventStore> Engine<S> {
     /// The recipes of those who drive a person, in the air as it is and as it will be in the next while: it changes when somebody
     /// lights a fire or comes in, and a menu tells how long each food cooks. Near the end of the day those of all people then, for
     /// all sit down. `asked`: those on the way.
-    fn recipes_near(&self, asked: &mut Vec<(SpecKey, RoomAir)>) -> Vec<Errand> {
+    fn recipes_near(
+        &self,
+        airs: &RoomAirs<'_>,
+        asked: &mut Vec<(SpecKey, RoomAir)>,
+    ) -> Vec<Errand> {
         let Some(laws) = &self.or.matter else {
             return Vec::new();
         };
@@ -486,7 +498,7 @@ impl<S: EventStore> Engine<S> {
         let sites: BTreeSet<SiteId> = sites.map(|p| p.core.site).collect();
         let soon = [now, now + STAND_STEP, now + SNIFF_FAR];
         let wanted =
-            |site, who, at: &[Instant]| we_sim::larder::recipes_wanted(st, &self.or, site, who, at);
+            |site, who, at: &[Instant]| we_sim::larder::recipes_wanted(airs, site, who, at);
         let near = sites.into_iter().flat_map(|s| wanted(s, Some(&who), &soon));
         let mut all: Vec<(SpecKey, RoomAir)> = near.collect();
         if let Some(end) = self.day_ends() {
@@ -510,8 +522,8 @@ impl<S: EventStore> Engine<S> {
         };
         let looks: Vec<Instant> = looks(now).collect();
         let sites = self.lived_in().into_iter();
-        let wanted =
-            sites.flat_map(|s| we_sim::larder::recipes_wanted(&self.st, &self.or, s, None, &looks));
+        let airs = self.room_airs();
+        let wanted = sites.flat_map(|s| we_sim::larder::recipes_wanted(&airs, s, None, &looks));
         wanted.map(|r| recipe_errand(laws, r)).collect()
     }
 
@@ -526,6 +538,7 @@ impl<S: EventStore> Engine<S> {
         let stalls = stalls.map(|(id, s)| (id, None, &s.market.larder));
         let homes = self.st.people.iter();
         let homes = homes.map(|(_, p)| (p.core.site, p.ext.home, &p.econ.larder));
+        let rooms = self.room_airs();
         let mut airs: BTreeMap<(SiteId, Option<PlaceId>, Instant), _> = BTreeMap::new();
         let mut out: Vec<Errand> = Vec::new();
         for (site, home, larder) in stalls.chain(homes) {
@@ -535,7 +548,7 @@ impl<S: EventStore> Engine<S> {
             let mut air = |at: Instant| {
                 *airs
                     .entry((site, home, at))
-                    .or_insert_with(|| we_sim::sky::room_air(&self.st, &self.or, site, home, at))
+                    .or_insert_with(|| rooms.at(site, home, at))
             };
             let mut lots = Vec::new();
             for lot in &larder.0 {
@@ -691,6 +704,36 @@ pub(crate) mod tests {
         e
     }
 
+    /// `RoomAirs` works the air of an hour out once: every room has in it what it has for who asks for it alone.
+    #[test]
+    fn rooms_asked_together_have_the_air_of_each_alone() {
+        struct Turning(we_sim::oracles::WeatherSample);
+        impl we_sim::oracles::WeatherOracle for Turning {
+            fn at(&self, _: f64, _: f64, at: Instant) -> Option<we_sim::oracles::WeatherSample> {
+                let mut now = self.0;
+                now.air_c += (at.minute().0.div_euclid(60) % 7) as f64;
+                Some(now)
+            }
+        }
+        let mut e = home(false);
+        let calm = (e.or.weather.as_ref()).and_then(|w| w.at(0.0, 0.0, e.st.now));
+        e.or.weather = Some(Arc::new(Turning(calm.unwrap())));
+        let rooms: BTreeSet<_> = (e.st.people.iter())
+            .flat_map(|(_, p)| [(p.core.site, p.ext.home), (p.core.site, None)])
+            .collect();
+        let airs = e.room_airs();
+        let mut kinds = BTreeSet::new();
+        for minutes in (0..3000).step_by(25) {
+            let at = e.st.now + Span::minutes(minutes);
+            for (site, room) in &rooms {
+                let alone = we_sim::sky::room_air(&e.st, &e.or, *site, *room, at);
+                assert_eq!(airs.at(*site, *room, at), alone, "{room:?} {minutes}");
+                kinds.extend(alone.map(|a| a.kelvin.to_bits()));
+            }
+        }
+        assert!(kinds.len() > 10, "{}", kinds.len());
+    }
+
     #[test]
     fn who_looks_ahead_lives_the_same_world() {
         let lived = |live| {
@@ -762,11 +805,14 @@ pub(crate) mod tests {
         let noted = Arc::new(Noted::default());
         e.or.matter = Some(noted.clone());
         let mut done = Vec::new();
-        run_errands(e.sniffs_ahead(&mut done), 1);
+        run_errands(e.sniffs_ahead(&e.room_airs(), &mut done), 1);
         let take = || std::mem::take(&mut *noted.0.lock().unwrap());
         let before = take();
         assert!(!before.is_empty());
-        assert!(e.sniffs_ahead(&mut done).is_empty(), "asked twice");
+        assert!(
+            e.sniffs_ahead(&e.room_airs(), &mut done).is_empty(),
+            "asked twice"
+        );
         e.observe(we_contracts::keys::ControllerId(1)).unwrap();
         let sniffed = take();
         let at_food = sniffed.iter().filter(|q| before.iter().any(|b| b.0 == q.0));
@@ -858,11 +904,14 @@ pub(crate) mod tests {
         e.or.matter = Some(noted.clone());
         e.st.now = e.st.now + Span::minutes(200);
         let mut done = Vec::new();
-        run_errands(e.stood_ahead(&mut done), 1);
+        run_errands(e.stood_ahead(&e.room_airs(), &mut done), 1);
         let take = || std::mem::take(&mut *noted.0.lock().unwrap());
         let before = take();
         assert!(!before.is_empty());
-        assert!(e.stood_ahead(&mut done).is_empty(), "asked twice");
+        assert!(
+            e.stood_ahead(&e.room_airs(), &mut done).is_empty(),
+            "asked twice"
+        );
         for minute in [0, 7, 29] {
             let who = e.looked_at().into_iter().next().unwrap();
             let pool = FoodAt::Of(Party::Person(who));
@@ -931,7 +980,7 @@ pub(crate) mod tests {
             let e = home(live);
             let looks: Vec<Instant> = looks(e.st.now).collect();
             let site = *e.lived_in().first().unwrap();
-            we_sim::larder::recipes_wanted(&e.st, &e.or, site, None, &looks).len()
+            we_sim::larder::recipes_wanted(&e.room_airs(), site, None, &looks).len()
         };
         assert!(wanted(false) > 0);
         assert_eq!(wanted(true), 0);
