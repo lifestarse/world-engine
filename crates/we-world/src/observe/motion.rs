@@ -3,6 +3,7 @@
 
 use super::*;
 use we_contracts::scales::ArenaPosture;
+use we_contracts::space::Transit;
 use we_core::geo::Xy;
 use we_core::time::Instant;
 
@@ -61,15 +62,32 @@ pub struct Mover {
     pub walk: Option<WalkView>,
 }
 
-/// A walk from one place of the settlement to another, through the street.
+/// A walk from one place of the settlement to another, along its streets.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct WalkView {
+    pub leg: LegView,
     /// None = the length of the road is not known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pace_m_s: Option<f64>,
     /// Told of himself only: nobody sees where another is going and when he will be there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub way: Option<WayView>,
+}
+
+/// Where on the map (`MapView`) somebody walks now: in a line from one of these cells to the other, in all his walk at one pace.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LegView {
+    /// The settlement has no plan.
+    NoPlan,
+    /// He walks where the plan has no ground, as in the fields, or nobody knows his road.
+    OffPlan,
+    Between {
+        from: [i32; 2],
+        to: [i32; 2],
+        /// The share of the line he has done, 0..=1.
+        done: f64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -184,18 +202,16 @@ impl<S: EventStore> Engine<S> {
             })
         } else {
             mine.posture = p.body.as_ref().map(|b| b.posture.arena(false));
-            mine.walk = self
-                .walk_of(pid)
-                .map(|(from, to, left, by, metres)| WalkView {
-                    pace_m_s: pace(left, by, metres),
-                    way: Some(WayView {
-                        from: place(from),
-                        to: place(to),
-                        left,
-                        by,
-                        metres: metres.map(cm),
-                    }),
-                });
+            mine.walk = self.walk_seen(pid).map(|(view, w, metres)| WalkView {
+                way: Some(WayView {
+                    from: place(w.frm),
+                    to: place(w.to),
+                    left: w.depart,
+                    by: w.arrive,
+                    metres: metres.map(cm),
+                }),
+                ..view
+            });
             let view = we_sim::senses::view_of(&self.st, &self.or, pid, here, self.st.now);
             if let Some(view) = &view {
                 let mut there = self.people_noticed(view, view.light(&self.st, &self.or));
@@ -209,10 +225,7 @@ impl<S: EventStore> Engine<S> {
                         who: self.ref_he_has(s, a).filter(|_| self.told_who(pid, o, how)),
                         posture: self.posture_seen(a, how.seen, None),
                         gesture: self.gesture_shown(o),
-                        walk: self.walk_of(o).map(|(_, _, left, by, metres)| WalkView {
-                            pace_m_s: pace(left, by, metres),
-                            way: None,
-                        }),
+                        walk: self.walk_seen(o).map(|(view, ..)| view),
                         ..Mover::default()
                     });
                 }
@@ -255,26 +268,30 @@ impl<S: EventStore> Engine<S> {
         })
     }
 
-    /// The walk somebody is on between two places of his settlement, by his trail: from, to, when he left, when he is
-    /// there, and the length of the road where it is known.
-    fn walk_of(&self, pid: PersonId) -> Option<(PlaceId, PlaceId, Instant, Instant, Option<f64>)> {
-        let (a, now, all) = (ActorId::Person(pid), self.st.now, &self.st.whereabouts);
-        if all.spot_at(a, now) != Some(Spot::OnTheWay) {
-            return None;
-        }
-        let days = |n: i64| now.saturating_add(Span::std_days(n));
-        let left = *all
-            .moves_between(a, days(-2), now.saturating_add(Span(1)))
-            .last()?;
-        let by = *all.moves_between(a, now, days(2)).first()?;
-        let from = all.place_at(a, left.saturating_add(Span(-1)))?;
-        let to = all.place_at(a, by)?;
+    /// The walk somebody is on between two places of his settlement as others see it, the walk itself, and the length of the
+    /// road where it is known.
+    fn walk_seen(&self, pid: PersonId) -> Option<(WalkView, Transit, Option<f64>)> {
+        let now = self.st.now;
+        let (w, road) = we_sim::homes::walks::walk_of(&self.st, pid, now)?;
         let site = self.st.people.get(pid)?.core.site;
-        let metres = self.graphs.get(&site).and_then(|g| {
-            let r = we_space::route::route(&g.graph, from, to, &Default::default());
-            r.metres.filter(|_| r.unknown == 0)
-        });
-        Some((from, to, left, by, metres))
+        let leg = match road.as_ref().and_then(|r| r.leg(w.progress(now))) {
+            _ if we_sim::homes::village_of(&self.st, site).is_none() => LegView::NoPlan,
+            None => LegView::OffPlan,
+            Some(((ax, ay), (bx, by), done)) => LegView::Between {
+                from: [ax, ay],
+                to: [bx, by],
+                // To the centimetre on a line of a hundred metres.
+                done: (done * 1e4).round() / 1e4,
+            },
+        };
+        let metres = road.and_then(|r| r.metres);
+        let pace_m_s = pace(w.depart, w.arrive, metres);
+        let view = WalkView {
+            leg,
+            pace_m_s,
+            way: None,
+        };
+        Some((view, w, metres))
     }
 }
 

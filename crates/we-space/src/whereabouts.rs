@@ -479,6 +479,29 @@ impl WhereaboutsRegistry {
         }
     }
 
+    /// \[NEW\] The walk between two places of the site a person is on at `t`, by his trail; None = he is on none. One that was
+    /// broken off ended where it was broken off: he was there at the instant of the movement after it.
+    pub fn walk_at(&self, p: ActorId, t: Instant) -> Option<Transit> {
+        let trail = self.trail.get(&p).map_or(&[][..], Vec::as_slice);
+        let n = trail.partition_point(|e| e.t <= t);
+        let under_way = self.people.get(&p).and_then(|w| w.transit.as_ref());
+        let Some(left) = n.checked_sub(1).map(|i| &trail[i]) else {
+            return under_way.filter(|_| trail.is_empty()).cloned();
+        };
+        let to = left.to.filter(|_| left.kind == MoveEventKind::Left)?;
+        let arrive = match trail.get(n) {
+            Some(next) => next.t,
+            None => under_way.filter(|w| w.to == to)?.arrive,
+        };
+        Some(Transit {
+            frm: left.place,
+            to,
+            depart: left.t,
+            arrive,
+            mode: under_way.map_or_else(Default::default, |w| w.mode),
+        })
+    }
+
     /// \[NEW\] The times inside (from, to) at which a person moved, in order: between two of them
     /// `spot_at` does not change.
     pub fn moves_between(&self, p: ActorId, from: Instant, to: Instant) -> Vec<Instant> {
@@ -635,6 +658,10 @@ mod tests {
         for (t, want) in day {
             assert_eq!(r.spot_at(a, m(t)), Some(want), "minute {t}");
         }
+        let half = r.walk_at(a, m(110)).expect("he walks");
+        assert_eq!((half.frm, half.to), (home, field));
+        assert_eq!(half.progress(m(110)), 0.5);
+        assert!([99, 120].iter().all(|t| r.walk_at(a, m(*t)).is_none()));
         assert_eq!(r.bound_for(a), Some(field), "the row names the end at once");
         assert_eq!(
             (

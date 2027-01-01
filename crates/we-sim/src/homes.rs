@@ -6,6 +6,8 @@
 //! \[NEW\] In the country an address is a lot on the plan of the village (`village_of`): it is drawn among the houses
 //! that stand there, and when all are lived in the village builds on its yards along the streets (infill), the nearest to
 //! the crossing first. The town has no plan yet: its flats are drawn by number.
+pub mod walks;
+
 use crate::det::{stream, D_HOME};
 use crate::events::SimEvent;
 use crate::oracles::WorldOracles;
@@ -50,7 +52,21 @@ pub fn field_road_m(st: &WorldState, site: SiteId) -> f64 {
 }
 
 /// The plans of the villages by settlement.
-pub type Villages = BTreeMap<SiteId, Arc<SettlementPlan>>;
+type Plans = BTreeMap<SiteId, Arc<SettlementPlan>>;
+
+/// The plans of the villages by settlement, and the roads people walk in them now (`walks`).
+#[derive(Clone, Debug, Default)]
+pub struct Villages {
+    plans: Plans,
+    walks: Arc<walks::Walks>,
+}
+
+impl std::ops::Deref for Villages {
+    type Target = Plans;
+    fn deref(&self) -> &Plans {
+        &self.plans
+    }
+}
 
 /// \[NEW\] The kind of the place an occupation is practised at, from its row in the occupation table
 /// (`Workplace`): a field, the shore, the road and the wild lie in the open, everything else is a
@@ -140,14 +156,14 @@ fn village(
 /// state: at the birth of a world and when a saved one is read, before anybody is given an address. A plan follows
 /// from the seed and the planet alone, so a world read back has the same as one that was never closed.
 pub fn lay_villages(st: &mut WorldState, planet: Option<&we_planet::Planet>) {
-    let new: Villages = st
+    let new: Plans = st
         .sites
         .iter()
         .filter(|(id, _)| !st.villages.contains_key(id))
         .filter_map(|(id, s)| Some((id, Arc::new(village(st.seed, s, planet)?))))
         .collect();
     if !new.is_empty() {
-        Arc::make_mut(&mut st.villages).extend(new);
+        Arc::make_mut(&mut st.villages).plans.extend(new);
     }
 }
 
@@ -162,7 +178,7 @@ pub fn village_of(st: &WorldState, site: SiteId) -> Option<Arc<SettlementPlan>> 
     }
 }
 
-fn villages_of(st: &WorldState) -> Villages {
+fn villages_of(st: &WorldState) -> Plans {
     let ids = st.sites.keys();
     ids.filter_map(|id| Some((id, village_of(st, id)?)))
         .collect()
@@ -211,7 +227,7 @@ fn drawn(among: &[Address], v: &SettlementPlan, s: Stream) -> Option<Address> {
 /// The address a person would have if nobody else lived at `site`: a flat of the town or a house of the village.
 fn hashed(
     st: &WorldState,
-    villages: &Villages,
+    villages: &Plans,
     (pid, site): (PersonId, SiteId),
     urban: bool,
     salt: &str,
@@ -233,7 +249,7 @@ fn hashed(
 /// street, then the following streets, then the next flat numbers. None when every address
 /// is used: the caller leaves the person without one (`Plan::unhoused`), never at a used one.
 fn bump(
-    villages: &Villages,
+    villages: &Plans,
     a: &Address,
     used: &BTreeSet<(SiteId, Address)>,
     site: SiteId,
@@ -298,7 +314,7 @@ pub fn plan(st: &WorldState) -> Plan {
     plan_on(st, &villages_of(st))
 }
 
-fn plan_on(st: &WorldState, villages: &Villages) -> Plan {
+fn plan_on(st: &WorldState, villages: &Plans) -> Plan {
     // The own address of a person who shares nobody's: the drawn one, or the next that is free.
     let own = |who: PersonId, site: SiteId, urban: bool, salt: &str, used: &BTreeSet<_>| {
         let first = hashed(st, villages, (who, site), urban, salt)?;
@@ -769,7 +785,7 @@ pub fn assign(st: &mut WorldState) -> Vec<SimEvent> {
 
 /// Leaves `who` without an address: the streets of their settlement have no free one left. That is the
 /// gap `sim.homes.no_address`, once per site; `sim.homes.no_map` where the village has no plan to live on.
-fn no_address(st: &mut WorldState, villages: &Villages, who: &BTreeSet<PersonId>) -> Vec<SimEvent> {
+fn no_address(st: &mut WorldState, villages: &Plans, who: &BTreeSet<PersonId>) -> Vec<SimEvent> {
     let mut sites: BTreeSet<(SiteId, &str)> = BTreeSet::new();
     for pid in who {
         if let Some(x) = st.people.get_mut(*pid) {
@@ -1516,7 +1532,7 @@ mod tests {
         };
         let mut used: BTreeSet<(SiteId, Address)> = BTreeSet::new();
         // The town needs no plan of the village.
-        let bump = |a: &Address, used: &_, site| bump(&Villages::new(), a, used, site);
+        let bump = |a: &Address, used: &_, site| bump(&Plans::new(), a, used, site);
         assert_eq!(bump(&a, &used, site), Some(a));
         used.insert((site, a));
         assert_eq!(bump(&a, &used, site), Some(Address { house: 1, ..a }));

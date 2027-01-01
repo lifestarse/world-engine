@@ -747,7 +747,9 @@ impl<S: EventStore> Engine<S> {
             graphs: graphs.iter().map(|(k, g)| (*k, g.graph.clone())).collect(),
             opts: Default::default(),
         };
-        self.or.roads = Some(Arc::new(roads));
+        let roads = Arc::new(roads);
+        we_sim::homes::walks::take(&mut self.st, Arc::clone(&roads));
+        self.or.roads = Some(roads);
         self.graphs = graphs;
     }
 
@@ -864,8 +866,8 @@ impl<S: EventStore> Engine<S> {
         we_sim::agents::people_at(&self.st, place, self.st.now)
     }
 
-    /// The place of a person now and the graph it belongs to. Who is on the way between two places is in the
-    /// street, the road of a settlement; who is on a journey is in no settlement (None).
+    /// The place of a person now and the graph it belongs to. Who is on the way between two places is on the
+    /// stretch of street he has come to; who is on a journey is in no settlement (None).
     pub(crate) fn place_of(&self, pid: PersonId) -> Option<(&SiteGraph, PlaceId)> {
         let p = self.st.people.get(pid).filter(|p| !p.on_road())?;
         let g = self.graphs.get(&p.core.site)?;

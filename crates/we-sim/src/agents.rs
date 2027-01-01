@@ -452,7 +452,8 @@ pub fn street_of(st: &WorldState, site: SiteId) -> PlaceId {
     crate::hazards::place_id(st.seed, site, "street")
 }
 
-/// \[NEW\] THE answer to where a person is at `at`. Who is on the way between two places is in the street; who is on a
+/// \[NEW\] THE answer to where a person is at `at`. Who is on the way between two places is in the street, on the stretch of
+/// it he has come to by then (`homes::walks`), and at the crossing where nobody knows his road; who is on a
 /// journey, or has no place, is nowhere (None). The row of the registry (`bound_for`) names only where his own acts leave
 /// him.
 pub fn where_at(st: &WorldState, pid: PersonId, at: Instant) -> Option<PlaceId> {
@@ -460,7 +461,9 @@ pub fn where_at(st: &WorldState, pid: PersonId, at: Instant) -> Option<PlaceId> 
         Spot::At(place) => Some(place),
         Spot::OnTheWay => {
             let p = st.people.get(pid).filter(|p| !p.on_road())?;
-            Some(street_of(st, p.core.site))
+            let site = p.core.site;
+            let on = crate::homes::walks::stretch_on(st, site, pid, at);
+            Some(on.unwrap_or_else(|| street_of(st, site)))
         }
         Spot::Away => None,
     }

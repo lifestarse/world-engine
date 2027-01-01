@@ -3,10 +3,8 @@
 use super::*;
 use crate::control::ControlMode;
 use crate::scene::fixture::{bare, open_with_step, people};
-use std::sync::Arc;
 use we_contracts::control::Intent;
 use we_core::record::MemStore;
-use we_sim::oracles::GraphRoads;
 
 /// The movement now, and that asking for it leaves the world as it was.
 fn look(e: &Engine<MemStore>, c: ControllerId) -> MotionView {
@@ -93,15 +91,7 @@ fn a_walk_ends_where_and_when_it_was_said() {
             l.length_m = Some(600.0);
         }
     }
-    let graphs = e
-        .graphs
-        .iter()
-        .map(|(k, g)| (*k, g.graph.clone()))
-        .collect();
-    e.or.roads = Some(Arc::new(GraphRoads {
-        graphs,
-        opts: Default::default(),
-    }));
+    e.graphs_changed();
     e.observe(c).unwrap();
     let go = e.sessions[&c].menu.iter().find_map(|m| match m.kind {
         MenuKind::Go { to } => Some((m.id, to)),
@@ -110,10 +100,10 @@ fn a_walk_ends_where_and_when_it_was_said() {
     let (go, to) = go.unwrap();
     e.submit(c, Intent::pick(go)).unwrap();
     let now = e.now();
-    let from = e.st.whereabouts.bound_for(ActorId::Person(other)).unwrap();
+    // The other sets out from the stretch of street he walks on.
     let street = e.place_of(who).unwrap().1;
-    let away = e.place_of(who).unwrap().0.neighbours(street);
-    let away = away.into_iter().map(|x| x.0).find(|x| *x != from).unwrap();
+    crate::engine::put(&mut e.st, ActorId::Person(other), street);
+    let away = e.place_of(who).unwrap().0.neighbours(street)[0].0;
     let ten = now.saturating_add(Span::minutes(10));
     e.st.whereabouts
         .walk(ActorId::Person(other), away, None, now, ten);
@@ -122,7 +112,12 @@ fn a_walk_ends_where_and_when_it_was_said() {
         m.arena.is_none() && m.me.to.is_none(),
         "no point inside a place"
     );
-    let way = m.me.walk.unwrap().way.unwrap();
+    let mine = m.me.walk.unwrap();
+    assert!(
+        matches!(mine.leg, LegView::Between { done, .. } if done == 0.0),
+        "{mine:?}"
+    );
+    let way = mine.way.unwrap();
     assert_eq!((way.left, way.metres), (now, Some(600.0)));
     let walker = m
         .seen
@@ -191,4 +186,55 @@ fn nobody_unseen_is_told() {
     e.st.marks.hidden.clear();
     by_eye(&mut e);
     assert!(has(&e, rest[1]));
+}
+
+/// Who walks in a village is said to be on a line between two cells of its map, and the steps along it never go back; without
+/// a plan the answer says that there is none.
+#[test]
+fn a_walk_is_told_by_the_cells_of_the_map() {
+    let mut e = bare(43, 4, |_| {});
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    e.observe(c).unwrap();
+    let (g, home) = e.place_of(who).unwrap();
+    let to = g.keys["market"];
+    let road = we_space::route::route(&g.graph, home, to, &Default::default());
+    let cells: Vec<[i32; 2]> = road
+        .places
+        .iter()
+        .map(|p| g.place(*p).unwrap().cell.expect("on the map").into())
+        .collect();
+    let (now, legs) = (e.now(), cells.len() - 1);
+    assert!(legs > 1, "{cells:?}");
+    let a = ActorId::Person(who);
+    let end = now.saturating_add(Span::minutes(10));
+    e.st.whereabouts.walk(a, to, None, now, end);
+    let mut last = (0, -1.0);
+    for s in 0..60 {
+        e.st.now = now.saturating_add(Span::seconds(10 * s));
+        let leg = e.motion(c).unwrap().me.walk.expect("he walks").leg;
+        let LegView::Between { from, to, done } = leg else {
+            panic!("{leg:?}");
+        };
+        let n = (0..legs)
+            .rfind(|n| [cells[*n], cells[n + 1]] == [from, to])
+            .expect("a line of his road");
+        assert!(n > last.0 || (n == last.0 && done >= last.1), "{n} {done}");
+        last = (n, done);
+    }
+    assert_eq!(last.0, legs - 1);
+    // The field lies beyond the ground of the map.
+    let now = end.saturating_add(Span::minutes(1));
+    let field = e.place_of(who).unwrap().0.keys["field"];
+    let end = now.saturating_add(Span::minutes(10));
+    e.st.whereabouts.walk(a, field, None, now, end);
+    e.st.now = end.saturating_add(Span(-1));
+    assert_eq!(e.motion(c).unwrap().me.walk.unwrap().leg, LegView::OffPlan);
+    e.st.villages = Default::default();
+    e.st.planet = Some(we_contracts::world::PlanetRef {
+        seed: e.st.seed,
+        path: [0; 5],
+        planet_id: we_core::id::PlanetId(1),
+    });
+    assert_eq!(e.motion(c).unwrap().me.walk.unwrap().leg, LegView::NoPlan);
 }

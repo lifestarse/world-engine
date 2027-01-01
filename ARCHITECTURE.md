@@ -1826,7 +1826,9 @@ loop:
   crossings and doors; every stretch is a place of kind "street" with a cell.
 * **Frames between steps.** `motion` tells where the person and those he sees by eye were at `arena.since` and are at
   `arena.until`; the client draws the way between. It is refused where `observe` is, gives no new handles and logs
-  nothing, also at a decision point. Outside a scene there are no points: only the place, the posture and who walks. Of his
+  nothing, also at a decision point. Who walks between two places has `walk.leg`: the two cells of `map` he is between and
+  the share of the line he has done (`between`), or why there is none (`no_plan`, `off_plan`). Outside a scene there are
+  no other points: only the place, the posture and who walks. Of his
   own walk the person knows the way and the end, of another's only the pace (DECISIONS 202).
 * **Blind and simultaneous in scenes.** All observations of a moment are built before any intent is applied;
   all intents of the moment are resolved together in reaction-time order (w3 3.12).
