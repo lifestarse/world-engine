@@ -9,7 +9,6 @@ we-society civ::crafts::tests::a_craft_is_lost_with_its_last_master_and_comes_ba
 we-society engine::tests::genesis_polity_has_armies_and_wars | bbdfdc8 2026-12-31 | a century of a genesis world has some war
 we-society engine::tests::history_runs_on_across_the_old_era_boundaries | bbdfdc8 2026-12-31 | one year later most countries stand: 6 of 49
 we-society engine::tests::the_name_seed_is_the_seed_of_the_names_on_the_map | dea4730 2026-12-31 | assertion `left == right` failed left: Some("Luzumus") right: Some("Okresij")
-we-society engine::tests::the_port_polity_facade_and_coexistence_follow_the_engine | c69cb31 2026-12-31 or later the same day | assertion `left == right` failed left: (2866693, 1.0) right: (2919923, 1.0)
 we-society geo::tests::earth_medieval_geo | c69cb31 2026-12-31 | assertion failed: p.keeps.windows(2).all(|w| w[0] <= w[1])
 we-society polity::tests::a_collapse_breaks_the_state | bbdfdc8 2026-12-31 | the largest state of the test map has 1 provinces
 we-society polity::tests::five_centuries_at_three_tiers_keep_the_polity_invariants | bbdfdc8 2026-12-31 | Neolithic: no war in 500 years: {StateFounded: 107, Epidemic: 203, Succession: 1735, SuccessionCrisis: 46, HouseChange: 46}

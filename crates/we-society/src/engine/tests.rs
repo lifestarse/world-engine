@@ -1656,6 +1656,11 @@ fn the_port_polity_facade_and_coexistence_follow_the_engine() {
         (ruled.language, ruled.faith, own.faith_kind(ruled.faith))
     );
     assert!(q.advance(-1.0).is_err(), "time only runs forward");
+    // The run starts with the people of the map and goes on from them.
+    for s in &map.settlements {
+        let n = q.settlement_people(s.settlement_id).unwrap();
+        assert_eq!((n.people, n.kept), (s.population, 1.0), "{s:?}");
+    }
     q.advance(30.0).unwrap();
     own.advance(30.0).unwrap();
     assert_eq!(q.year(), own.year());
@@ -1697,6 +1702,7 @@ fn the_port_polity_facade_and_coexistence_follow_the_engine() {
     // The guards of a map settlement are those of its own card (s04 B.5), and those of a state are their
     // sum; a place with too few townspeople has none.
     let mut sums: BTreeMap<u32, u64> = BTreeMap::new();
+    let mut lived = 0;
     for (i, s) in map.settlements.iter().enumerate() {
         let v = own.settlement(i as u32).unwrap();
         let guard = q.settlement_guard(s.settlement_id).unwrap();
@@ -1731,10 +1737,13 @@ fn the_port_polity_facade_and_coexistence_follow_the_engine() {
             },
             "nothing came from outside"
         );
-        // The run starts with the people of the map.
+        // Their count is that of the same card, and no cataclysm has taken from it.
         let n = q.settlement_people(s.settlement_id).unwrap();
-        assert_eq!((n.people, n.kept), (s.population, 1.0));
-        assert_eq!(n.urban, v.urban);
+        assert_eq!(
+            (n.people, n.urban, n.kept),
+            (v.urban + v.rural, v.urban, 1.0)
+        );
+        lived += i64::from(n.people != s.population);
         assert_eq!(
             q.language_of(s.cell),
             Some(own.sim.geo.provs[v.province as usize].lang)
@@ -1747,6 +1756,7 @@ fn the_port_polity_facade_and_coexistence_follow_the_engine() {
         assert_eq!(q.state_card(*o).unwrap().guard, *sum, "state {o}");
     }
     assert!(sums.values().any(|sum| *sum > 0));
+    assert!(lived > 0, "thirty years change how many live somewhere");
     let nowhere = SiteId {
         cell: CellId(u32::MAX),
         nth: 0,
@@ -1805,7 +1815,14 @@ fn the_port_polity_facade_and_coexistence_follow_the_engine() {
     assert!((after - 0.8).abs() < 1e-12, "{after}");
     q.advance(1.0).unwrap();
     let later = q.people_factor(home_site.settlement_id).unwrap().lost;
-    assert!(later > after && later < 0.81, "{later}");
+    // Those who are left have the land of the dead: the gap closes as they grow on it, and no faster than on free land.
+    let pace = crate::people::pace(own.sim.cfg.maturity_y);
+    let grown = |share: f64| {
+        let fed = crate::people::fed_on(share, 1.0, crate::hist::par::FREE_LAND, 1.0);
+        crate::people::growth(fed, pace)
+    };
+    assert!((later - after * grown(after)).abs() < 1e-9, "{later}");
+    assert!(grown(after) > 1.0 && grown(after) < grown(0.0), "{later}");
     // Coexistence (s04 8.9) through the port.
     let two = biosphere(&c, true);
     let bronze = TechConfig::Fixed(TechTier::Bronze);
