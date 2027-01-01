@@ -3,7 +3,6 @@
 # "Since" is the commit that broke it, by reading; all tests ran for the first time
 # on 2026-12-31 (f91a315), and this list was first written from the run of 2027-01-01 (d9f5da3).
 we-cosmos::golden frozen_model_fingerprints | not known, after the numbers were written in f91a315 2026-12-31; red on 2027-01-01 | assertion `left == right` failed: regenerated: [(0, 2335220504867582185, "9a64bb4cc9978ccc104f60914ede8c1e"), (1, 655323627557243392, "34ecf0aa7bba648d26e72d1011abc436"), (2, 8027338810071719620, "817164158b94e9d1fa05cb59178deba8"), (3, 622... #f7018857
-we-links population::tests::the_sleep_phase_does_not_count_the_days_of_a_fold | not known; red on 2027-01-01 | the fold leaves the body 40 min behind
 we-sky::all p4_spec_checks::thunder_days_are_those_of_the_climate | f91a315 2026-12-31, the first run of all tests, or earlier | temperate land: 2 thunder days a year
 we-society civ::crafts::tests::a_craft_is_lost_with_its_last_master_and_comes_back_over_the_roads | dea4730 2026-12-31, never green | assertion `left == right` failed left: 90 right: 100
 we-society engine::tests::genesis_polity_has_armies_and_wars | bbdfdc8 2026-12-31 | a century of a genesis world has some war

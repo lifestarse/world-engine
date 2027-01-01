@@ -385,6 +385,7 @@ mod tests {
     use we_core::geo::Xy;
     use we_core::id::{CellId, SiteId};
     use we_core::scale::SkillId;
+    use we_core::sched::Lod;
     use we_core::time::Span;
     use we_mind::MindError;
 
@@ -554,37 +555,47 @@ mod tests {
         assert!(!s.body.asleep_min.contains_key(&id));
     }
 
-    /// A fold leaves the clock of the body behind the world's (`we_sim::daily::fold_timed`): who fell asleep an
-    /// hour before the scene has slept an hour, not the days of the fold.
+    /// The body lives a folded day as any other, so its clock is behind the world's by the hours since the last midnight
+    /// alone; over the years of a settlement nobody looks at it stands still (`we_sim::daily::fold_timed`). In both who fell
+    /// asleep an hour before his last step has slept that hour and the time since, not the days of the skip.
     #[test]
     fn the_sleep_phase_does_not_count_the_days_of_a_fold() {
-        let (mut st, mut or, who) = world_of(|_, _| {});
-        or.cfg.max_catchup_days = 5;
-        st.people.get_mut(who).expect("the sleeper").core.dies = Instant::MAX;
-        let until = st.now.saturating_add(Span::std_days(20));
-        we_sim::daily::fold_timed(&mut st, &or, until);
-        let p = st.people.get_mut(who).expect("the sleeper");
-        let since_step = st.now.since(p.cursor).as_seconds_f64() / 60.0;
-        let b = p.body.as_mut().expect("a body");
-        let lag = st.now.total_ms() as f64 / 60_000.0 - b.now_min();
-        assert!(
-            lag > 10.0 * 1440.0,
-            "the fold leaves the body {lag} min behind"
-        );
-        b.needs.sleep = SleepAnchor::awake(b.now_min() - NORM_WAKE, s_norm()).apply_sleep(
-            b.now_min() - 60.0,
-            480.0,
-            None,
-        );
-        assert!(b.asleep());
-        let (mut s, id) = cast(&st, &or, who);
-        s.start = st.now;
-        load_sleep(&mut s, &st);
-        let slept = s.body.asleep_min[&id];
-        assert!(
-            (slept - 60.0 - since_step).abs() < 1e-3,
-            "{slept} min asleep"
-        );
+        for (lod, days) in [(Lod::Background, 20), (Lod::Statistical, 800)] {
+            let (mut st, mut or, who) = world_of(|_, _| {});
+            or.cfg.max_catchup_days = 5;
+            let p = st.people.get_mut(who).expect("the sleeper");
+            p.core.dies = Instant::MAX;
+            let site = p.core.site;
+            st.set_site_lod(site, lod).expect("a level of detail");
+            let until = st.now.saturating_add(Span::std_days(days));
+            we_sim::daily::fold_timed(&mut st, &or, until);
+            let p = st.people.get_mut(who).expect("the sleeper");
+            let since_step = st.now.since(p.cursor).as_seconds_f64() / 60.0;
+            let b = p.body.as_mut().expect("a body");
+            let lag = st.now.total_ms() as f64 / 60_000.0 - b.now_min();
+            if lod == Lod::Background {
+                assert!(
+                    (0.0..1440.0).contains(&since_step) && (lag - since_step).abs() < 1e-3,
+                    "{lag} min behind, {since_step} since the last midnight"
+                );
+            } else {
+                assert!(lag > 300.0 * 1440.0, "the body stands still: {lag} min");
+            }
+            b.needs.sleep = SleepAnchor::awake(b.now_min() - NORM_WAKE, s_norm()).apply_sleep(
+                b.now_min() - 60.0,
+                480.0,
+                None,
+            );
+            assert!(b.asleep());
+            let (mut s, id) = cast(&st, &or, who);
+            s.start = st.now;
+            load_sleep(&mut s, &st);
+            let slept = s.body.asleep_min[&id];
+            assert!(
+                (slept - 60.0 - since_step).abs() < 1e-3,
+                "{lod:?}: {slept} min asleep"
+            );
+        }
     }
 
     /// spec-mind-perc:F4: an actor built from a world person has the state of its stored fear at its
