@@ -187,6 +187,21 @@ pub fn grown((births, deaths): (f64, f64), pace: f64) -> f64 {
     math::exp((births - deaths) * pace)
 }
 
+/// Who is born and who dies of so many people in a year fed so, and who of the dead would have lived on a full table.
+pub fn born_died(people: f64, fed: f64, pace: f64) -> (f64, f64, f64) {
+    let (births, deaths) = births_deaths(fed);
+    let rate = (births - deaths) * pace;
+    // They change as they go through the year.
+    let mean = if rate.abs() > 1e-9 {
+        (math::exp(rate) - 1.0) / rate
+    } else {
+        1.0
+    };
+    let of = |rate: f64| people * rate * pace * mean;
+    let hungry = (deaths - births_deaths(EVEN.fed).1).max(0.0);
+    (of(births), of(deaths), of(hungry))
+}
+
 /// How a people is fed on land that keeps `keeps` of it, in a year whose harvest is so many times the usual one: twice as
 /// many get half as much each. `most` is what the hands of a head win where land is free.
 pub fn fed_on(people: f64, keeps: f64, most: f64, harvest: f64) -> f64 {

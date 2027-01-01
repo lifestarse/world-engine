@@ -60,6 +60,38 @@ fn same_seed_same_history_and_invariants_hold() {
     assert!((sp - a.people()).abs() < 1e-6 * a.people());
 }
 
+/// Who was there, was born and died, by what, makes up those who are there: every year, in every province, by hand and by
+/// machines, in war, in plague and after a blow from the sky.
+#[test]
+fn every_year_the_people_add_up() {
+    for tier in [3, 5] {
+        let mut inp = grid(5, 4, 4);
+        inp.tech0 = tier;
+        inp.shocks = vec![(60, ShockKind::Climate)];
+        let mut h = Hist::new(inp);
+        let mut sum = Counted::default();
+        for year in 1..=400 {
+            let was: Vec<f64> = h.prov.iter().map(|p| p.p).collect();
+            h.step();
+            assert_eq!(h.counted_people.len(), was.len());
+            for ((c, was), p) in h.counted_people.iter().zip(was).zip(&h.prov) {
+                assert!((c.was - was).abs() <= 1e-9 * was, "year {year}: {c:?}");
+                let off = (c.left() - p.p).abs();
+                assert!(
+                    off <= 1e-6 * p.p.max(1.0),
+                    "year {year}: {c:?} leaves {}",
+                    p.p
+                );
+                assert!(c.born >= 0.0 && c.hungry <= c.died && c.fell >= 0.0);
+                sum.fell += c.fell;
+                sum.struck += c.struck;
+                sum.sick += c.sick.abs();
+            }
+        }
+        assert!(sum.struck > 0.0 && sum.sick > 0.0 && (tier > 3 || sum.fell > 0.0));
+    }
+}
+
 #[test]
 fn power_follows_from_food() {
     let mut h = Hist::new(grid(12, 10, 1));

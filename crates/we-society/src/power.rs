@@ -202,6 +202,11 @@ impl Hold {
     /// obeys a seat elsewhere, which gets that part of what its own armed leave; `pace`: `people::pace`.
     pub fn live(&mut self, won: f64, help: f64, tribute: f64, obeys: f64, pace: f64) -> HeldYear {
         let r = rules();
+        // Whoever lives by arms and is the stronger holds the land, and who held it goes about robbing: food that nobody
+        // guards does not stay without a lord.
+        if self.robbers > self.armed + help.max(0.0) {
+            std::mem::swap(&mut self.armed, &mut self.robbers);
+        }
         self.dues = self.dues_of(won, help);
         let fed = won - self.dues;
         let got = self.dues + tribute;
@@ -841,6 +846,27 @@ mod tests {
         let (armed, robbers) = (h.armed, h.robbers);
         h.live(0.8, 0.0, 0.0, 0.0, 1.0);
         assert!(h.armed < armed && h.robbers > robbers && h.unpaid > 0.0);
+    }
+
+    /// A land whose armed are gone comes under the strongest of those who rob there, as many heads as they were, and its fields
+    /// are tilled again. Where others come to help against them, they do not.
+    #[test]
+    fn no_land_stays_without_a_lord() {
+        let lost = Hold {
+            armed: 0.0,
+            store: 0.0,
+            robbers: 0.08,
+            ..Hold::settled()
+        };
+        let mut h = lost;
+        for _ in 0..40 {
+            h.live(1.6 * h.order(), 0.0, 0.0, 0.0, 1.0);
+            assert!(h.armed + h.robbers < 0.1 && h.armed > h.robbers);
+        }
+        assert!(h.armed > 0.005 && h.order() > 0.9, "{h:?}");
+        let mut h = lost;
+        h.live(1.6 * h.order(), 0.1, 0.0, 0.0, 1.0);
+        assert!(h.armed < 0.03 && h.robbers < 0.04, "{h:?}");
     }
 
     #[test]

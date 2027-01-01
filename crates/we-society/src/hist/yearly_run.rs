@@ -27,6 +27,7 @@ impl Hist {
             snaps: VecDeque::new(),
             geom: None,
             living: Living::default(),
+            counted_people: Vec::new(),
             input,
         };
         for p in 0..n as u64 {
@@ -113,6 +114,7 @@ impl Hist {
     pub(crate) fn bare(mut self) -> Hist {
         self.geom = None;
         self.input.comes = Vec::new();
+        self.counted_people = Vec::new();
         self
     }
 
@@ -409,17 +411,37 @@ impl Hist {
         let (sm, wm) = (wmean(self, &|p| p.s), wmean(self, &|p| p.w));
         let mut nn = vec![0.0; n];
         let held = self.held_year(k);
+        let mut book = Vec::with_capacity(n);
         for p in 0..n {
             let pr = &self.prov[p];
             let st = &self.states[pr.owner as usize];
             let o = at[p];
             let n0 = K_MAX * pr.p / if cp[p] <= 0.0 { 1.0 } else { cp[p] };
-            if let Some((up, _)) = held[p] {
+            let count = |fed: f64, up: f64| {
+                let (born, died, hungry) = people::born_died(pr.p, fed, self.input.pace);
+                let now = pr.p + born - died;
+                let robbed = now - pr.p * up;
+                let fell = pr.p * up * pr.war_loss;
+                Counted {
+                    was: pr.p,
+                    born,
+                    died,
+                    hungry,
+                    robbed,
+                    fell,
+                    struck: (pr.p * up - fell) * pr.shock,
+                    sick: 0.0,
+                }
+            };
+            if let Some((up, fed)) = held[p] {
                 nn[p] = n0 * up * (1.0 - pr.war_loss) * (1.0 - pr.shock);
+                book.push(count(fed, up));
                 continue;
             }
             let w = wm[o] + st.crisis;
             let up = people_year(pr.p, cp[p], self.input.most[p][pr.tk], w, self.input.pace);
+            let fed = people::fed_on(pr.p, cp[p], self.input.most[p][pr.tk], order(w) / K_MAX);
+            book.push(count(fed, up));
             let y = integrate_year(n0, [(sm[o] - st.war_cost).max(0.0), w]);
             nn[p] = n0 * up * (1.0 - pr.war_loss) * (1.0 - pr.shock);
             self.prov[p].s = y[0];
@@ -428,11 +450,14 @@ impl Hist {
         // Germs: each province in its turn lives through the years since the last one.
         for p in 0..n {
             if (self.year + p as Year).rem_euclid(PLAGUE_EVERY) == 0 && cp[p] > 0.0 {
-                nn[p] *= self.germs(k, p, nn[p] * cp[p] / K_MAX);
+                let lives = self.germs(k, p, nn[p] * cp[p] / K_MAX);
+                book[p].sick = book[p].left() * (1.0 - lives);
+                nn[p] *= lives;
             }
             // Land that feeds nobody holds nobody.
             self.prov[p].p = nn[p] * cp[p].max(0.0) / K_MAX;
         }
+        self.counted_people = book;
         // Aggregates and edge events.
         let (ss, ws) = (wmean(self, &|p| p.s), wmean(self, &|p| p.w));
         let mut ps = vec![0.0; ns];

@@ -383,6 +383,32 @@ pub struct Hist {
     geom: Option<Arc<Geom>>,
     #[serde(skip)]
     living: Living,
+    /// \[NEW\] The people of the last year by province.
+    #[serde(skip)]
+    pub counted_people: Vec<Counted>,
+}
+
+/// \[NEW\] What became of the people of a province in the last year. Nobody comes or goes over its border in this history.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Counted {
+    pub was: f64,
+    pub born: f64,
+    /// Of age, of what always goes round and of hunger, and those of them who would have lived on a full table.
+    pub died: f64,
+    pub hungry: f64,
+    /// Killed by robbers, in war and behind walls, by a blow from the sky, and by germs over those of a common year (below 0
+    /// when fewer die of them).
+    pub robbed: f64,
+    pub fell: f64,
+    pub struck: f64,
+    pub sick: f64,
+}
+
+impl Counted {
+    /// Those who are there after the year.
+    pub fn left(&self) -> f64 {
+        self.was + self.born - self.died - self.robbed - self.fell - self.struck - self.sick
+    }
 }
 
 /// \[NEW\] The living among the states: of those that ever were, most are dead for long, and nobody asks them every year.
