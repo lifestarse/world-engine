@@ -257,6 +257,10 @@ impl Quarter {
         let Some(p) = self.person(who) else {
             return false;
         };
+        // Who married into another settlement has a house there that nobody here counts.
+        if p.away {
+            return p.alive && (KEEPS_HOUSE_Y..OLD_Y).contains(&p.age);
+        }
         let Some(house) = p.house.and_then(|h| self.houses.get(h as usize)) else {
             return false;
         };
@@ -871,6 +875,22 @@ mod tests {
                     .is_none_or(|x| q.people[x as usize].partner == Some(i)));
             }
         }
+    }
+
+    #[test]
+    fn who_married_into_another_settlement_works_there_by_his_age() {
+        let mut met = [0; 2];
+        for n in 0..8 {
+            let q = quarter(n);
+            for (i, p) in (0u32..).zip(&q.people).filter(|(_, p)| p.away) {
+                let grown = p.alive && (KEEPS_HOUSE_Y..OLD_Y).contains(&p.age);
+                for all in [false, true] {
+                    assert_eq!(q.works(i, all), grown, "{p:?}");
+                }
+                met[usize::from(grown)] += 1;
+            }
+        }
+        assert!(met[0] > 0 && met[1] > 0, "{met:?}");
     }
 
     #[test]
