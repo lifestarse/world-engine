@@ -463,6 +463,8 @@ fn cell_board(s: &Surface, sp: &Species, out: Outside, i: usize) -> ([Board; TIE
         let km2 = s.cell_area_km2(i);
         b[..FED_TIERS].iter_mut().for_each(|b| b.keeps *= km2);
     }
+    // Who learns a new way forgets none: where the machines bring less than the fields before them, those stay.
+    let mut known = Board::default();
     for (tier, b) in b.iter_mut().enumerate() {
         if let Some(y) = machine_yield(tier) {
             *b = Board {
@@ -470,6 +472,10 @@ fn cell_board(s: &Surface, sp: &Species, out: Outside, i: usize) -> ([Board; TIE
                 most: BY_MACHINES,
             };
         }
+        if b.keeps < known.keeps {
+            *b = known;
+        }
+        known = *b;
     }
     (b, terr)
 }
@@ -768,20 +774,27 @@ impl PolityGeo {
                 sum.2 += b.keeps * crate::power::eaten(at, km / kmd(at));
             }
         }
-        // By tier: the most of the people that can live in the town, and the part of the food left by the way.
+        // By tier: the most of the people that can live in the town, and the part of the food left by the way. A town grows by
+        // what its tier wins over the one before and not at the price of people: the land keeps no fewer than it did.
         let fed: Vec<[(f64, f64); FED_TIERS]> = (fed.into_iter())
             .map(|tiers| {
+                let mut before = 0.0;
                 std::array::from_fn(|at| {
                     let (keeps, most, eaten) = tiers[at];
                     if !(keeps > 0.0) {
                         return (0.0, 1.0);
                     }
                     let way = eaten / keeps;
-                    let town = town_fed(most / keeps, way);
-                    let live = tech(crate::tech::tier_at(at)).urban.min(town);
                     // To bring one need so many set out; where nothing is left of them there is no town.
                     let carts = if way < 1.0 { way / (1.0 - way) } else { 0.0 };
-                    (town, 1.0 / (1.0 + live * carts))
+                    let mut town = town_fed(most / keeps, way);
+                    if before > 0.0 && carts > 0.0 {
+                        town = town.min((keeps / before - 1.0).max(0.0) / carts);
+                    }
+                    let live = tech(crate::tech::tier_at(at)).urban.min(town);
+                    let left = 1.0 / (1.0 + live * carts);
+                    before = keeps * left;
+                    (town, left)
                 })
             })
             .collect();
@@ -1327,6 +1340,37 @@ pub(crate) mod tests {
         let most = (1000.0 * g.sites[i].town).round() as u64;
         assert!(g.townspeople(i, 1000, Some((1.0, 0.0)), u64::MAX) <= most);
         assert!(g.townspeople(i, 1000, Some((1.0, 1e9)), u64::MAX) <= 1000);
+    }
+
+    /// Nobody forgets how his fathers lived: where a new way wins little over the old one, the towns of its age take no people
+    /// from the land, and poor land under machines keeps those whom its fields kept. Yet a town stands there.
+    #[test]
+    fn a_later_age_keeps_no_fewer_people() {
+        #[derive(Debug)]
+        struct Hardly;
+        impl FoodTest for Hardly {
+            fn ways(&self, _: SpeciesId, cell: u32, _: f64) -> [Board; WAYS] {
+                // Every other cell feeds more than any machine.
+                let good = if cell % 2 == 0 { 400.0 } else { 10.0 };
+                std::array::from_fn(|w| Board {
+                    keeps: good * (1.0 + 0.001 * w as f64),
+                    most: 1.6,
+                })
+            }
+        }
+        let s = crate::surface::tests::earth_surface();
+        let out = Outside {
+            food: Some(&Hardly),
+            ..fixtures::EVEN
+        };
+        for tier in [TechTier::Medieval, TechTier::Industrial] {
+            let g = PolityGeo::build(&s, 5, &Species::human(), tier, out);
+            for p in &g.provs {
+                let grows = |w: &[f64]| w[1] >= w[0] * (1.0 - 1e-12);
+                assert!(p.keeps.windows(2).all(grows), "{:?}", p.keeps);
+            }
+            assert!(g.sites.iter().any(|x| x.uf > 0.01));
+        }
     }
 
     #[test]
