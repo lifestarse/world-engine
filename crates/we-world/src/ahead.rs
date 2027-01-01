@@ -564,7 +564,7 @@ impl<S: EventStore> Engine<S> {
             out.push(Box::new(move || {
                 for (lot, air, long) in &lots {
                     // Who really asks tells what is wrong.
-                    let _ = laws.keep(lot, air, *long);
+                    laws.get_ready(lot, air, *long);
                 }
             }));
         }

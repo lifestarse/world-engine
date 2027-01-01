@@ -282,16 +282,22 @@ impl Between<'_> {
         }
     }
 
-    fn at(&self, h: f64) -> Result<Told, LawsError> {
+    /// The points around an hour, each with its weight.
+    fn points_at(&self, h: f64) -> Result<Vec<(f64, Arc<Point>)>, LawsError> {
         let (i, way) = point_at(h);
         self.grow(if way > 0.0 { i + 1 } else { i });
-        let mut rows: Vec<(f64, Arc<Point>)> = Vec::new();
+        let mut rows = Vec::with_capacity(2 * self.curves.len());
         for (w, c) in &self.curves {
             rows.push((w * (1.0 - way), c.point(self.book, i)?));
             if way > 0.0 {
                 rows.push((w * way, c.point(self.book, i + 1)?));
             }
         }
+        Ok(rows)
+    }
+
+    fn at(&self, h: f64) -> Result<Told, LawsError> {
+        let rows = self.points_at(h)?;
         let kinds = |of: fn(&Point) -> &BTreeMap<String, f64>| -> BTreeSet<&String> {
             rows.iter().flat_map(|(_, p)| of(p).keys()).collect()
         };
@@ -1001,6 +1007,20 @@ impl MatterOracle for KernelMatter {
             Ok(Some(fate)) => Ok(fate),
             // No curve tells it: the laws tell this one lot.
             Ok(None) | Err(_) => self.keep_exactly(lot, &[(*air, long)]),
+        }
+    }
+
+    /// The curves as far as `keep` will read them.
+    fn get_ready(&self, lot: &Lot, air: &RoomAir, long: Span) {
+        let ready = self.curves_for(lot, air).and_then(|curves| {
+            let Some(curves) = curves else {
+                return Ok(false);
+            };
+            let to_h = curves.entry(lot)? + long.as_seconds_f64() / 3600.0;
+            curves.points_at(to_h).map(|_| true)
+        });
+        if !matches!(ready, Ok(true)) {
+            drop(self.keep(lot, air, long));
         }
     }
 

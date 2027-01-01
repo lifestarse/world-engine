@@ -112,3 +112,24 @@ fn a_curve_is_built_once_however_many_ask() {
         }
     });
 }
+
+/// What was got ready is told as it would be without, and nothing is left to work out.
+#[test]
+fn who_got_ready_keeps_the_same_and_has_nothing_left_to_work_out() {
+    let ((k, at), (other, _)) = (kitchen(), kitchen());
+    let air = at(1.0);
+    let points = |k: &KernelMatter| -> Vec<usize> {
+        let all = k.curves.lock().unwrap();
+        let all = all.values().filter_map(|c| c.get()?.as_ref().ok());
+        all.map(|c| c.points().len()).collect()
+    };
+    for (spec, hours) in [("grain", 30), ("meat", 7), ("groceries", 90)] {
+        let (lot, long) = (piece(spec, &air), Span::minutes(hours * 60 + 20));
+        k.get_ready(&lot, &air, long);
+        let ready = points(&k);
+        assert!(ready.iter().any(|n| *n > 1), "{spec} {ready:?}");
+        let kept = k.keep(&lot, &air, long).unwrap();
+        assert_eq!(points(&k), ready, "{spec}");
+        assert_eq!(kept, other.keep(&lot, &air, long).unwrap(), "{spec}");
+    }
+}

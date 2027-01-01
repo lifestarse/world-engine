@@ -679,6 +679,10 @@ pub struct Fate {
 pub trait MatterOracle: Send + Sync {
     /// By curves worked out once: coarse, and fast enough for a century.
     fn keep(&self, lot: &Lot, air: &RoomAir, long: Span) -> Result<Fate, String>;
+    /// Gets ready all that `keep` will ask of this, for who wants no answer now.
+    fn get_ready(&self, lot: &Lot, air: &RoomAir, long: Span) {
+        drop(self.keep(lot, air, long));
+    }
     /// By the kernel itself, cell after cell.
     fn keep_exactly(&self, lot: &Lot, cells: &[(RoomAir, Span)]) -> Result<Fate, String>;
     /// So long over a fire in this way ("boil", "roast").
