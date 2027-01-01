@@ -723,17 +723,21 @@ pub const TOURNIQUET_SPECS: &[&str] = &["tourniquet"];
 /// Portion of an alcoholic drink item drunk at once, kg (the food engine's default drink mass). [unverified: food rule]
 pub const ALCOHOL_PORTION_KG: f64 = 0.25;
 
-fn item_near(st: &WorldState, a: ActorId, at: Instant) -> Vec<we_core::id::ItemId> {
-    let mut ids: Vec<we_core::id::ItemId> = st.items.on(a).iter().map(|it| it.id).collect();
-    if let Some(p) = crate::agents::actor_at(st, a, at) {
-        for it in st.items.at_place(p) {
-            if !ids.contains(&it.id) {
-                ids.push(it.id);
-            }
-        }
-    }
-    ids.sort();
-    ids
+/// The first thing that serves, by its number, among those somebody has on him and those that lie where he is.
+fn first_near(
+    st: &WorldState,
+    a: ActorId,
+    at: Instant,
+    serves: impl Fn(&we_contracts::items::Item) -> bool,
+) -> Option<we_core::id::ItemId> {
+    use we_contracts::items::ItemAt;
+    let here = crate::agents::actor_at(st, a, at);
+    let near = |to: &ItemAt| match to {
+        ItemAt::Place { holder, .. } => Some(*holder) == here,
+        to => to.holder_actor() == Some(a),
+    };
+    let found = st.items.iter().find(|it| near(&it.at) && serves(it));
+    found.map(|it| it.id)
 }
 
 fn same_place_or_self(st: &WorldState, me: ActorId, who: ActorId, at: Instant) -> bool {
@@ -754,15 +758,14 @@ pub fn bandage_item_in_reach(
     patient: ActorId,
     at: Instant,
 ) -> Option<we_core::id::ItemId> {
-    let mut near = item_near(st, helper, at);
-    if patient != helper {
-        near.extend(st.items.on(patient).iter().map(|it| it.id));
-    }
-    near.into_iter().find(|id| {
-        st.items.get(*id).is_some_and(|it| {
-            it.state != we_contracts::scales::ItemState::Broken
-                && BANDAGE_SPECS.contains(&it.spec.as_str())
-        })
+    let serves = |it: &we_contracts::items::Item| {
+        it.state != we_contracts::scales::ItemState::Broken
+            && BANDAGE_SPECS.contains(&it.spec.as_str())
+    };
+    first_near(st, helper, at, serves).or_else(|| {
+        let of_patient = |it: &&we_contracts::items::Item| it.at.holder_actor() == Some(patient);
+        let found = (st.items.iter()).find(|it| of_patient(it) && serves(it));
+        found.map(|it| it.id)
     })
 }
 
@@ -781,11 +784,9 @@ fn tourniquet_item_in_reach(
     me: ActorId,
     at: Instant,
 ) -> Option<we_core::id::ItemId> {
-    item_near(st, me, at).into_iter().find(|id| {
-        st.items.get(*id).is_some_and(|it| {
-            it.state != we_contracts::scales::ItemState::Broken
-                && TOURNIQUET_SPECS.contains(&it.spec.as_str())
-        })
+    first_near(st, me, at, |it| {
+        it.state != we_contracts::scales::ItemState::Broken
+            && TOURNIQUET_SPECS.contains(&it.spec.as_str())
     })
 }
 
@@ -804,10 +805,7 @@ pub fn alcoholic_drink_item(
     me: ActorId,
     at: Instant,
 ) -> Option<we_core::id::ItemId> {
-    item_near(st, me, at).into_iter().find(|id| {
-        let Some(it) = st.items.get(*id) else {
-            return false;
-        };
+    first_near(st, me, at, |it| {
         if it.state == we_contracts::scales::ItemState::Broken || !(it.mass_kg > 0.0) {
             return false;
         }
@@ -883,6 +881,60 @@ mod tests {
     use we_core::id::{CellId, SiteId, WorldSeed};
     use we_core::scale::Degree;
     use we_core::time::Instant;
+
+    /// Cloth for a dressing: that of the helper or at his feet before that of the hurt, of his own the one that is longest in the
+    /// world, and a torn one or one elsewhere not at all.
+    #[test]
+    fn the_cloth_of_the_helper_comes_before_that_of_the_hurt() {
+        let or = WorldOracles::bare();
+        let now = Instant::at_minute(10_000);
+        let site = SiteId {
+            cell: CellId(7),
+            nth: 0,
+        };
+        let mut st = WorldState::new(WorldSeed(8), now);
+        st.add_site(SiteState::new(site, 45.0, 10.0, now, 1440));
+        let [me, you] = ["a", "b"].map(|name| {
+            let init = PersonInit::new(name, site);
+            ActorId::Person(st.add_person(&or, init).expect("person").0)
+        });
+        let old: Vec<_> = st.items.iter().map(|it| it.id).collect();
+        for id in old {
+            st.items.remove(id);
+        }
+        let [here, elsewhere] = [1, 2].map(we_core::id::PlaceId);
+        st.whereabouts.relocate(me, here, None, now);
+        st.whereabouts.relocate(you, here, None, now);
+        let of = |holder| ItemAt::Person {
+            slot: PersonSlot::Bag,
+            holder,
+        };
+        let lies = |holder| ItemAt::Place {
+            slot: we_contracts::scales::PlaceSlot::Place,
+            holder,
+            pos: None,
+        };
+        let mut make = |spec: &str, at: ItemAt| {
+            let (kind, spec) = (ItemKind::Misc, SpecKey::new(spec).expect("spec"));
+            (st.items).create(&mut st.ids, kind, spec, 0.1, ItemSize::Small, at, None)
+        };
+        let ids = [
+            make("cloth", of(you)),
+            make("cloth", lies(elsewhere)),
+            make("bread", of(me)),
+            make("rag", of(me)),
+            make("bandage", lies(here)),
+            make("cloth", of(me)),
+        ];
+        let broken = we_contracts::scales::ItemState::Broken;
+        st.items.get_mut(ids[3]).expect("the rag").state = broken;
+        let found = |st: &WorldState| bandage_item_in_reach(st, me, you, now);
+        for n in [4, 5, 0] {
+            assert_eq!(found(&st), Some(ids[n]), "{n}");
+            st.items.remove(ids[n]);
+        }
+        assert_eq!(found(&st), None);
+    }
 
     /// What the menus take for doable is what is done: no verb of the catalogue comes back without an engine.
     #[test]
