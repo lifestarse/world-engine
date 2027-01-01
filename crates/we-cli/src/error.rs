@@ -227,7 +227,9 @@ impl From<EngineError> for CliError {
     fn from(e: EngineError) -> CliError {
         match e {
             EngineError::Store(s) => CliError::from(s),
-            EngineError::SpanTooLong { .. } | EngineError::Laws(_) => CliError::usage(engine_code(&e), e.to_string()),
+            EngineError::SpanTooLong { .. } | EngineError::Laws(_) => {
+                CliError::usage(engine_code(&e), e.to_string())
+            }
             other => CliError::runtime(engine_code(&other), other.to_string()),
         }
     }
@@ -406,7 +408,7 @@ mod tests {
         };
         let cli = CliError::from(e);
         assert_eq!((cli.exit, cli.code), (EXIT_USAGE, "genesis_spec"), "{cli}");
-        assert!(cli.detail.contains("component 4 = 12"), "{cli}");
+        assert!(cli.detail.contains("there is no planet 12"), "{cli}");
         // A failure of the model is not blamed on the input file.
         let model = CliError::from(GenesisError::Cosmos("no sky".into()));
         assert_eq!((model.exit, model.code), (EXIT_RUNTIME, "genesis"));
