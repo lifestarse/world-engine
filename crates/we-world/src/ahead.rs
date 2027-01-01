@@ -10,9 +10,9 @@ use crate::observe::sniff;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use we_contracts::effect::{FoodAt, Party};
+use we_contracts::effect::{Effect, FoodAt, Party};
 use we_contracts::env::PlacePhysics;
-use we_contracts::larder::Lot;
+use we_contracts::larder::{Larder, Lot};
 use we_contracts::lump::Lump;
 use we_contracts::makeup;
 use we_core::id::{PersonId, PlaceId, SiteId};
@@ -41,6 +41,9 @@ const AIR_EVERY: Span = Span(1_800_000);
 const SNIFF_FAR: Span = Span(30 * 60_000);
 const SNIFF_STEP: Span = Span(60_000);
 const SNIFF_AGAIN: Span = Span(15 * 60_000);
+/// A dish that stands for longer is run from the hour it was laid down whenever somebody looks: so it is run beforehand for
+/// every so many minutes of the next while, and a look goes on from there (`KernelMatter::run_on`).
+const STAND_STEP: Span = Span(10 * 60_000);
 /// Threads for the food of the driven households.
 const MEAL_HANDS: usize = 3;
 
@@ -59,6 +62,10 @@ pub(crate) struct Ahead {
     meals: Vec<Meal>,
     /// The food at which the driven were to sniff at the last look.
     sniffs: Vec<Sniff>,
+    /// The food that stands at home longer, one row for each food.
+    stood: Vec<Sniff>,
+    /// The cookings of the driven households that go on: when each is done, and how the raw food stood.
+    cookings: Vec<Meal>,
 }
 
 /// A larder, the instant of an act, and the stamp and the pieces of each lot.
@@ -149,6 +156,12 @@ fn send(errands: Vec<Errand>, hands: usize, done: impl FnOnce() + Send + 'static
     drop(std::thread::Builder::new().name("ahead".into()).spawn(run));
 }
 
+/// The lot of each food in a store that is looked at and dealt with first.
+fn at_hand(larder: &Larder) -> impl Iterator<Item = &Lot> {
+    let specs: BTreeSet<_> = larder.0.iter().map(|l| &l.spec).collect();
+    specs.into_iter().filter_map(|s| larder.first(s, false))
+}
+
 /// A new helping of the same food, raw or cooked.
 fn helping(lot: &Lot, cooked: bool, kelvin: f64, at: Instant) -> Option<Lot> {
     let kg = makeup::of(lot.spec.as_str())?.unit_kg?;
@@ -185,6 +198,8 @@ impl<S: EventStore> Engine<S> {
         if let Some(mut ahead) = self.ahead.take() {
             let mut errands = self.sniffs_ahead(&mut ahead.sniffs);
             errands.extend(self.meals_ahead(&mut ahead.meals));
+            errands.extend(self.stood_ahead(&mut ahead.stood));
+            errands.extend(self.cookings_ahead(&mut ahead.cookings));
             self.ahead = Some(ahead);
             send(errands, MEAL_HANDS, || ());
         }
@@ -269,6 +284,42 @@ impl<S: EventStore> Engine<S> {
         asked.into_iter().map(one).collect()
     }
 
+    /// What is over the fire in the household of a session is laid into its larder when the cook is done: that minute is known
+    /// from the start (`WorldState::doings`), and so is the dish. `done`: as in `meals_ahead`.
+    fn cookings_ahead(&self, done: &mut Vec<Meal>) -> Vec<Errand> {
+        let st = &self.st;
+        let heads = self.looked_at();
+        let mut cookings = Vec::new();
+        let mut out = Vec::new();
+        for (end, cook) in st.doings.cookings() {
+            let by = match cook {
+                Effect::Cook {
+                    by: Party::Person(id),
+                    ..
+                } => *id,
+                _ => continue,
+            };
+            let head = we_sim::household::purse_head(st, by).unwrap_or(by);
+            let Some(p) = st.people.get(head).filter(|_| heads.contains(&head)) else {
+                continue;
+            };
+            let lots = p.econ.larder.0.iter();
+            let row = (by, end, lots.map(|l| (l.lump.aged_to, l.pieces)).collect());
+            if !done.contains(&row) {
+                out.extend(we_sim::larder::cook_ahead(st, &self.or, cook, end));
+            }
+            cookings.push(row);
+        }
+        *done = cookings;
+        out
+    }
+
+    /// Whose larders the driven look into: also who follows his habits for a while is looked at by his driver.
+    fn looked_at(&self) -> BTreeSet<PersonId> {
+        let head = |id| we_sim::household::purse_head(&self.st, id).unwrap_or(id);
+        self.sessions.values().map(|s| head(s.person)).collect()
+    }
+
     /// Who drives a person soon looks at what he has at home, and smells it: a dish still hot takes the laws long. Only food
     /// that is looked at as it lies; what stands far back is worked out for the very instant first. The air of a store goes by
     /// steps, so all its steps of the next while are asked for. `done`: as in `meals_ahead`.
@@ -279,16 +330,11 @@ impl<S: EventStore> Engine<S> {
         let now = self.st.now;
         let mut sniffs = Vec::new();
         let mut out: Vec<Errand> = Vec::new();
-        // Also who follows his habits for a while is looked at by his driver.
-        let head = |id| we_sim::household::purse_head(&self.st, id).unwrap_or(id);
-        let heads: BTreeSet<PersonId> = self.sessions.values().map(|s| head(s.person)).collect();
-        for id in heads {
+        for id in self.looked_at() {
             let Some(p) = self.st.people.get(id) else {
                 continue;
             };
-            let larder = &p.econ.larder;
-            let specs: BTreeSet<_> = larder.0.iter().map(|l| &l.spec).collect();
-            let lots = specs.into_iter().filter_map(|s| larder.first(s, false));
+            let lots = at_hand(&p.econ.larder);
             let near: Vec<&Lot> = lots.filter(|l| !is_old(&l.lump, now)).collect();
             if near.is_empty() {
                 continue;
@@ -325,6 +371,69 @@ impl<S: EventStore> Engine<S> {
             });
         }
         *done = sniffs;
+        out
+    }
+
+    /// What stands at home far back and will be looked at is run up to the minutes of the next while, in every air they have.
+    /// `done`: as in `meals_ahead`.
+    fn stood_ahead(&self, done: &mut Vec<Sniff>) -> Vec<Errand> {
+        let Some(laws) = &self.or.matter else {
+            return Vec::new();
+        };
+        let (st, now) = (&self.st, self.st.now);
+        let mut stood = Vec::new();
+        let mut out: Vec<Errand> = Vec::new();
+        for id in self.looked_at() {
+            let Some(p) = st.people.get(id) else {
+                continue;
+            };
+            let pool = FoodAt::Of(Party::Person(id));
+            for lot in at_hand(&p.econ.larder) {
+                let laid = lot.lump.aged_to;
+                // A look at so much of its time in this air. More than a day has more than one.
+                let look = |at: Instant| {
+                    let cells = we_sim::larder::cells(st, &self.or, pool, laid, at)?;
+                    <[(RoomAir, Span); 1]>::try_from(cells)
+                        .ok()
+                        .map(|[one]| one)
+                };
+                let whiles = 0..=SNIFF_FAR.as_ms() / STAND_STEP.as_ms();
+                let whiles = whiles.map(|k| now + Span::ms(STAND_STEP.as_ms() * k));
+                let old: Vec<Instant> = whiles.filter(|at| is_old(&lot.lump, *at)).collect();
+                if old.is_empty() {
+                    continue;
+                }
+                let of = vec![(laid, lot.pieces), (laid, lot.lump.kg())];
+                let same = done.iter().find(|s| s.whose == id && s.of == of);
+                let still = same.filter(|s| s.from <= now && now < s.from + SNIFF_AGAIN);
+                let known = |s: &&Sniff| look(now).is_none_or(|(air, _)| s.airs.contains(&air));
+                if let Some(s) = still.filter(known) {
+                    stood.push(s.clone());
+                    continue;
+                }
+                let mut airs: Vec<RoomAir> = Vec::new();
+                for k in 0..=SNIFF_FAR.as_ms() / SNIFF_STEP.as_ms() {
+                    let seen = look(now + Span::ms(SNIFF_STEP.as_ms() * k));
+                    airs.extend(seen.map(|s| s.0).filter(|a| !airs.contains(a)));
+                }
+                stood.push(Sniff {
+                    whose: id,
+                    of,
+                    from: now,
+                    airs: airs.clone(),
+                });
+                let (laws, lot) = (laws.clone(), lot.clone());
+                out.push(Box::new(move || {
+                    for air in airs {
+                        for at in &old {
+                            // Who really looks finds how far it was run with the laws.
+                            let _ = laws.keep_exactly(&lot, &[(air, at.since(laid))]);
+                        }
+                    }
+                }));
+            }
+        }
+        *done = stood;
         out
     }
 
@@ -610,6 +719,130 @@ mod tests {
         assert!(!at_food.is_empty());
         for q in at_food {
             assert!(before.contains(q), "{q:?}");
+        }
+    }
+
+    /// Passes on what is asked of the laws and notes it.
+    struct Heard(Arc<dyn MatterOracle>, Mutex<BTreeSet<String>>);
+
+    impl Heard {
+        fn note(&self, of: String) {
+            self.1.lock().unwrap().insert(of);
+        }
+        fn take(&self) -> BTreeSet<String> {
+            std::mem::take(&mut *self.1.lock().unwrap())
+        }
+    }
+
+    impl MatterOracle for Heard {
+        fn keep(&self, lot: &Lot, air: &RoomAir, long: Span) -> Result<Fate, String> {
+            self.0.keep(lot, air, long)
+        }
+        fn keep_exactly(&self, lot: &Lot, cells: &[(RoomAir, Span)]) -> Result<Fate, String> {
+            self.note(format!("keep {lot:?} {cells:?}"));
+            self.0.keep_exactly(lot, cells)
+        }
+        fn heat(&self, lot: &Lot, way: &str, air: &RoomAir, s: f64) -> Result<Fate, String> {
+            self.note(format!("heat {lot:?} {way} {air:?} {s}"));
+            self.0.heat(lot, way, air, s)
+        }
+        fn seconds_to(&self, lot: &Lot, way: &str, air: &RoomAir, kelvin: f64) -> Option<f64> {
+            self.note(format!("hot {lot:?} {way} {air:?} {kelvin}"));
+            self.0.seconds_to(lot, way, air, kelvin)
+        }
+        fn burnt(&self, lot: &Lot, place: &PlacePhysics, long: Span) -> Result<Fate, String> {
+            self.0.burnt(lot, place, long)
+        }
+    }
+
+    /// The cook of the driven household lays the dish down at the end: the laws were asked all of it while it stood on the fire.
+    #[test]
+    fn what_will_be_cooked_was_asked_before_it_is_done() {
+        let mut e = home(false);
+        let who = e.sessions.values().next().unwrap().person;
+        let now = e.st.now;
+        let heard = Arc::new(Heard(e.or.matter.clone().unwrap(), Mutex::default()));
+        e.or.matter = Some(heard.clone());
+        let raw = Lump::of_spec("groceries", 1.5, Some(285.0), now).unwrap();
+        e.st.people.get_mut(who).unwrap().econ.larder.put(Lot {
+            spec: SpecKey::new("groceries").unwrap(),
+            pieces: 3.0,
+            lump: raw,
+            along_h: None,
+        });
+        let spec = SpecKey::new("groceries").unwrap();
+        let end = now + Span::minutes(50);
+        let cook = Effect::Cook {
+            who,
+            by: Party::Person(who),
+            spec: spec.clone(),
+            grams: 800,
+            way: "boil".into(),
+            seconds: 0,
+        };
+        we_sim::larder::cook_ahead(&e.st, &e.or, &cook, end).unwrap()();
+        let before = heard.take();
+        let (by, way) = (Party::Person(who), Some("boil"));
+        we_sim::larder::cook_for(&mut e.st, &e.or, by, &spec, 0.8, way, None, end).unwrap();
+        let asked = heard.take();
+        let of_it = |q: &&String| q.starts_with("hot") || q.starts_with("heat");
+        assert!(asked.iter().filter(of_it).count() >= 2, "{asked:?}");
+        for q in asked.iter().filter(of_it) {
+            assert!(before.contains(q), "{q}");
+        }
+    }
+
+    /// Who looks at a dish that has stood for hours goes on from a run that was made for him, and not from the fire.
+    #[test]
+    fn what_stands_at_home_was_run_up_to_the_minutes_of_the_next_looks() {
+        let mut e = home(false);
+        let noted = Arc::new(Noted::default());
+        e.or.matter = Some(noted.clone());
+        e.st.now = e.st.now + Span::minutes(200);
+        let mut done = Vec::new();
+        run_errands(e.stood_ahead(&mut done), 1);
+        let take = || std::mem::take(&mut *noted.0.lock().unwrap());
+        let before = take();
+        assert!(!before.is_empty());
+        assert!(e.stood_ahead(&mut done).is_empty(), "asked twice");
+        for minute in [0, 7, 29] {
+            let who = e.looked_at().into_iter().next().unwrap();
+            let pool = FoodAt::Of(Party::Person(who));
+            let at = e.st.now + Span::minutes(minute);
+            for lot in at_hand(&e.st.people.get(who).unwrap().econ.larder) {
+                let _ = we_sim::larder::lot_at(&e.st, &e.or, pool, lot, at);
+            }
+            let looks = take();
+            assert!(!looks.is_empty());
+            for (lot, cells) in looks {
+                let [(air, long)] = cells[..] else {
+                    panic!("one air")
+                };
+                let goes_on = |(l, c): &(Lot, Vec<(RoomAir, Span)>)| {
+                    *l == lot && c[0].0 == air && c[0].1 <= long && long < c[0].1 + STAND_STEP
+                };
+                assert!(before.iter().any(goes_on), "{minute}: {lot:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_look_that_goes_on_from_another_finds_the_same() {
+        let e = home(false);
+        let site = e.st.sites.iter().next().unwrap().0;
+        let air = we_sim::sky::room_air(&e.st, &e.or, site, None, e.st.now).unwrap();
+        let larders = e.st.people.iter().map(|(_, p)| &p.econ.larder);
+        let raw = larders.flat_map(|l| l.0.iter()).next().unwrap();
+        let hot = helping(raw, true, 350.0, e.st.now).unwrap();
+        let port = e.matter_port().unwrap();
+        for minute in [75, 76, 90, 140, 100, 300] {
+            let cells = [(air, Span::minutes(minute))];
+            let alone = e.matter_port().unwrap();
+            assert_eq!(
+                port.keep_exactly(&hot, &cells),
+                alone.keep_exactly(&hot, &cells),
+                "{minute}"
+            );
         }
     }
 

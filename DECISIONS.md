@@ -1627,3 +1627,9 @@ The owner, 2026-12-28, after live trials of entries 108 to 117: food, the dead a
     - TEND: the thirty minutes of raised legs counted from when the body was last lived; now from the minute they are raised.
     - Tests: five in `agents`, two in `burial`; without the mends six of them fail, `a_healer_at_work_stays_at_work` was not tried without.
     - **Left:** walking and flight cost no effort; food on a plate does not age.
+216. **A look does not wait for food [NEW]** (extends 200).
+    - A dish cooked hot and older than an hour was run through the laws from the fire at every look, 50-75 ms; the fire of a cook was worked out in the step in which the cooking ended.
+    - `matter/port.rs`: a run of one lot in one air goes on from the furthest earlier run of the same lot (64 kept, none in the state). The kernel gives the same bits however a run is cut.
+    - `ahead.rs`: for the households somebody looks at, what stands at home is run up to each ten minutes ahead, and each cooking of `doings` is worked out before its end (`larder::cook_ahead`).
+    - No answer and no fingerprint changes. Measured with 100 ms between steps, longest `observe`: world 306 33 ms, world 21 44 ms, world 5 26 ms, the first look after opening left out.
+    - **Left:** the first look after opening takes 70-100 ms in worlds 306 and 21, the first step 55-105 ms (cause not found); a step of 75-145 ms in world 306 where the table of a household cooks two lots one after the other.
