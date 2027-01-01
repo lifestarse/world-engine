@@ -1977,8 +1977,11 @@ fn known_people_of_a_home_have_occupations() {
     // would have been noticed.
     let more = (1..=24).map(|seed| (seed, 4.0e9 + 50.0, TechTier::Medieval));
     let mut noticed = [0usize; 5];
+    // Kin whose trade is that of the home where a draw of their own would have given another.
+    let mut learned = 0usize;
+    let pace = 1.0 / crate::people::pace(profile(1, true, Habitat::Land).maturity_y);
     for (n, (seed, year, tier)) in tiers.into_iter().chain(more).enumerate() {
-        if n >= tiers.len() && noticed.iter().all(|k| *k > 0) {
+        if n >= tiers.len() && learned > 0 && noticed.iter().all(|k| *k > 0) {
             break;
         }
         let c = PlanetConditions {
@@ -2040,6 +2043,26 @@ fn known_people_of_a_home_have_occupations() {
         }
         for k in &home.people {
             let relation = k.relation.as_str();
+            // Kin have their age on record: a trade is learned at home, so whoever of them lives there and works has the
+            // trade of the home; the child and the old do not work.
+            if k.age_years.is_some() && k.settlement_id == home.city_id {
+                assert!(
+                    k.occupation.as_ref().is_none_or(|o| *o == home.occupation),
+                    "seed {seed} {tier:?} {relation}: {:?} in a home of a {:?}",
+                    k.occupation,
+                    home.occupation
+                );
+                let age = k.age_years.unwrap_or(0.0);
+                assert!(
+                    k.occupation.is_none() || age >= crate::village::KEEPS_HOUSE_Y * pace,
+                    "{tier:?} {relation} works at {age}"
+                );
+                learned += usize::from(
+                    k.occupation.is_some()
+                        && job(k, site(home_rank, k.in_town)) != home.occupation.as_str(),
+                );
+                continue;
+            }
             assert_eq!(
                 k.occupation.is_some(),
                 known_person_works(relation),
@@ -2141,6 +2164,10 @@ fn known_people_of_a_home_have_occupations() {
         }
     }
     assert!(noticed.iter().all(|k| *k > 0), "people whose job tells a wrong rank, reasons, town flag, place, a job apart from the head's workplace: {noticed:?}");
+    assert!(
+        learned > 0,
+        "kin whose trade is told from a draw of their own"
+    );
 }
 
 /// A child of five does not earn: the home and its trade are a parent's, who lives there.

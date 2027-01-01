@@ -953,6 +953,7 @@ pub fn person_sex(seed: u64, relation: &str, pid: we_core::id::PersonId) -> Sex 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     /// All five grounds.
     fn all_ground() -> BTreeSet<Ground> {
@@ -1006,6 +1007,17 @@ mod tests {
         );
     }
 
+    /// The part of the working people of a place in each trade, by the weights of its open rows.
+    fn shares(pack: &HouseholdPack, place: &JobSite<'_>) -> BTreeMap<String, f64> {
+        let rows = pack.job_rows(place);
+        let all: f64 = rows.iter().map(|r| r.1).sum();
+        let mut of = BTreeMap::new();
+        for (j, w) in rows {
+            *of.entry(j.occupation.clone()).or_insert(0.0) += w / all;
+        }
+        of
+    }
+
     /// truth:T3: a known person only gets a job of a row open where they live.
     #[test]
     fn person_job_draws_only_open_rows() {
@@ -1026,7 +1038,6 @@ mod tests {
         let pack = HouseholdPack::builtin();
         let places: [&[Reason]; 3] = [&[], &[Reason::Harbor], &[Reason::River, Reason::Ore]];
         let (all, none) = (all_ground(), BTreeSet::new());
-        let mut seen: BTreeSet<String> = BTreeSet::new();
         for t in TechTier::ALL {
             let tier = t.index() as u8;
             for rank in [0usize, 2, 5] {
@@ -1060,15 +1071,37 @@ mod tests {
                                     || !HARBOUR.contains(&job.as_str()),
                                 "harbour job without a harbour: {at}"
                             );
-                            seen.insert(job);
                         }
                     }
                 }
             }
         }
-        // Where those rows are open they are drawn, so the checks above are not empty.
+        // A trade is as common as the work that is asked of it. Where each of those rows weighs most, a crowd that has
+        // twenty of them on the mean has some, so the checks above are not empty.
         for o in TOWN_ONLY.iter().chain(HARBOUR.iter()) {
-            assert!(seen.contains(*o), "{o} is never drawn");
+            let (mut best, mut at) = (0.0, None);
+            for (t, rank) in TechTier::ALL
+                .into_iter()
+                .flat_map(|t| [(t, 0), (t, 2), (t, 5)])
+            {
+                let place = JobSite {
+                    tier: t.index() as u8,
+                    rank,
+                    in_town: true,
+                    reasons: &[Reason::Harbor],
+                    ground: &all,
+                };
+                let part = shares(&pack, &place).get(*o).copied().unwrap_or(0.0);
+                if part > best {
+                    (best, at) = (part, Some(place));
+                }
+            }
+            let place = at.unwrap_or_else(|| panic!("{o} is open nowhere"));
+            let crowd = (20.0_f64 / best).ceil() as u64;
+            assert!(
+                (0..crowd).any(|pid| person_job(7, PersonId(pid), &place).unwrap() == *o),
+                "{o} is never drawn among {crowd}"
+            );
         }
         // No row open: refused, not a made-up job.
         assert_eq!(
@@ -1090,12 +1123,11 @@ mod tests {
         );
     }
 
-    /// truth:T3: the job is a fixed function of the person, spread over every open row, and its key is
+    /// truth:T3: the job is a fixed function of the person, spread over the open rows by their weights, and its key is
     /// not the key of the sex draw (with a shared key women and men would each get one half of the rows).
     #[test]
     fn person_job_is_deterministic_and_keyed_by_the_person() {
         use we_core::id::PersonId;
-        // In a town the rows weigh about the same, so 200 people meet every one of them.
         let all = all_ground();
         let place = JobSite {
             tier: TechTier::Medieval.index() as u8,
@@ -1104,23 +1136,29 @@ mod tests {
             reasons: &[],
             ground: &all,
         };
-        let open: BTreeSet<String> = HouseholdPack::builtin()
-            .job_rows(&place)
-            .iter()
-            .map(|(j, _)| j.occupation.clone())
-            .collect();
-        assert!(open.len() > 1);
-        let (mut women, mut men) = (BTreeSet::new(), BTreeSet::new());
-        for pid in (0..400u64).map(PersonId) {
+        let shares = shares(&HouseholdPack::builtin(), &place);
+        assert!(shares.len() > 1);
+        // So many that the rarest trade has a dozen women and a dozen men.
+        let least = shares.values().copied().fold(f64::INFINITY, f64::min);
+        let crowd = (24.0_f64 / least).ceil() as u64;
+        let mut drawn = [BTreeMap::new(), BTreeMap::new()];
+        let mut heads = [0.0; 2];
+        for pid in (0..crowd).map(PersonId) {
             let job = person_job(7, pid, &place).unwrap();
             assert_eq!(person_job(7, pid, &place).unwrap(), job);
-            match person_sex(7, "cousin", pid) {
-                Sex::Female => women.insert(job),
-                _ => men.insert(job),
-            };
+            let men = usize::from(person_sex(7, "cousin", pid) != Sex::Female);
+            heads[men] += 1.0;
+            *drawn[men].entry(job).or_insert(0.0) += 1.0;
         }
-        assert_eq!(women, open);
-        assert_eq!(men, open);
+        for (drawn, heads) in drawn.iter().zip(heads) {
+            assert!(drawn.keys().eq(shares.keys()), "{drawn:?}");
+            for (job, part) in &shares {
+                // Five standard deviations of a count.
+                let (n, mean): (f64, f64) = (drawn[job], heads * part);
+                let off = 5.0 * (mean * (1.0 - part)).sqrt();
+                assert!((n - mean).abs() <= off, "{job}: {n} for {mean} of {heads}");
+            }
+        }
     }
 
     /// truth:T3: a colleague and a boss get a row of the head's workplace, and every such row is drawn.
