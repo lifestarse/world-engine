@@ -1251,3 +1251,5 @@ mod long_skips;
 use long_skips::*;
 
 mod save_compatibility;
+
+mod villages;

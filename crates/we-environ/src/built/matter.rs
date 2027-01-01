@@ -49,6 +49,42 @@ pub(super) fn house_size(b: &Build) -> (f64, f64) {
     (floor, math::sqrt(floor.max(ROOM_MIN_M2)))
 }
 
+/// \[NEW\] The outside of a house: a square one, because it needs the least wall for its floor.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HouseOutside {
+    /// Along the street and away from it, over the walls, m.
+    pub width_m: f64,
+    pub depth_m: f64,
+    pub storeys: u32,
+    /// Top of the walls and of the roof over the ground, m.
+    pub eaves_m: f64,
+    pub ridge_m: f64,
+}
+
+/// \[NEW\] The outside of a dwelling that stands on a lot `lot_m` wide. It gets a storey more when one floor would not fit
+/// on the lot: the ground is what cannot be made larger. The roof has two slopes over the depth, by the pitch of its
+/// matter. None = no house fits on such a lot.
+pub fn house_outside(b: &Build, lot_m: f64) -> Option<HouseOutside> {
+    let (floor, _) = house_size(b);
+    let walls = 2.0 * b.walls.thickness_m;
+    let inner = lot_m - walls;
+    if !(inner > 0.0) {
+        return None;
+    }
+    let storeys = (floor / (inner * inner)).ceil().max(1.0);
+    let side = math::sqrt((floor / storeys).max(ROOM_MIN_M2)) + walls;
+    let eaves = (storeys - 1.0) * b.floor_m + b.ceiling_m;
+    let ridge = eaves + 0.5 * side * math::tan(math::to_rad(b.roof.pitch_deg));
+    let cm = |x: f64| math::round_to(x, 2);
+    (side <= lot_m).then(|| HouseOutside {
+        width_m: cm(side),
+        depth_m: cm(side),
+        storeys: storeys as u32,
+        eaves_m: cm(eaves),
+        ridge_m: cm(ridge),
+    })
+}
+
 /// The matter of a whole house. Bricks and tiles are earth, concrete and metal are rock. Up to the Renaissance the kilns
 /// stand by the house and burn what the country around has; what a later industry burnt elsewhere is left out \[OPEN\].
 pub fn house_matter(b: &Build) -> BTreeMap<HousePart, HousePartKg> {

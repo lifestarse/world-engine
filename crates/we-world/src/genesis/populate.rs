@@ -900,6 +900,7 @@ pub fn populate(
                     }
                 }
             }
+            we_sim::homes::lay_villages(&mut st, Some(&model.planet));
             // People of a species that lives in water are counted, but no household here can be of them.
             let mut wet = Vec::new();
             for (id, s) in st.sites.iter() {
@@ -933,6 +934,7 @@ pub fn populate(
                 site.ref_income = Money::ZERO;
             }
             st.add_site(site);
+            we_sim::homes::lay_villages(&mut st, None);
             let (init, _, _) = head_init(d, spec, BARE_SITE, seed, spec.tier());
             add(&mut st, or, init, &mut events)?
         }

@@ -21,6 +21,7 @@ pub mod formation;
 pub mod graph;
 pub mod ids;
 pub mod items;
+pub mod plots;
 pub mod public;
 pub mod pursuit;
 pub mod residents;
@@ -50,7 +51,13 @@ pub mod consts {
 }
 
 /// RNG domains this crate draws from (ARCHITECTURE.md 5.3).
-pub const DOMAINS: &[we_core::rng::Domain] = &[ids::DOMAIN_PICK, ids::DOMAIN_DOOR, ids::DOMAIN_PLACE, crowd::DOMAIN_CROWD, residents::DOMAIN_RESIDENTS];
+pub const DOMAINS: &[we_core::rng::Domain] = &[
+    ids::DOMAIN_PICK,
+    ids::DOMAIN_DOOR,
+    ids::DOMAIN_PLACE,
+    crowd::DOMAIN_CROWD,
+    residents::DOMAIN_RESIDENTS,
+];
 
 /// Event kinds owned by this crate.
 pub const KIND_AUDIENCES: &[(&str, we_core::event::Audience)] = events::KINDS;

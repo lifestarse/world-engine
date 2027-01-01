@@ -902,6 +902,7 @@ pub(crate) use menu::{foulness, sniff};
 
 mod build_observation;
 
+pub mod map;
 pub mod motion;
 pub(crate) use build_observation::CALL_CLASS;
 

@@ -289,6 +289,8 @@ impl<S: EventStore> Engine<S> {
             self.rosters = rosters;
         }
         self.st = snap.state;
+        let model = self.derived.model.as_ref();
+        we_sim::homes::lay_villages(&mut self.st, model.map(|m| &*m.planet));
         self.link = snap.link;
         self.scenes = snap.scenes.into_iter().map(|s| (s.id, s)).collect();
         for run in self.scenes.values_mut() {

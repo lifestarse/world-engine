@@ -17,6 +17,10 @@
 //! workplace of who is away from the settlement stand empty until he comes back.
 //! Areas are per-capita floor norms marked \[unverified\].
 //!
+//! Cells: where a dwelling, a workplace under a roof, the market and the water are, the plan of the village says
+//! (`we_sim::homes::village_of`). The street, the fields, the woods and the bank have no cell of their own, a flat neither: the
+//! town has no plan.
+//!
 //! Doors: every dwelling and every workplace under a roof has one (`we_sim::marks::door_of`), and who lives or works
 //! there holds its key. The state in the graph is the untouched one; the present state is that of the world
 //! (`Marks::door_now`), so an opened or locked door does not make the graph differ from that of the state.
@@ -26,14 +30,18 @@ use we_contracts::keys::{ExitId, PropKey};
 use we_contracts::scales::{DoorKind, Light, LinkKind, PlaceKind, PlaceMedium};
 use we_contracts::space::{Address, Door, Link, Place, PlaceGraph};
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
-use we_mind::mind::occupations::{occupation, Workplace, OCCUPATIONS};
+use we_mind::mind::occupations::OCCUPATIONS;
 use we_mind::person::work::Job;
 use we_sim::hazards::{dwelling_key, home_place_id};
 use we_sim::WorldState;
+use we_space::graph::CellXy;
+use we_space::plots::{Lot, SettlementPlan};
 
 /// The stable id of a place of a site. we-sim owns it and its RNG domain, because its hazard pass
 /// derives the place of a dwelling that is not in the graph yet (`we_sim::hazards::home_place_id`).
 pub use we_sim::hazards::place_id;
+/// Where an occupation is practised: the plan of the village gives its lots by the same rule.
+pub use we_sim::homes::{work_key, work_kind};
 
 /// Floor area per resident of a dwelling and the least of it: what heats a home reckons with the same.
 pub use we_sim::fires::{HOME_M2_PER_HEAD, HOME_MIN_M2};
@@ -101,34 +109,9 @@ fn place(
     }
 }
 
-/// The kind of the place an occupation is practised at, from its row in the occupation table
-/// (`Workplace`): a field, the shore, the road and the wild lie in the open, everything else is a
-/// building. An occupation without a row is taken to work in one, too.
-fn work_kind(occ: &str) -> PlaceKind {
-    match occupation(occ).map(|r| r.workplace) {
-        Some(Workplace::Field) => PlaceKind::Field,
-        // The bank or the boat, not the water itself: who works there does not swim.
-        Some(Workplace::Water) => PlaceKind::Pier,
-        Some(Workplace::Road) => PlaceKind::Street,
-        Some(Workplace::Wild) => PlaceKind::Forest,
-        Some(
-            Workplace::Shop
-            | Workplace::Clinic
-            | Workplace::School
-            | Workplace::Kitchen
-            | Workplace::Workshop
-            | Workplace::Office
-            | Workplace::Barracks
-            | Workplace::Home
-            | Workplace::Temple,
-        )
-        | None => PlaceKind::Work,
-    }
-}
-
-/// The key of the workplace of an occupation.
-pub fn work_key(occ: &str) -> String {
-    format!("work.{occ}")
+/// The lot a dwelling or a workplace under a roof has on the plan of its village; None = it has none.
+pub fn lot_of<'a>(v: &'a SettlementPlan, key: &str, address: Option<&Address>) -> Option<&'a Lot> {
+    address.map_or_else(|| v.work(key), |a| v.lot(a))
 }
 
 /// The occupation behind every workplace `site` can have: those of the table and those its people have.
@@ -189,7 +172,17 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
     let mut links: Vec<Link> = Vec::new();
     let mut doors: Vec<Door> = Vec::new();
     let mut keys: BTreeMap<String, PlaceId> = BTreeMap::new();
-    let mut add = |places: &mut Vec<Place>, p: Place| {
+    let village = we_sim::homes::village_of(st, site);
+    let cell_at = |p: &Place| -> Option<CellXy> {
+        let v = village.as_ref()?;
+        match p.kind {
+            PlaceKind::Market => v.market.first().copied(),
+            PlaceKind::Water => v.water,
+            _ => lot_of(v, &p.key, p.address.as_ref()).map(|l| l.cell),
+        }
+    };
+    let mut add = |places: &mut Vec<Place>, mut p: Place| {
+        p.cell = cell_at(&p).map(|(x, y)| (x as i32, y as i32));
         keys.insert(p.key.clone(), p.id);
         places.push(p);
     };

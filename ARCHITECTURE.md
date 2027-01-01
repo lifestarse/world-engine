@@ -1775,6 +1775,7 @@ impl Engine {
     pub fn waiting(&self) -> Vec<ControllerId>;                          // controllers whose person can act now
     pub fn observe(&mut self, c: ControllerId) -> Result<Observation, ControlError>;
     pub fn motion(&self, c: ControllerId) -> Result<MotionView, ControlError>;            // for frames between two steps; changes nothing
+    pub fn map(&self, c: ControllerId) -> Result<MapView, ControlError>;                  // the village he is in; changes nothing
     pub fn submit(&mut self, c: ControllerId, intent: Intent) -> Result<Vec<IntentIssue>, ControlError>;
     pub fn take_failures(&mut self) -> Vec<SceneFailure>;                // stopped scenes not reported yet, each handed out once
     pub fn watch(&mut self, site: SiteId, on: bool);                     // keep a site Active without embodying anyone
@@ -1815,6 +1816,11 @@ loop:
   commit: it is durable when it returns. `wait` and `defer` are taken only at a decision point (`not_asked`) and not from who is
   on autopilot (`autopilot`); a refused one writes nothing. A `step` or `advance` of a world that is served live returns when its
   rows are written; the disk syncs them behind the answer, and the next input waits for them (DECISIONS 200).
+* **The map.** `map` gives the village of the person, asked once: the ground by cells of 10 m (height, tile, biome), the
+  streets, and for every place its cell, the side of its door and the house on it. It is refused where `observe` is. A place
+  without a cell has `off`, the reason; `unknown` lists what the engine does not know. A place has a handle only when the
+  session has one: ask again after an observation that names a new place. The plan (`WorldState.villages`) follows from seed
+  and planet and is not saved; `homes::lay_villages` lays it at genesis and in `load_snapshot`.
 * **Frames between steps.** `motion` tells where the person and those he sees by eye were at `arena.since` and are at
   `arena.until`; the client draws the way between. It is refused where `observe` is, gives no new handles and logs
   nothing, also at a decision point. Outside a scene there are no points: only the place, the posture and who walks. Of his
@@ -2132,6 +2138,12 @@ protocol number (`format` of `hello`) is 2.
 <- {"id":14,"ok":true,"motion":{"now":{...},"place":{"place":2},"arena":{"side_m":4.0,"door":[4.0,2.0],"since":{...},"until":{...}},
     "me":{"who":"me","to":[2.0,2.79],"facing":180.0,"posture":"stand"},
     "seen":[{"who":{"known":4},"from":[1.1,2.0],"to":[1.58,2.66],"facing":147.0,"posture":"stand"}]}}   (empty fields are left out)
+-> {"id":15,"op":"map","controller":1}
+<- {"id":15,"ok":true,"map":{"site":{...},"ground":{"cell_m":10.0,"elev_m":[[...]],"tiles":["__#=..."],"legend":{"#":"house"},"land":[[0]],"biomes":["taiga"],
+    "streets":[{"number":0,"eastward":true,"line":9}],"crossing":[19,21],"market":[[20,22],...],"water":null},
+    "places":[{"kind":"room","address":{"street":0,"house":73,"flat":null},"cell":[36,10],"door":"south",
+      "outside":{"width_m":4.08,"depth_m":4.08,"storeys":1,"eaves_m":1.9,"ridge_m":3.08},"walls":{...},"roof":{...},"windows":{...}}],
+    "unknown":["..."]}}   (rows go from the south to the north, cells from the west to the east)
 god-only (need --god): "inspect" (same selectors as the CLI), "events" {since, kind}, "subscribe" {kinds}, "watch" {site}
 <- {"id":13,"ok":false,"error":{"code":"not_attached","detail":"..."}}
 ~~~

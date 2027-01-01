@@ -2,23 +2,128 @@
 //! the person, which stays his until it is lost. Fixes w1 7.17: relocation hosts are the person's own
 //! household kin, collisions between unrelated persons are resolved, the parents' shared address
 //! does not depend on processing order.
+//!
+//! \[NEW\] In the country an address is a lot on the plan of the village (`village_of`): it is drawn among the houses
+//! that stand there, and when all are lived in the village builds on its yards along the streets (infill), the nearest to
+//! the crossing first. The town has no plan yet: its flats are drawn by number.
 use crate::det::{stream, D_HOME};
 use crate::events::SimEvent;
 use crate::oracles::WorldOracles;
 use crate::state::{Person, Relation, WorldState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use we_contracts::scales::PlaceKind;
 use we_contracts::space::Address;
-use we_core::id::{PersonId, SiteId};
+use we_core::id::{PersonId, SiteId, WorldSeed};
+use we_core::rng::Stream;
 use we_core::time::LocalDay;
+use we_environ::terrain::{read_ground, TerrainPoint};
 use we_hazards::local::DISPLACE_LEVEL;
+use we_mind::mind::occupations::{occupation, Workplace, OCCUPATIONS};
+use we_space::plots::SettlementPlan;
 
-/// Largest house number on a street (w1 3.18.1 `HOUSE_MAX`).
+/// Largest house number on a street of the town (w1 3.18.1 `HOUSE_MAX`).
 pub const HOUSE_MAX: u64 = 120;
 /// Largest flat number in a house (`FLAT_MAX`).
 pub const FLAT_MAX: u64 = 80;
-/// Streets per settlement used for hashing \[NEW\] \[unverified\].
+/// Streets of the town part used for hashing \[NEW\] \[unverified\].
 pub const STREETS: u64 = 40;
+
+/// The plans of the villages by settlement.
+pub type Villages = BTreeMap<SiteId, Arc<SettlementPlan>>;
+
+/// \[NEW\] The kind of the place an occupation is practised at, from its row in the occupation table
+/// (`Workplace`): a field, the shore, the road and the wild lie in the open, everything else is a
+/// building. An occupation without a row is taken to work in one, too.
+pub fn work_kind(occ: &str) -> PlaceKind {
+    match occupation(occ).map(|r| r.workplace) {
+        Some(Workplace::Field) => PlaceKind::Field,
+        // The bank or the boat, not the water itself: who works there does not swim.
+        Some(Workplace::Water) => PlaceKind::Pier,
+        Some(Workplace::Road) => PlaceKind::Street,
+        Some(Workplace::Wild) => PlaceKind::Forest,
+        Some(
+            Workplace::Shop
+            | Workplace::Clinic
+            | Workplace::School
+            | Workplace::Kitchen
+            | Workplace::Workshop
+            | Workplace::Office
+            | Workplace::Barracks
+            | Workplace::Home
+            | Workplace::Temple,
+        )
+        | None => PlaceKind::Work,
+    }
+}
+
+/// \[NEW\] The key of the workplace of an occupation.
+pub fn work_key(occ: &str) -> String {
+    format!("work.{occ}")
+}
+
+/// \[NEW\] The village around the point of a settlement: as many people as one quarter counts (`village::QUARTER`), on the
+/// ground of the planet there. The settlement counts thousands or millions; those who are followed live in this one village
+/// of its country. None = the planet does not know its own ground there. Without a planet the ground is the bare plain the
+/// whole world is.
+fn village(
+    seed: WorldSeed,
+    s: &crate::state::SiteState,
+    planet: Option<&we_planet::Planet>,
+) -> Option<SettlementPlan> {
+    // Biome and warmth are those of the bare plain; with a planet they are read from its own ground.
+    let point = TerrainPoint {
+        lat: s.lat,
+        lon: s.lon,
+        land: true,
+        biome: we_planet::Biome::Grassland,
+        t_mean_c: s.hazard_site.as_ref().map_or(0.0, |h| h.t_mean_c),
+        local_people: we_society::village::QUARTER as i64,
+    };
+    let rng = Stream::root(seed);
+    let ground = read_ground(&point, planet, rng, s.id);
+    let mut works: Vec<String> = OCCUPATIONS
+        .iter()
+        .filter(|r| work_kind(r.id) == PlaceKind::Work)
+        .map(|r| work_key(r.id))
+        .collect();
+    works.push(crate::law::GUARD_KEY.to_string());
+    let works: Vec<&str> = works.iter().map(String::as_str).collect();
+    (ground.real || planet.is_none()).then(|| SettlementPlan::on(ground, &works, rng, s.id))
+}
+
+/// \[NEW\] Lays out the villages of the settlements that have none yet. To be called wherever settlements come into a
+/// state: at the birth of a world and when a saved one is read, before anybody is given an address. A plan follows
+/// from the seed and the planet alone, so a world read back has the same as one that was never closed.
+pub fn lay_villages(st: &mut WorldState, planet: Option<&we_planet::Planet>) {
+    let new: Villages = st
+        .sites
+        .iter()
+        .filter(|(id, _)| !st.villages.contains_key(id))
+        .filter_map(|(id, s)| Some((id, Arc::new(village(st.seed, s, planet)?))))
+        .collect();
+    if !new.is_empty() {
+        Arc::make_mut(&mut st.villages).extend(new);
+    }
+}
+
+/// \[NEW\] The plan of the village of `site`. None = none was laid out, though the world has a planet: nobody can be given
+/// an address there (`sim.homes.no_map`). A world without a planet is a bare plain, known from the seed alone, and its
+/// village can be laid out at any time.
+pub fn village_of(st: &WorldState, site: SiteId) -> Option<Arc<SettlementPlan>> {
+    match st.villages.get(&site) {
+        Some(v) => Some(Arc::clone(v)),
+        None if st.planet.is_some() => None,
+        None => village(st.seed, st.sites.get(site)?, None).map(Arc::new),
+    }
+}
+
+fn villages_of(st: &WorldState) -> Villages {
+    let ids = st.sites.keys();
+    ids.filter_map(|id| Some((id, village_of(st, id)?)))
+        .collect()
+}
 
 /// Kind of housing.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,27 +154,55 @@ pub struct HomeRec {
     pub moved: Option<Moved>,
 }
 
-fn hashed(st: &WorldState, pid: PersonId, urban: bool, salt: &str) -> Address {
-    let s = stream(st.seed, D_HOME).sub(pid).sub(salt);
-    Address {
-        street: s.below("street", STREETS) as u32,
-        house: 1 + s.below("house", HOUSE_MAX) as u32,
-        flat: if urban {
-            Some(1 + s.below("flat", FLAT_MAX) as u32)
-        } else {
-            None
-        },
-    }
+/// One of these addresses, drawn; the first yard to be built on when no house stands there.
+fn drawn(among: &[Address], v: &SettlementPlan, s: Stream) -> Option<Address> {
+    let first = Address {
+        street: 0,
+        house: 0,
+        flat: None,
+    };
+    let i = s.below("house", among.len() as u64) as usize;
+    (among.get(i).copied()).or_else(|| v.free(&first, |_| false))
 }
 
-/// The first address of the settlement not in `used`, starting at `a` itself: the next houses of its
-/// street, then the following streets, then (for a flat) the next flat numbers. None when every address
+/// The address a person would have if nobody else lived at `site`: a flat of the town or a house of the village.
+fn hashed(
+    st: &WorldState,
+    villages: &Villages,
+    (pid, site): (PersonId, SiteId),
+    urban: bool,
+    salt: &str,
+) -> Option<Address> {
+    let s = stream(st.seed, D_HOME).sub(pid).sub(salt);
+    if !urban {
+        let v = villages.get(&site)?;
+        return drawn(v.ready(), v, s);
+    }
+    Some(Address {
+        street: s.below("street", STREETS) as u32,
+        house: 1 + s.below("house", HOUSE_MAX) as u32,
+        flat: Some(1 + s.below("flat", FLAT_MAX) as u32),
+    })
+}
+
+/// The first address of the settlement not in `used`, starting at `a` itself: in the village as its plan has it
+/// (`SettlementPlan::free`), in the town the next houses of its
+/// street, then the following streets, then the next flat numbers. None when every address
 /// is used: the caller leaves the person without one (`Plan::unhoused`), never at a used one.
-fn bump(a: &Address, used: &BTreeSet<(SiteId, Address)>, site: SiteId) -> Option<Address> {
+fn bump(
+    villages: &Villages,
+    a: &Address,
+    used: &BTreeSet<(SiteId, Address)>,
+    site: SiteId,
+) -> Option<Address> {
+    let Some(first) = a.flat else {
+        let v = villages.get(&site)?;
+        return v.free(a, |a| used.contains(&(site, *a)));
+    };
     // the `i`-th number after `n` in the ring 1..=max
     let ring = |n: u32, i: u64, max: u64| 1 + ((u64::from(n) + max - 1 + i) % max) as u32;
-    for f in 0..a.flat.map_or(1, |_| FLAT_MAX) {
-        let flat = a.flat.map(|n| ring(n, f, FLAT_MAX));
+    for f in 0..FLAT_MAX {
+        let flat = Some(ring(first, f, FLAT_MAX));
         for s in 0..STREETS {
             let street = ((u64::from(a.street) + s) % STREETS) as u32;
             for h in 0..HOUSE_MAX {
@@ -119,6 +252,15 @@ pub struct Plan {
 /// nobody had an address yet. Who is on the road has no row. Only [`assign`] and [`assign_new`] turn a row
 /// into an address, and only for who needs one.
 pub fn plan(st: &WorldState) -> Plan {
+    plan_on(st, &villages_of(st))
+}
+
+fn plan_on(st: &WorldState, villages: &Villages) -> Plan {
+    // The own address of a person who shares nobody's: the drawn one, or the next that is free.
+    let own = |who: PersonId, site: SiteId, urban: bool, salt: &str, used: &BTreeSet<_>| {
+        let first = hashed(st, villages, (who, site), urban, salt)?;
+        bump(villages, &first, used, site)
+    };
     let lost = lost_addresses(st);
     let mut out: BTreeMap<PersonId, HomeRec> = BTreeMap::new();
     let mut unhoused: BTreeSet<PersonId> = BTreeSet::new();
@@ -140,7 +282,7 @@ pub fn plan(st: &WorldState) -> Plan {
         let address = l
             .address
             .filter(|a| !lost.contains(&(l.site, *a)))
-            .or_else(|| bump(&hashed(st, pid, p.core.in_town, "own"), &used, l.site));
+            .or_else(|| own(pid, l.site, p.core.in_town, "own", &used));
         if let Some(address) = address {
             used.insert((l.site, address));
             let rented = l.lease.as_ref().is_some_and(|h| h.rent.0 > 0);
@@ -173,7 +315,7 @@ pub fn plan(st: &WorldState) -> Plan {
             continue;
         }
         let urban = p.core.in_town;
-        let Some(a) = bump(&hashed(st, pid, urban, "own"), &used, p.core.site) else {
+        let Some(a) = own(pid, p.core.site, urban, "own", &used) else {
             unhoused.insert(pid);
             continue;
         };
@@ -194,6 +336,8 @@ pub fn plan(st: &WorldState) -> Plan {
     // Pass 2: members of a household, repeated until it places nobody: the head of a member can himself be a
     // member with a higher id.
     let mut parents_home: BTreeMap<PersonId, Option<Address>> = BTreeMap::new();
+    // The neighbours of a head in the village are one household on the next free lot.
+    let mut next_door: BTreeMap<PersonId, Option<Address>> = BTreeMap::new();
     let mut members: Vec<PersonId> = st
         .people
         .iter()
@@ -239,15 +383,18 @@ pub fn plan(st: &WorldState) -> Plan {
                         if f == hf {
                             f = 1 + (u64::from(f) % FLAT_MAX) as u32;
                         }
-                        Address {
+                        Some(Address {
                             flat: Some(f),
                             ..hrec.address
-                        }
+                        })
                     }
-                    None => Address {
-                        house: 1 + (u64::from(hrec.address.house) % HOUSE_MAX) as u32,
-                        ..hrec.address
-                    },
+                    None => *next_door
+                        .entry(head)
+                        .or_insert_with(|| bump(villages, &hrec.address, &used, hrec.site)),
+                };
+                let Some(a) = a else {
+                    unhoused.insert(pid);
+                    return false;
                 };
                 used.insert((hrec.site, a));
                 HomeRec {
@@ -262,7 +409,7 @@ pub fn plan(st: &WorldState) -> Plan {
                 // Both parents share one address keyed by the head, whoever is processed first.
                 let Some(a) = *parents_home
                     .entry(head)
-                    .or_insert_with(|| bump(&hashed(st, head, urban, "parents"), &used, hrec.site))
+                    .or_insert_with(|| own(head, hrec.site, urban, "parents", &used))
                 else {
                     unhoused.insert(pid);
                     return false;
@@ -278,7 +425,7 @@ pub fn plan(st: &WorldState) -> Plan {
                 }
             } else {
                 let urban = p.core.in_town;
-                let Some(a) = bump(&hashed(st, pid, urban, "own"), &used, hrec.site) else {
+                let Some(a) = own(pid, hrec.site, urban, "own", &used) else {
                     unhoused.insert(pid);
                     return false;
                 };
@@ -388,16 +535,20 @@ pub fn plan(st: &WorldState) -> Plan {
             (None, None) => {
                 let urban = d.from.flat.is_some();
                 let s = stream(st.seed, D_HOME).sub(pid).sub("moved").sub(d.day);
-                let a = Address {
-                    street: d.from.street,
-                    house: 1 + s.below("house", HOUSE_MAX) as u32,
-                    flat: if urban {
-                        Some(1 + s.below("flat", FLAT_MAX) as u32)
-                    } else {
-                        None
-                    },
+                let a = if urban {
+                    Some(Address {
+                        street: d.from.street,
+                        house: 1 + s.below("house", HOUSE_MAX) as u32,
+                        flat: Some(1 + s.below("flat", FLAT_MAX) as u32),
+                    })
+                } else {
+                    villages.get(&p.core.site).and_then(|v| {
+                        let street = v.ready_on(d.from.street);
+                        drawn(if street.is_empty() { v.ready() } else { street }, v, s)
+                    })
                 };
-                bump(&a, &taken, p.core.site).map(|a| HomeRec {
+                let a = a.and_then(|a| bump(villages, &a, &taken, p.core.site));
+                a.map(|a| HomeRec {
                     address: a,
                     housing: housing(urban, true),
                     site: p.core.site,
@@ -449,7 +600,7 @@ pub fn plan(st: &WorldState) -> Plan {
                 moved: None,
                 ..joined(r, pid)
             }),
-            None => bump(&old.address, &taken, old.site).map(|address| HomeRec {
+            None => bump(villages, &old.address, &taken, old.site).map(|address| HomeRec {
                 address,
                 holders: vec![pid],
                 ..old
@@ -574,18 +725,20 @@ pub fn assign(st: &mut WorldState) -> Vec<SimEvent> {
 }
 
 /// Leaves `who` without an address: the streets of their settlement have no free one left. That is the
-/// gap `sim.homes.no_address`, once per site.
-fn no_address(st: &mut WorldState, who: &BTreeSet<PersonId>) -> Vec<SimEvent> {
-    let mut sites: BTreeSet<SiteId> = BTreeSet::new();
+/// gap `sim.homes.no_address`, once per site; `sim.homes.no_map` where the village has no plan to live on.
+fn no_address(st: &mut WorldState, villages: &Villages, who: &BTreeSet<PersonId>) -> Vec<SimEvent> {
+    let mut sites: BTreeSet<(SiteId, &str)> = BTreeSet::new();
     for pid in who {
         if let Some(x) = st.people.get_mut(*pid) {
             x.ext.address = None;
-            sites.insert(x.core.site);
+            let known = x.core.in_town || villages.contains_key(&x.core.site);
+            let code = ["sim.homes.no_map", "sim.homes.no_address"][usize::from(known)];
+            sites.insert((x.core.site, code));
         }
     }
     sites
         .into_iter()
-        .filter_map(|site| st.gap("sim.homes.no_address", format!("{site:?}")))
+        .filter_map(|(site, code)| st.gap(code, format!("{site:?}")))
         .collect()
 }
 
@@ -614,7 +767,11 @@ fn stored(
 /// members of one planned home stay together. Adding people never moves anybody who already lives somewhere. A new
 /// person who finds no free address has none; returns the gaps not reported before (`no_address`).
 pub fn assign_new(st: &mut WorldState, new: &BTreeSet<PersonId>) -> Vec<SimEvent> {
-    let Plan { homes, unhoused } = plan(st);
+    if new.is_empty() {
+        return Vec::new();
+    }
+    let villages = villages_of(st);
+    let Plan { homes, unhoused } = plan_on(st, &villages);
     let lost = lost_addresses(st);
     let mut unhoused: BTreeSet<PersonId> = unhoused.intersection(new).copied().collect();
     let mut used: BTreeSet<(SiteId, Address)> = st
@@ -665,7 +822,7 @@ pub fn assign_new(st: &mut WorldState, new: &BTreeSet<PersonId>) -> Vec<SimEvent
             Some(a) => Some(a),
             None if moved.contains_key(&key) => None,
             None => {
-                let a = bump(&rec.address, &used, rec.site);
+                let a = bump(&villages, &rec.address, &used, rec.site);
                 used.extend(a.map(|a| (rec.site, a)));
                 a
             }
@@ -679,7 +836,7 @@ pub fn assign_new(st: &mut WorldState, new: &BTreeSet<PersonId>) -> Vec<SimEvent
             x.ext.address = a;
         }
     }
-    let out = no_address(st, &unhoused);
+    let out = no_address(st, &villages, &unhoused);
     one_lease(st, Some(new));
     out
 }
@@ -1033,6 +1190,17 @@ mod tests {
         );
     }
 
+    fn village_a(st: &WorldState) -> Arc<SettlementPlan> {
+        village_of(st, crate::tests::site_a()).expect("the village of site A")
+    }
+
+    /// The street after `street` on which a house stands, all around.
+    fn next_street(st: &WorldState, street: u32) -> u32 {
+        let v = village_a(st);
+        let after = v.ready().iter().find(|a| a.street > street);
+        after.unwrap_or(&v.ready()[0]).street
+    }
+
     /// Every house of `street` at site A is a ruin.
     fn ruin_street(st: &mut WorldState, street: u32) {
         for house in 1..=HOUSE_MAX as u32 {
@@ -1062,7 +1230,7 @@ mod tests {
             !lost_addresses(&st).contains(&(crate::tests::site_a(), got)),
             "{got} is a ruin"
         );
-        assert_eq!(u64::from(got.street), (u64::from(street) + 1) % STREETS);
+        assert_eq!(got.street, next_street(&st, street));
         assert_eq!(address(&st, both[1]), got, "the household stays together");
         // a newcomer hashed onto a street of ruins
         let (mut st, _) = couple(5);
@@ -1072,10 +1240,7 @@ mod tests {
         let street = plan(&st).homes[&who].address.street;
         ruin_street(&mut st, street);
         assert_eq!(assign_new(&mut st, &BTreeSet::from([who])), vec![]);
-        assert_eq!(
-            u64::from(address(&st, who).street),
-            (u64::from(street) + 1) % STREETS
-        );
+        assert_eq!(address(&st, who).street, next_street(&st, street));
     }
 
     /// Review pass 3: with no free address in the whole settlement people have none, and that is a gap.
@@ -1116,11 +1281,7 @@ mod tests {
         }
         assert_eq!(assign(&mut st), vec![], "reported once");
         // one house stands again: they live there
-        let free = Address {
-            street: 7,
-            house: 9,
-            flat: None,
-        };
+        let free = village_a(&st).ready()[9];
         st.sites
             .get_mut(site)
             .expect("site")
@@ -1220,6 +1381,88 @@ mod tests {
         );
     }
 
+    /// \[NEW\] `n` families of the country, each a head and a partner, put down in the order `turn` gives them.
+    fn families(n: usize, turn: impl Fn(usize) -> usize) -> (WorldState, Vec<PersonId>) {
+        let or = crate::tests::oracles(false);
+        let (mut st, _) = crate::tests::world(5, &or);
+        let mut heads = vec![None; n];
+        for i in (0..n).map(turn) {
+            let mut init =
+                crate::state::PersonInit::new(format!("family.{i}"), crate::tests::site_a());
+            init.age = Some(40.0);
+            init.in_town = Some(false);
+            let mut with = crate::state::PersonInit {
+                natural: format!("family.{i}.partner"),
+                relation: Some(Relation::Wife),
+                ..init.clone()
+            };
+            let (head, _) = st.add_person(&or, init).expect("head");
+            with.head = Some(head);
+            st.add_person(&or, with).expect("partner");
+            heads[i] = Some(head);
+        }
+        (st, heads.into_iter().flatten().collect())
+    }
+
+    /// \[NEW\] Where a family lives does not hang on the order in which the families were put down, no two live on one lot, and
+    /// every lot is land with a door to a street. Who comes later moves nobody, also when all houses are lived in and the
+    /// yards are built on.
+    #[test]
+    fn a_family_has_its_lot_whoever_was_there_first() {
+        let n = 60;
+        let (mut st, heads) = families(n, |i| i);
+        let (mut other, same) = families(n, |i| (i * 7 + 3) % n);
+        assert_eq!(heads, same);
+        assign(&mut st);
+        assign(&mut other);
+        let v = village_a(&st);
+        let mut lots = BTreeSet::new();
+        for h in &heads {
+            let a = address(&st, *h);
+            assert_eq!(a, address(&other, *h));
+            assert!(lots.insert(v.lot(&a).expect("a lot of the plan").cell));
+        }
+        let before: Vec<_> = (st.people.iter().map(|(id, p)| (id, p.ext.address))).collect();
+        let or = crate::tests::oracles(false);
+        for i in 0..v.ready().len() {
+            let mut init =
+                crate::state::PersonInit::new(format!("later.{i}"), crate::tests::site_a());
+            init.age = Some(30.0);
+            init.in_town = Some(false);
+            let (who, _) = st.add_person(&or, init).expect("later");
+            assert_eq!(assign_new(&mut st, &BTreeSet::from([who])), vec![]);
+            let lot = v.lot(&address(&st, who)).expect("a lot of the plan");
+            assert!(lots.insert(lot.cell), "two on one lot");
+        }
+        for (id, a) in before {
+            assert_eq!(st.people.get(id).expect("p").ext.address, a, "{id:?} moved");
+        }
+    }
+
+    /// \[NEW\] A world with a planet whose village was not laid out gives nobody a home there and says so: neither a number
+    /// nor a lot is made up. When it is laid out, they get their lots.
+    #[test]
+    fn without_a_plan_of_its_village_a_planet_gives_no_address() {
+        let (mut st, heads) = families(3, |i| i);
+        st.planet = Some(we_contracts::world::PlanetRef {
+            seed: st.seed,
+            path: [0; 5],
+            planet_id: we_core::id::PlanetId(1),
+        });
+        let gap = SimEvent::Gap {
+            code: format!("sim.homes.no_map:{:?}", crate::tests::site_a()),
+        };
+        assert!(assign(&mut st).contains(&gap));
+        for h in &heads {
+            assert_eq!(st.people.get(*h).expect("head").ext.address, None);
+        }
+        lay_villages(&mut st, None);
+        assert_eq!(assign(&mut st), vec![]);
+        for h in &heads {
+            assert!(village_a(&st).lot(&address(&st, *h)).is_some());
+        }
+    }
+
     #[test]
     fn the_search_for_a_free_flat_goes_through_houses_streets_and_flats() {
         let site = crate::tests::site_b();
@@ -1229,6 +1472,8 @@ mod tests {
             flat: Some(FLAT_MAX as u32),
         };
         let mut used: BTreeSet<(SiteId, Address)> = BTreeSet::new();
+        // The town needs no plan of the village.
+        let bump = |a: &Address, used: &_, site| bump(&Villages::new(), a, used, site);
         assert_eq!(bump(&a, &used, site), Some(a));
         used.insert((site, a));
         assert_eq!(bump(&a, &used, site), Some(Address { house: 1, ..a }));
@@ -1249,8 +1494,9 @@ mod tests {
         assert_eq!(bump(&a, &used, site), Some(Address { flat: Some(1), ..a }));
     }
 
-    /// The addresses of seed 11, computed outside this crate from the key encoding and the draws frozen in
-    /// we-core `tests/vectors.rs`: a saved world and a new one of the same seed have the same homes.
+    /// The addresses of seed 11: a saved world and a new one of the same seed have the same homes. The flats were computed
+    /// outside this crate from the key encoding and the draws frozen in we-core `tests/vectors.rs`; the houses are lots of
+    /// the bare plain of this seed.
     #[test]
     fn the_addresses_drawn_for_a_seed_are_frozen() {
         let or = crate::tests::oracles(false);
@@ -1270,41 +1516,41 @@ mod tests {
             (
                 ids[0],
                 Address {
-                    street: 4,
-                    house: 8,
+                    street: 0,
+                    house: 33,
                     flat: None,
                 },
             ),
-            // The parents of the head, then his neighbours in the next house.
+            // The parents of the head, then his neighbours in the next house, across the street.
             (
                 ids[1],
                 Address {
-                    street: 3,
-                    house: 39,
+                    street: 6,
+                    house: 34,
                     flat: None,
                 },
             ),
             (
                 ids[2],
                 Address {
-                    street: 4,
-                    house: 9,
+                    street: 0,
+                    house: 34,
                     flat: None,
                 },
             ),
             (
                 ids[3],
                 Address {
-                    street: 4,
-                    house: 9,
+                    street: 0,
+                    house: 34,
                     flat: None,
                 },
             ),
             (
                 ids[4],
                 Address {
-                    street: 4,
-                    house: 9,
+                    street: 0,
+                    house: 34,
                     flat: None,
                 },
             ),
@@ -1336,9 +1582,8 @@ mod tests {
         ];
         let homes = plan(&st).homes;
         assert_eq!(homes.len(), want.len());
-        for (pid, a) in want {
-            assert_eq!(homes.get(&pid).expect("planned").address, a, "{pid:?}");
-        }
+        let got = want.map(|(pid, _)| (pid, homes.get(&pid).expect("planned").address));
+        assert_eq!(got, want);
         // Who lost a home and has no kin rents another one in the same street.
         st.people.get_mut(ids[6]).expect("b1").ext.displaced = Some(crate::wide::Displaced {
             day: LocalDay(7),
@@ -1546,13 +1791,13 @@ mod tests {
             lease: None,
         });
         assert!(left_addresses(&st).any(|a| a == (site, home)));
-        assert_eq!(
-            bump(&home, &left_addresses(&st).collect(), site),
-            Some(Address {
-                house: 1 + home.house % HOUSE_MAX as u32,
-                ..home
-            })
+        let next = bump(
+            &villages_of(&st),
+            &home,
+            &left_addresses(&st).collect(),
+            site,
         );
+        assert!(next.is_some_and(|a| a != home), "{next:?} after {home}");
         let mut init = crate::state::PersonInit::new("couple.child", site);
         init.relation = Some(Relation::Son);
         init.head = Some(head);

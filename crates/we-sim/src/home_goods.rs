@@ -275,7 +275,8 @@ fn head_of(st: &WorldState, people: &[PersonId]) -> Option<PersonId> {
         .or(Some(first))
 }
 
-fn build_of(st: &WorldState, site: SiteId, people: &[PersonId]) -> Option<Build> {
+/// \[NEW\] The house these people live in.
+pub fn build_of(st: &WorldState, site: SiteId, people: &[PersonId]) -> Option<Build> {
     let s = st.sites.get(site)?;
     let climate = s
         .hazard_site

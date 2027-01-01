@@ -711,4 +711,4 @@ pub use fabric::*;
 
 mod matter;
 use matter::house_size;
-pub use matter::{house_matter, HousePart, HousePartKg};
+pub use matter::{house_matter, house_outside, HouseOutside, HousePart, HousePartKg};

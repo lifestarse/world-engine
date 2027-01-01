@@ -27,6 +27,12 @@ pub struct TerrainPoint {
 pub struct Ground {
     pub tiles: Vec<Vec<Tile>>,
     pub biomes: Vec<Vec<Biome>>,
+    /// Height of each cell over the sea, m. None on the flat fallback: nobody knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elev_m: Option<Vec<Vec<f64>>>,
+    /// Where the streets run; None = nothing is laid out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streets: Option<StreetGrid>,
     pub t_c: f64,
     pub day_h: Option<f64>,
     /// True when the tiles come from the planet; false for the flat fallback.
@@ -45,7 +51,26 @@ pub fn layout(k: SettlementKind) -> Option<(u32, f64)> {
     }
 }
 
-type PatchTiles = (Vec<Vec<Tile>>, Vec<Vec<Biome>>, f64);
+/// The lines of a layout: every `period`-th column and row of the grid is a street, shifted by `dx` and `dy` cells.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreetGrid {
+    pub period: usize,
+    pub dx: usize,
+    pub dy: usize,
+}
+
+impl StreetGrid {
+    /// Does a street run along the whole column (south to north)?
+    pub fn on_column(&self, x: usize) -> bool {
+        (x + self.dx).is_multiple_of(self.period)
+    }
+    /// Does a street run along the whole row (west to east)?
+    pub fn on_row(&self, y: usize) -> bool {
+        (y + self.dy).is_multiple_of(self.period)
+    }
+}
+
+type PatchTiles = (Vec<Vec<Tile>>, Vec<Vec<Biome>>, Vec<Vec<f64>>, f64);
 
 fn tiles_of_patch(p: &RefinedPatch) -> Option<PatchTiles> {
     if p.samples.len() != GRID || p.samples.iter().any(|r| r.len() != GRID) {
@@ -53,7 +78,9 @@ fn tiles_of_patch(p: &RefinedPatch) -> Option<PatchTiles> {
     }
     let mut tiles = Vec::with_capacity(GRID);
     let mut biomes = Vec::with_capacity(GRID);
+    let mut elev = Vec::with_capacity(GRID);
     for row in &p.samples {
+        elev.push(row.iter().map(|s| s.s.elev_m).collect());
         tiles.push(
             row.iter()
                 .map(|s| match (s.s.water, s.s.land, s.s.river) {
@@ -67,36 +94,63 @@ fn tiles_of_patch(p: &RefinedPatch) -> Option<PatchTiles> {
         biomes.push(row.iter().map(|s| s.s.biome).collect());
     }
     let c = GRID / 2;
-    Some((tiles, biomes, p.samples[c][c].s.t_mean_c))
+    Some((tiles, biomes, elev, p.samples[c][c].s.t_mean_c))
 }
 
 /// The flat fallback: all open land or all sea, the point's biome.
 pub fn flat(point: &TerrainPoint) -> Ground {
     let t = if point.land { Tile::Open } else { Tile::Sea };
-    Ground { tiles: vec![vec![t; GRID]; GRID], biomes: vec![vec![point.biome; GRID]; GRID], t_c: point.t_mean_c, day_h: None, real: false, kind: SettlementKind::Wild }
+    Ground {
+        tiles: vec![vec![t; GRID]; GRID],
+        biomes: vec![vec![point.biome; GRID]; GRID],
+        elev_m: None,
+        streets: None,
+        t_c: point.t_mean_c,
+        day_h: None,
+        real: false,
+        kind: SettlementKind::Wild,
+    }
 }
 
 /// Lay out streets, houses and yards over the open cells. Offsets dx, dy = floor(unit * period); a cell is a
 /// street on the grid lines (x+dx) % period == 0 or (y+dy) % period == 0, else a house with probability 'built',
 /// else a yard. Water is never built over. Rolls: Stream domain "environ.terrain" keyed by the place key.
-pub fn lay_out(tiles: &mut [Vec<Tile>], kind: SettlementKind, rng: Stream, place_key: impl KeyPart + Copy) {
+/// Returns the lines of the streets; None in the wild, where nothing is laid.
+pub fn lay_out(
+    tiles: &mut [Vec<Tile>],
+    kind: SettlementKind,
+    rng: Stream,
+    place_key: impl KeyPart + Copy,
+) -> Option<StreetGrid> {
     let s = rng.domain(DOMAIN_TERRAIN).sub(place_key);
-    lay_out_with(tiles, kind, |axis| s.unit(("plan", axis)), |x, y| s.unit(("house", x, y)));
+    lay_out_with(
+        tiles,
+        kind,
+        |axis| s.unit(("plan", axis)),
+        |x, y| s.unit(("house", x, y)),
+    )
 }
 
 /// The layout rule over any roll source: plan(axis) in [0,1) for "x"/"y", house(x, y) in [0,1).
-pub fn lay_out_with(tiles: &mut [Vec<Tile>], kind: SettlementKind, plan: impl Fn(&'static str) -> f64, house: impl Fn(u32, u32) -> f64) {
-    let Some((period, built)) = layout(kind) else { return };
+pub fn lay_out_with(
+    tiles: &mut [Vec<Tile>],
+    kind: SettlementKind,
+    plan: impl Fn(&'static str) -> f64,
+    house: impl Fn(u32, u32) -> f64,
+) -> Option<StreetGrid> {
+    let (period, built) = layout(kind)?;
     let p = f64::from(period);
-    let dx = (plan("x") * p).floor() as usize;
-    let dy = (plan("y") * p).floor() as usize;
-    let per = period as usize;
+    let lines = StreetGrid {
+        period: period as usize,
+        dx: (plan("x") * p).floor() as usize,
+        dy: (plan("y") * p).floor() as usize,
+    };
     for (y, row) in tiles.iter_mut().enumerate() {
         for (x, t) in row.iter_mut().enumerate() {
             if *t != Tile::Open {
                 continue;
             }
-            *t = if (x + dx).is_multiple_of(per) || (y + dy).is_multiple_of(per) {
+            *t = if lines.on_column(x) || lines.on_row(y) {
                 Tile::Street
             } else if house(x as u32, y as u32) < built {
                 Tile::House
@@ -105,23 +159,42 @@ pub fn lay_out_with(tiles: &mut [Vec<Tile>], kind: SettlementKind, plan: impl Fn
             };
         }
     }
+    Some(lines)
 }
 
 /// read_ground: real terrain when the planet refines to a 41 x 41 patch, else flat; then the settlement layout.
-pub fn read_ground(point: &TerrainPoint, planet: Option<&Planet>, rng: Stream, place_key: impl KeyPart + Copy) -> Ground {
+pub fn read_ground(
+    point: &TerrainPoint,
+    planet: Option<&Planet>,
+    rng: Stream,
+    place_key: impl KeyPart + Copy,
+) -> Ground {
     let mut g = base_ground(point, planet);
-    lay_out(&mut g.tiles, g.kind, rng, place_key);
+    g.streets = lay_out(&mut g.tiles, g.kind, rng, place_key);
     g
 }
 
 /// Steps 1-2: real or flat tiles and the settlement kind, nothing built yet.
 pub fn base_ground(point: &TerrainPoint, planet: Option<&Planet>) -> Ground {
     let real = planet.and_then(|pl| {
-        let patch = pl.refine(point.lat, point.lon, RefineLevel::Street, GRID as u32).ok()?;
-        let (tiles, biomes, t_c) = tiles_of_patch(&patch)?;
+        let patch = pl
+            .refine(point.lat, point.lon, RefineLevel::Street, GRID as u32)
+            .ok()?;
+        let (tiles, biomes, elev_m, t_c) = tiles_of_patch(&patch)?;
         let b = &pl.body;
-        let day_h = b.solar_day_h.filter(|d| d.is_finite() && *d > 0.0 && !b.tidally_locked);
-        Some(Ground { tiles, biomes, t_c, day_h, real: true, kind: SettlementKind::Wild })
+        let day_h = b
+            .solar_day_h
+            .filter(|d| d.is_finite() && *d > 0.0 && !b.tidally_locked);
+        Some(Ground {
+            tiles,
+            biomes,
+            elev_m: Some(elev_m),
+            streets: None,
+            t_c,
+            day_h,
+            real: true,
+            kind: SettlementKind::Wild,
+        })
     });
     let mut g = real.unwrap_or_else(|| flat(point));
     g.kind = settlement_kind(point.local_people);
@@ -131,7 +204,12 @@ pub fn base_ground(point: &TerrainPoint, planet: Option<&Planet>) -> Ground {
 impl Ground {
     /// Share of non-water cells.
     pub fn land_share(&self) -> f64 {
-        let n = self.tiles.iter().flatten().filter(|t| !t.is_water()).count();
+        let n = self
+            .tiles
+            .iter()
+            .flatten()
+            .filter(|t| !t.is_water())
+            .count();
         n as f64 / (GRID * GRID) as f64
     }
     /// The tile at (x east, y north) cell indices.
@@ -140,7 +218,12 @@ impl Ground {
     }
     /// One text row per grid row, north at the top (Python grid codes).
     pub fn render(&self) -> String {
-        self.tiles.iter().rev().map(|r| r.iter().map(|t| t.code()).collect::<String>()).collect::<Vec<_>>().join("\n")
+        self.tiles
+            .iter()
+            .rev()
+            .map(|r| r.iter().map(|t| t.code()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
@@ -161,7 +244,14 @@ mod tests {
     use we_core::id::WorldSeed;
 
     fn pt(people: i64, land: bool) -> TerrainPoint {
-        TerrainPoint { lat: 10.0, lon: 20.0, land, biome: Biome::Grassland, t_mean_c: 12.0, local_people: people }
+        TerrainPoint {
+            lat: 10.0,
+            lon: 20.0,
+            land,
+            biome: Biome::Grassland,
+            t_mean_c: 12.0,
+            local_people: people,
+        }
     }
 
     #[test]
@@ -171,13 +261,23 @@ mod tests {
         assert!(!wild.real && wild.kind == SettlementKind::Wild);
         assert!(wild.tiles.iter().flatten().all(|t| *t == Tile::Open));
         let sea = read_ground(&pt(5000, false), None, rng, 7u32);
-        assert!(sea.tiles.iter().flatten().all(|t| *t == Tile::Sea), "water is never built over");
+        assert!(
+            sea.tiles.iter().flatten().all(|t| *t == Tile::Sea),
+            "water is never built over"
+        );
         let town = read_ground(&pt(5000, true), None, rng, 7u32);
         assert_eq!(town.kind, SettlementKind::Town);
         let n = |g: &Ground, t: Tile| g.tiles.iter().flatten().filter(|x| **x == t).count();
         assert!(n(&town, Tile::Street) > 0 && n(&town, Tile::House) > n(&town, Tile::Yard));
-        assert_eq!(town, read_ground(&pt(5000, true), None, rng, 7u32), "deterministic");
-        assert_ne!(town.tiles, read_ground(&pt(5000, true), None, rng, 8u32).tiles);
+        assert_eq!(
+            town,
+            read_ground(&pt(5000, true), None, rng, 7u32),
+            "deterministic"
+        );
+        assert_ne!(
+            town.tiles,
+            read_ground(&pt(5000, true), None, rng, 8u32).tiles
+        );
         let hamlet = read_ground(&pt(50, true), None, rng, 7u32);
         assert!(n(&hamlet, Tile::House) < n(&hamlet, Tile::Yard));
         assert_eq!(town.render().lines().count(), GRID);
@@ -185,15 +285,31 @@ mod tests {
 
     #[test]
     fn real_terrain_keeps_water() {
-        let pl = we_planet::generate(1, 1, &we_planet::PlanetOverrides::default()).expect("default planet");
+        let pl = we_planet::generate(1, 1, &we_planet::PlanetOverrides::default())
+            .expect("default planet");
         let rng = Stream::root(WorldSeed(1));
         // find a coastal point among a few candidates
-        for (lat, lon) in [(0.0, 0.0), (10.0, 30.0), (-20.0, 100.0), (40.0, -60.0), (60.0, 150.0)] {
+        for (lat, lon) in [
+            (0.0, 0.0),
+            (10.0, 30.0),
+            (-20.0, 100.0),
+            (40.0, -60.0),
+            (60.0, 150.0),
+        ] {
             let s = pl.sample(lat, lon);
-            let p = TerrainPoint { lat, lon, land: s.land, biome: s.biome, t_mean_c: s.t_mean_c, local_people: 5000 };
+            let p = TerrainPoint {
+                lat,
+                lon,
+                land: s.land,
+                biome: s.biome,
+                t_mean_c: s.t_mean_c,
+                local_people: 5000,
+            };
             let g = read_ground(&p, Some(&pl), rng, 1u32);
             assert!(g.real);
-            let patch = pl.refine(lat, lon, RefineLevel::Street, GRID as u32).unwrap();
+            let patch = pl
+                .refine(lat, lon, RefineLevel::Street, GRID as u32)
+                .unwrap();
             for (y, row) in patch.samples.iter().enumerate() {
                 for (x, s) in row.iter().enumerate() {
                     if s.s.water.is_some() || !s.s.land || s.s.river {

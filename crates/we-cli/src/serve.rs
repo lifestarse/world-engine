@@ -19,6 +19,7 @@
 //! Operations (`[god]` = needs `--god`):
 //! `hello`, `info`, `candidates {filter}`, `attach {person, autopilot?}`, `detach {controller}`,
 //! `step {budget_ms}`, `advance {span_ms | until}`, `observe {controller}`, `motion {controller}`,
+//! `map {controller}`: the ground, the streets and the houses of the settlement he is in, asked once a settlement,
 //! `submit {controller, intent}`, `wait {controller, span_ms?}`, `defer {controller}`,
 //! `autopilot {controller, on}`, `waiting`, `day_plan {controller}`, `open_planned {controller}`,
 //! `save_point`, `save_points`, `rollback {to}`, `fingerprint`, `close`, `quit`;
@@ -68,6 +69,7 @@ pub const OPS: &[&str] = &[
     "advance",
     "observe",
     "motion",
+    "map",
     "submit",
     "wait",
     "defer",
@@ -101,7 +103,7 @@ fn fields_of(op: &str) -> Option<&'static [&'static str]> {
         | "quit" | "unsubscribe" => &[],
         "candidates" => &["filter"],
         "attach" => &["person", "autopilot"],
-        "detach" | "observe" | "motion" | "defer" => &["controller"],
+        "detach" | "observe" | "motion" | "map" | "defer" => &["controller"],
         "step" => &["budget_ms"],
         "advance" => &["span_ms", "until"],
         "submit" => &["controller", "intent"],
@@ -549,6 +551,14 @@ impl<S: EventStore> Server<S> {
                     .motion(c)
                     .map_err(|x| ProtoError::new(control_code(&x), x.to_string()))?;
                 Ok(reply(json!({"motion": val(&seen)})))
+            }
+            "map" => {
+                let c = self.controller(&req)?;
+                let map = self
+                    .engine
+                    .map(c)
+                    .map_err(|x| ProtoError::new(control_code(&x), x.to_string()))?;
+                Ok(reply(json!({"map": val(&map)})))
             }
             "submit" => {
                 let c = self.controller(&req)?;

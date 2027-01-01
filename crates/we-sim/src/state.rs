@@ -827,6 +827,10 @@ pub struct WorldState {
     /// does (`agents::run_npcs`): at that instant, and not at the start of the next slice.
     #[serde(skip)]
     pub(crate) fallen: Vec<(PersonId, Instant)>,
+    /// The villages the followed people live in. They follow from the seed and the planet (`homes::lay_villages`), so they are
+    /// neither saved nor part of the fingerprint.
+    #[serde(skip)]
+    pub villages: std::sync::Arc<crate::homes::Villages>,
     pub epoch: Epoch,
     pub planet: Option<PlanetRef>,
     pub ids: IdAlloc,
@@ -1030,6 +1034,7 @@ impl WorldState {
             now,
             worked: None,
             fallen: Vec::new(),
+            villages: Default::default(),
             epoch: Epoch::new(now),
             planet: None,
             ids: IdAlloc::default(),
