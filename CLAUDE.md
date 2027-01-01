@@ -1,19 +1,20 @@
-# world-engine — instructions for agents
+# world-engine
 
-The rules of work stand in this file and nowhere else (owner, 2026-12-31). Where an agent's instruction, a memory note or an older text says otherwise, this file holds; mend the other text, do not add a new one.
+The rules of work stand here and nowhere else (owner). A text that disagrees is out of date: mend it. Add no rule without the owner's word.
 
-## Work (owner, 2026-12-31)
-- **One tree.** All work goes on `main`, in this folder. No branches, no worktrees, no copies of the tree, also not for agents. The one exception: a law spoiled on purpose to prove that a test catches it. That copy lies in /mnt/D/we-target/<name>-proof, serves one check, gets no mends and is deleted in the same task.
-- **At most two agents write at a time**, on crates that do not overlap. Reading is not limited.
-- **The main session commits, agents do not.** It needs no permission for local commits. One finished, checked piece = one small commit of its own paths (`git commit -- <paths>`); the message says what was verified and what was not. Do not gather a day's work into one commit.
-- **Never** push, force-push, rewrite history or delete branches and tags without the owner's word.
-- **After an edit:** `env -u CARGO_TARGET_DIR /mnt/D/we-wt/wecargo check --locked -p we-cli`, nothing more. The tree must build after every step.
-- **When a piece is finished:** the few tests of that change, by name: `CARGO_TARGET_DIR=/mnt/D/we-target/main-tests/target /mnt/D/we-wt/wecargo nextest run --locked -p <crate> -E 'test(<name>)'`.
-- **The full run (`scripts/test.sh` without a selection, `scripts/check.sh`) only on the owner's word**, for the main session too. `scripts/check.sh` never blesses goldens and refuses to run with WE_BLESS set.
-- **Builds only through `/mnt/D/we-wt/wecargo`**, never plain cargo: two at a time on the whole machine, the others wait in its queue. Tests have one target dir, the one above; the everyday program is `wecargo build --locked --profile quick -p we-cli` -> /root/.cache/we-quick/quick/we. Make no other target dirs.
+## Work
+1. **One tree:** branch `main`, this folder. No branches, worktrees or copies. Only to prove that a test catches a spoiled law: a copy in /mnt/D/we-target/<name>-proof, deleted in the same task.
+2. **At most two agents write at once**, on different crates. Reading is free.
+3. **The main session commits, agents do not.** One checked piece = one small commit of its own paths; the message says what was not checked.
+4. **Only on the owner's word:** push, rewriting history, deleting branches or tags, the full test run (`scripts/check.sh`, `scripts/test.sh` without a selection).
+5. **Build only through `/mnt/D/we-wt/wecargo`**, into no other target dirs than these:
+   - after an edit: `env -u CARGO_TARGET_DIR /mnt/D/we-wt/wecargo check --locked -p we-cli`
+   - piece finished, its few tests: `CARGO_TARGET_DIR=/mnt/D/we-target/main-tests/target /mnt/D/we-wt/wecargo nextest run --locked -p <crate> -E 'test(<name>)'`
+   - the program: `/mnt/D/we-wt/wecargo build --locked --profile quick -p we-cli` -> /root/.cache/we-quick/quick/we
+6. **Tests are not weakened or hidden**, goldens not blessed to get a green run.
 
-## Layers (owner, 2026-12-28)
-- **Contracts are frozen.** Shared types and signatures (`crates/we-contracts`) change only when it was said first (`scripts/sym claim contracts "what and why"`), in a commit of their own BEFORE the implementation. That commit compiles: it only adds, or it also carries the mechanical change of the callers.
-- **One function, one place.** Look before you write: `scripts/sym search <English words>`. A new public name in we-core or we-contracts is booked first: `scripts/sym claim NAME "what it does"`. The write gate (a hook on Edit and Write, and a pre-commit hook laid by `scripts/sym --install`) refuses a copy of what exists, a frozen contract and a crate somebody else is writing; it says where the original is. Do what it says; write code with Edit and Write, not by a shell. Two alike on purpose: `scripts/sym allow A B "why"`. Known copies that wait for joining: `scripts/copies.txt`. A change of the gate itself: `scripts/sym_test.py`.
-- **Data, not code.** Formulas, substances, epochs, magic and economic rules are data with checked units (`laws/`), not `if`s in we-sim or we-world.
-- **Invariants stand at every border** and run in seconds: closed stocks (what A pays B gets), mass and energy from nowhere = 0, other planets give no NaN, no negative values and no hang, one seed = one hash, a town does not die out over a long skip. A piece that breaks an invariant of another layer is not committed; the piece is mended, not the other layer.
+## Layers
+7. **One law, one place.** `scripts/sym search <English words>` before writing a function. Write code with Edit and Write, so that the write gate sees it, and do what it says. `crates/we-contracts` is frozen: `scripts/sym claim contracts "why"`, then a commit of its own that compiles, before what needs it.
+8. **Data, not code:** formulas, substances and rules of the world lie in `laws/` with checked units, not in `if`s.
+9. **Nothing for free:** every gain names who pays; mass, energy, goods and money close.
+10. **One seed = one world**, however time is cut, saved or replayed. Other planets give no NaN, no negative values and no hang; a town does not die out over a long skip. What breaks 9 or 10 is not committed.
