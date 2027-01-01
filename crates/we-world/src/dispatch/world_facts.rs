@@ -356,6 +356,9 @@ impl<S: EventStore> Engine<S> {
             let seen = self.role_facts(cat, actor, kind, id, scene);
             facts.entities.insert(id.clone(), seen);
         }
+        for p in self.st.acts.procs_of(None, Some(actor), true) {
+            self.see_tools(person, Some(&p.family), scene.is_some(), &mut facts);
+        }
         Some(facts)
     }
 }

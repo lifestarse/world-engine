@@ -324,7 +324,7 @@ impl<S: EventStore> Engine<S> {
             }
         }
         let mut gaps = Gaps::new();
-        self.see_tools(&ask, facts);
+        self.see_tools(ask.person, ask.family, ask.step_s.is_some(), facts);
         let typed = self.typed_facts(&acts.registry, &ask, af, facts, &mut gaps);
         let typed = typed.map(|(idx, mut t)| {
             match &mut t {
@@ -351,21 +351,28 @@ impl<S: EventStore> Engine<S> {
     ) -> Staged {
         let acts = &*self.acts;
         let mut gaps = Gaps::new();
-        self.see_tools(&ask, facts);
+        self.see_tools(ask.person, ask.family, ask.step_s.is_some(), facts);
         let typed = self.typed_facts(&acts.registry, &ask, af, facts, &mut gaps);
         self.put_on_stage(acts, &ask, af, facts, typed, &mut gaps)
     }
 
     /// Who prepares food takes the pot and the knife that stand beside him, though he does not name them: what his household
-    /// or nobody owns. In a scene only what he has on him or names is in reach.
-    fn see_tools(&self, ask: &StageAsk<'_>, facts: &mut Facts) {
-        let food = (ask.family).is_some_and(|f| f.as_str() == we_acts_material::common::FOOD);
-        let Some(here) = facts.place.id.filter(|_| food && ask.step_s.is_none()) else {
+    /// or nobody owns. In a scene only what he has on him or names is in reach. So at the start and in every re-check
+    /// (`process_facts`): what stood beside him when he began stands there while he works.
+    pub(super) fn see_tools(
+        &self,
+        person: PersonId,
+        family: Option<&FamilyId>,
+        in_scene: bool,
+        facts: &mut Facts,
+    ) {
+        let food = family.is_some_and(|f| f.as_str() == we_acts_material::common::FOOD);
+        let Some(here) = facts.place.id.filter(|_| food && !in_scene) else {
             return;
         };
-        let me = ActorId::Person(ask.person);
+        let me = ActorId::Person(person);
         let head = |p| we_sim::household::purse_head(&self.st, p).unwrap_or(p);
-        let ours = |a: ActorId| a.person().is_some_and(|p| head(p) == head(ask.person));
+        let ours = |a: ActorId| a.person().is_some_and(|p| head(p) == head(person));
         let tools = &food::data().tools.tools;
         for it in self.st.items.at_place(here) {
             let id = TargetRef::Item(it.id);
