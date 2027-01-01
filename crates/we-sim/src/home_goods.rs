@@ -19,6 +19,7 @@ use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
 use we_core::sched::Lod;
 use we_core::time::{Instant, LocalDay};
 use we_core::units::Money;
+use we_environ::consts::anthro::ADULT_HEIGHT_M;
 use we_environ::dwelling::{build_dwelling, Build, DwellingClimate, HousingClass};
 use we_environ::hearth_house::{firewood_for_heat_kg, heat_need_j};
 use we_environ::stock::{cook_eff, hearth_kind, household_stock, COOK_J_PERSON_DAY, NEEDS_DAY_S};
@@ -47,8 +48,6 @@ const OWN_BANDAGES: u32 = 1;
 const WATER_C: f64 = 12.0;
 /// Less wood than this is no pile, kg.
 const CRUMBS_KG: f64 = 0.05;
-/// A human of the mean height, m, where the body is unknown.
-const STATURE_M: f64 = 1.7;
 
 // ---------------------------------------------------------------------------------------------- the pile
 
@@ -275,7 +274,21 @@ fn head_of(st: &WorldState, people: &[PersonId]) -> Option<PersonId> {
         .or(Some(first))
 }
 
-/// \[NEW\] The house these people live in.
+/// \[NEW\] The height of a grown one of the people who live here, m: that of his kind, by what his body grows to. The mean
+/// human where nobody has a body.
+fn grown_m(st: &WorldState, people: &[PersonId]) -> f64 {
+    let bodies = people
+        .iter()
+        .filter_map(|p| st.people.get(*p)?.body.as_ref());
+    let grown = bodies.map(|b| {
+        let pop = &b.profile.pop;
+        ADULT_HEIGHT_M * pop.height_k * we_core::math::cbrt(pop.mass_k)
+    });
+    grown.reduce(f64::max).unwrap_or(ADULT_HEIGHT_M)
+}
+
+/// \[NEW\] The house these people live in. The grown build it for the grown of their kind, so a child lowers no ceiling, and
+/// the house is as high as before when the tallest of them moves out or dies.
 pub fn build_of(st: &WorldState, site: SiteId, people: &[PersonId]) -> Option<Build> {
     let s = st.sites.get(site)?;
     let climate = s
@@ -292,9 +305,6 @@ pub fn build_of(st: &WorldState, site: SiteId, people: &[PersonId]) -> Option<Bu
     let flat = first
         .and_then(|p| p.ext.address.as_ref())
         .map_or(s.town(), |a| a.flat.is_some());
-    let stature = first
-        .and_then(|p| p.body.as_ref())
-        .map_or(STATURE_M, |b| b.needs.reserves.cm / 100.0);
     Some(build_dwelling(
         if flat {
             HousingClass::Flat
@@ -305,7 +315,7 @@ pub fn build_of(st: &WorldState, site: SiteId, people: &[PersonId]) -> Option<Bu
         &climate,
         people.len() as u32,
         Some(u32::try_from(s.population).unwrap_or(u32::MAX)),
-        stature,
+        grown_m(st, people),
     ))
 }
 
@@ -831,6 +841,41 @@ mod tests {
         assert_eq!(had(&st), 2);
         st.items.get_mut(first).unwrap().state = ItemState::Broken;
         assert_eq!(had(&st), 1);
+    }
+
+    /// \[NEW\] A baby with the lowest id of the house, an orphan alone in it and the death of the tallest leave the ceiling where
+    /// the grown of their kind need it; a kind half as heavy builds lower by the cube root.
+    #[test]
+    fn a_ceiling_is_as_high_as_the_grown_need_it() {
+        let or = crate::tests::oracles(false);
+        let (mut st, _) = crate::tests::world(5, &or);
+        let site = crate::tests::site_a();
+        let mut come = |name: String, age: f64| {
+            let mut init = crate::state::PersonInit::new(name, site);
+            init.age = Some(age);
+            init.in_town = Some(false);
+            st.add_person(&or, init).expect("a resident").0
+        };
+        let grown = [come("grown.0".into(), 30.0), come("grown.1".into(), 35.0)];
+        let least = grown[0].min(grown[1]);
+        let baby = (0..64)
+            .map(|i| come(format!("baby.{i}"), 0.5))
+            .find(|b| *b < least)
+            .expect("a baby whose id comes first");
+        let high =
+            |st: &WorldState, who: &[PersonId]| build_of(st, site, who).expect("a house").ceiling_m;
+        let both = high(&st, &grown);
+        assert!(both >= ADULT_HEIGHT_M, "{both}");
+        assert_eq!(high(&st, &[baby, grown[0], grown[1]]), both);
+        assert_eq!(high(&st, &[baby]), both);
+        assert_eq!(high(&st, &grown[..1]), high(&st, &grown[1..]));
+        let of = st.people.get_mut(baby).and_then(|p| p.body.as_mut());
+        of.expect("a body").profile.pop.mass_k = 0.5;
+        let small = high(&st, &[baby]);
+        assert!(
+            (small / both - 0.5_f64.cbrt()).abs() < 0.01,
+            "{small} of {both}"
+        );
     }
 
     #[test]
