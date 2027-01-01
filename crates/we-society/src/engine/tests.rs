@@ -847,14 +847,23 @@ fn a_genesis_world_is_built_at_the_tier_of_its_own_species() {
             m.population
         );
     }
-    // With no species asked for the native leads, and it has no Medieval tier.
-    let native_led = GenesisSpec {
-        tech: Some(TechTier::Medieval),
-        ..Default::default()
+    // The native comes first by its share. With no species asked for, the home is that of the first who stand at the
+    // tier that is asked for, and both tiers have theirs.
+    let home_of = |tech: TechTier, species: Option<u64>| {
+        let spec = GenesisSpec {
+            tech: Some(tech),
+            species: species.map(SpeciesId),
+            ..Default::default()
+        };
+        e.genesis_home(&w, &spec, year, &adult, None)
+            .map(|(m, _, lore)| (m.tech, lore.species))
     };
+    for (tier, who) in [(TechTier::Medieval, 1), (TechTier::Neolithic, 2)] {
+        assert_eq!(home_of(tier, None), Ok((tier, Some(SpeciesId(who)))));
+    }
+    // Asked for by name, the native has no Medieval tier.
     assert_eq!(
-        e.genesis_home(&w, &native_led, year, &adult, None)
-            .unwrap_err(),
+        home_of(TechTier::Medieval, Some(2)).unwrap_err(),
         SocietyFault::TechByFire {
             species: SpeciesId(2),
             want: TechTier::Medieval,

@@ -6,7 +6,6 @@ we-cosmos::golden frozen_model_fingerprints | not known, after the numbers were 
 we-links population::tests::the_sleep_phase_does_not_count_the_days_of_a_fold | not known; red on 2027-01-01 | the fold leaves the body 40 min behind
 we-sky::all p4_spec_checks::thunder_days_are_those_of_the_climate | f91a315 2026-12-31, the first run of all tests, or earlier | temperate land: 2 thunder days a year
 we-society civ::crafts::tests::a_craft_is_lost_with_its_last_master_and_comes_back_over_the_roads | dea4730 2026-12-31, never green | assertion `left == right` failed left: 90 right: 100
-we-society engine::tests::a_genesis_world_is_built_at_the_tier_of_its_own_species | 9e598c1 2026-12-28 | called `Result::unwrap_err()` on an `Ok` value: (PoliticalMap { planet: PlanetRef { seed: WorldSeed(11), path: [0, 0, 0, 0, 0], planet_id: w_0000000000000003 }, year: CosmicYear(4000000345.0), tech: Medieval, population: 2003918447, civ_pop... #58c665af
 we-society engine::tests::genesis_polity_has_armies_and_wars | bbdfdc8 2026-12-31 | a century of a genesis world has some war
 we-society engine::tests::history_runs_on_across_the_old_era_boundaries | bbdfdc8 2026-12-31 | one year later most countries stand: 6 of 49
 we-society engine::tests::known_people_of_a_home_have_occupations | c69cb31 2026-12-31 | assertion `left == right` failed: seed 11 Neolithic husband in Takulu left: "fisher" right: "farmer"
