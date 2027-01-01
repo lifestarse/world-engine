@@ -222,6 +222,14 @@ fn run_at(
         gaps.extend(lived);
         return (Outcome::refused(0, verdict), gaps);
     };
+    // The handler is asked before the act has a number and before he sets out.
+    let asked = Asked::of(st, or, pid, req, entry, &j);
+    let (to, said) = (asked.to, answer(st, or, exec, &asked, None));
+    if let Some(no) = said.refusal(&req.verb) {
+        let mut told: Vec<SimEvent> = species_gap.into_iter().collect();
+        told.extend(lived);
+        return (Outcome::refused(0, no), told);
+    }
     let (out, mut events) = carry_out(
         st,
         or,
@@ -234,6 +242,8 @@ fn run_at(
             verdict,
             road: Span::minutes(i64::from(road_min)),
             begins,
+            to,
+            answer: said,
             species_gap,
         },
     );
@@ -257,9 +267,15 @@ pub(super) fn carry_out(
         verdict,
         road,
         begins,
+        to,
+        answer: said,
         species_gap,
     } = accepted;
-    let begins = begins && doing::lasts(entry);
+    let target_person = person_of(req.target.as_ref().and_then(|t| t.actor()));
+    // Who asks a healer driven from outside has only asked him.
+    let only_asks = entry.handler == Handler::SeekCare
+        && target_person.is_some_and(|h| crate::home_goods::driven(st, h));
+    let begins = begins && doing::lasts(entry) && !only_asks;
     st.act.n += 1;
     let n = st.act.n;
     if !req.key.is_empty() {
@@ -348,11 +364,7 @@ pub(super) fn carry_out(
             }
         }
     }
-    if let Some(to) = destination(st, or, pid, req, start).filter(|to| {
-        entry.verb == verbs::verb::WORK
-            || entry.verb == SEEK_CARE
-            || !cannot_walk(st, or, pid, *to, start)
-    }) {
+    if let Some(to) = to {
         let mv = [
             Effect::Time {
                 who: req.actor,
@@ -379,21 +391,22 @@ pub(super) fn carry_out(
             Err(e) => road_events.extend(st.gap("sim.action.commute", format!("{pid:?}:{e}"))),
         }
     }
-    // Handler.
-    let target_person = req
-        .target
-        .as_ref()
-        .and_then(|t| t.actor())
-        .and_then(|a| a.person());
-    let done = unrolled.unwrap_or_else(|| match entry.handler {
-        Handler::None => Done::ok(Vec::new(), Span::ZERO),
-        Handler::Wait => match arg(req, "minutes").and_then(|v| v.as_i64()) {
-            Some(m) if (0..=i64::from(u32::MAX)).contains(&m) => {
-                Done::ok(Vec::new(), Span::minutes(m))
-            }
-            _ => Done::fail("args.minutes"),
-        },
-        Handler::Travel => match j.way {
+    // Handler. What needs no more than it is known already; the rest his feet and hands do now.
+    let asked = Asked {
+        pid,
+        req,
+        entry,
+        judged: &j,
+        to,
+        there: to.or_else(|| crate::agents::where_at(st, pid, start)),
+    };
+    let said = match look.as_ref() {
+        Some(_) => answer(st, or, exec, &asked, look.as_ref()),
+        None => said,
+    };
+    let done = unrolled.unwrap_or_else(|| match (said, entry.handler) {
+        (Answer::Whole(done), _) => done,
+        (Answer::Open, Handler::Travel) => match j.way {
             Some(w) => {
                 // The hours up to now are lived at home, in the body too.
                 road_events.extend(crate::daily::catch_up_person(st, or, pid, start));
@@ -445,41 +458,17 @@ pub(super) fn carry_out(
             }
             None => Done::fail("place.unknown"),
         },
-        Handler::GoPlace => match &req.target {
+        (Answer::Open, Handler::GoPlace) => match &req.target {
             Some(TargetRef::Place(place)) => {
-                let row = st.whereabouts.where_is(ActorId::Person(pid));
-                let journey = row.is_some_and(|w| w.transit.is_some());
-                let here = crate::agents::where_at(st, pid, start);
-                if journey {
-                    // The router moves nobody who is on the way (`effects::precheck`).
-                    Done::fail("travelling")
-                } else if here == Some(*place) {
-                    Done::fail("already_here")
-                } else {
-                    go_there(st, or, pid, req, here, *place, start, &mut road_events)
-                }
+                go_there(st, or, pid, req, *place, start, &mut road_events)
             }
             _ => Done::fail("no_such_place"),
         },
-        Handler::Meet => match target_person {
-            Some(t) if st.people.get(t).is_some_and(|p| p.core.alive) && !same_town(st, pid, t) => {
-                Done::fail("not_here")
-            }
-            Some(t) if st.people.get(t).is_some_and(|p| p.core.alive) => Done::ok(
-                vec![
-                    Effect::Known { who: pid, whom: t },
-                    Effect::Known { who: t, whom: pid },
-                ],
-                Span::minutes(1),
-            ),
-            _ => Done::fail("no_such"),
-        },
-        Handler::Household => household(st, or, pid, req, &j, look.as_ref(), target_person, start),
-        Handler::ContestAfter => match contest {
+        (Answer::Open, Handler::ContestAfter) => match contest {
             Some(c) => c.done,
             None => Done::fail("contest.none"),
         },
-        Handler::Flee => match (
+        (Answer::Open, Handler::Flee) => match (
             flee_target(st, or, pid, start),
             crate::agents::where_at(st, pid, start),
         ) {
@@ -499,9 +488,8 @@ pub(super) fn carry_out(
             }
             _ => Done::fail("flee.nowhere"),
         },
-        Handler::Exchange(deal) => exchange(st, or, pid, target_person, req, deal, start),
         // The healer does what he does for anybody whose wound he dresses: his hand, his cloth, his time.
-        Handler::SeekCare => {
+        (Answer::Open, Handler::SeekCare) => {
             let h = target_person.ok_or(crate::care::NoCare::NoHealer.code());
             let asked = h.and_then(|h| {
                 crate::care::seek(st, or, pid, h, start, begins, &mut road_events)
@@ -515,7 +503,7 @@ pub(super) fn carry_out(
                 Err(code) => Done::fail(code),
             }
         }
-        Handler::Port(..) if entry.verb == PRESS => {
+        (Answer::Open, Handler::Port(..)) if entry.verb == PRESS => {
             let on = target_person.unwrap_or(pid);
             let time = Span::minutes(i64::from(or.mind.agency.press_minutes));
             let s = time.as_seconds_f64();
@@ -524,7 +512,7 @@ pub(super) fn carry_out(
                 Err(code) => Done::fail(code),
             }
         }
-        Handler::Port(p, fixed) => {
+        (Answer::Open, Handler::Port(p, fixed)) => {
             let r = exec.execute(
                 st,
                 or,
@@ -569,6 +557,15 @@ pub(super) fn carry_out(
                 post: Vec::new(),
             }
         }
+        // What these do is wholly in their answer.
+        (
+            Answer::Open,
+            Handler::None
+            | Handler::Wait
+            | Handler::Meet
+            | Handler::Household
+            | Handler::Exchange(_),
+        ) => Done::error("handler.error", &"no answer"),
     });
     let end = start.saturating_add(done.time);
     let mut events: Vec<SimEvent> = species_gap.into_iter().collect();
@@ -729,18 +726,16 @@ pub(super) fn carry_out(
     )
 }
 
+/// What a household verb gives and takes. `look`: its roll.
 pub(super) fn household(
-    st: &mut WorldState,
+    st: &WorldState,
     or: &WorldOracles,
-    pid: PersonId,
-    req: &ActionRequest,
-    j: &Judged,
+    a: &Asked<'_>,
     look: Option<&CheckResult>,
-    target: Option<PersonId>,
-    start: Instant,
 ) -> Done {
+    let (pid, req, target, start) = (a.pid, a.req, a.target(), a.judged.start);
     let degree = look.map(CheckResult::degree);
-    let Some(plan) = j.plan.as_ref() else {
+    let Some(plan) = a.judged.plan.as_ref() else {
         return Done::fail("args.value");
     };
     let Some(p) = st.people.get(pid) else {
@@ -754,8 +749,7 @@ pub(super) fn household(
                 }
                 // Who bears him a grudge or fears him does not talk to him.
                 if req.verb.as_str() == verbs::verb::TALK
-                    && crate::agents::regard(st, or, t, pid, start.minute().0)
-                        .is_some_and(|v| v < or.mind.agency.partner_floor)
+                    && crate::contacts::turns_away(st, or, t, pid, start.minute().0)
                 {
                     return Done::fail("talk.refused");
                 }
@@ -797,7 +791,8 @@ pub(super) fn household(
         .as_ref()
         .filter(|_| req.verb.as_str() == verbs::verb::COOK)
     {
-        let Some((way, s)) = crate::larder::cook_time(st, or, pid, &food.spec, start) else {
+        let Some((way, s)) = crate::larder::cook_time(st, or, pid, &food.spec, a.there, start)
+        else {
             return Done::fail("cook.no_heat");
         };
         let left = (s * look.map_or(1.0, crate::cook::over_the_fire)).ceil();
@@ -1050,7 +1045,7 @@ struct Trade<'a> {
 }
 
 pub(super) fn exchange(
-    st: &mut WorldState,
+    st: &WorldState,
     or: &WorldOracles,
     me: PersonId,
     other: Option<PersonId>,
@@ -1221,7 +1216,7 @@ fn goods(
 /// answers himself. An NPC knows the price of the day: he takes a fair one, refuses a bad one and may be talked round in
 /// between. The dice are keyed by the offer and the day, so asking again gets the same answer.
 fn agrees(
-    st: &mut WorldState,
+    st: &WorldState,
     or: &WorldOracles,
     me: PersonId,
     other: PersonId,

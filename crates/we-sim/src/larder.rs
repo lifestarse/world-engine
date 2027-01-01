@@ -878,9 +878,9 @@ pub(crate) fn cook_time(
     or: &WorldOracles,
     who: PersonId,
     spec: &SpecKey,
+    room: Option<PlaceId>,
     at: Instant,
 ) -> Option<(String, f64)> {
-    let room = crate::agents::where_at(st, who, at);
     let air = crate::sky::room_air(st, or, st.people.get(who)?.core.site, room, at)?;
     recipe(or, spec, &air).map(|r| (r.way, r.seconds))
 }

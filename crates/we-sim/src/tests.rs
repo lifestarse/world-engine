@@ -309,7 +309,7 @@ fn wait_key_repeat_and_external_clock() {
     assert!(
         matches!(ev.last(), Some(SimEvent::Action { start, .. }) if *start == Instant::at_minute(10_030))
     );
-    // A handler failure consumes the number and is logged as not done.
+    // What the handler cannot do is no act: it has no number and is not logged.
     let (bad, ev) = action::run(
         &mut st,
         &or,
@@ -317,12 +317,9 @@ fn wait_key_repeat_and_external_clock() {
         &with_args(req(me, "wait"), serde_json::json!({"minutes": -1})),
         None,
     );
-    assert!(!bad.done && bad.n == 3);
+    assert!(!bad.done && bad.n == 0 && st.act.n == 2);
     assert_eq!(bad.code().map(|c| c.as_str()), Some("handler.wait"));
-    assert!(matches!(
-        ev.last(),
-        Some(SimEvent::Action { done: false, .. })
-    ));
+    assert!(ev.is_empty(), "{ev:?}");
     // A verb of an upper layer answers "no engine" without an executor: never a silent success.
     let (port, _) = action::run(&mut st, &or, &mut ex, &req(me, "kneel"), None);
     assert!(!port.done);

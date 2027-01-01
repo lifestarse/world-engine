@@ -142,9 +142,9 @@ pub fn healer(
                 && h.ext.squad.is_none()
                 && !h.on_road()
                 && (h.scene_held.is_none() || h.scene_held == p.scene_held)
-                && h.body
-                    .as_ref()
-                    .is_some_and(|b| b.vit.conscious() && !b.bleeds())
+                && h.body.as_ref().is_some_and(|b| {
+                    b.vit.conscious() && !b.bleeds() && b.hands_work().contains(&true)
+                })
                 && !crate::law::in_custody(st, healer)
                 && (st.doings.in_hand(healer, at)).is_none_or(|(who, ..)| who == patient)
         })
@@ -284,8 +284,7 @@ pub(crate) fn beside(
         let x = st.people.get(o).filter(|x| x.scene_held == p.scene_held)?;
         let need = need_of(x)?;
         let favour = matches!(need, HelpNeed::Open | HelpNeed::Tourniquet)
-            && regard(st, or, pid, o, at.minute().0)
-                .is_some_and(|v| v < or.mind.agency.partner_floor);
+            && crate::contacts::turns_away(st, or, pid, o, at.minute().0);
         (!favour).then_some((o, need))
     };
     people_at(st, place, at)
@@ -342,6 +341,34 @@ fn bring(
     }
 }
 
+/// \[NEW\] Whether `by` has hands for a wound of `on` beside him that wants pressing, as both are now: his hands, and the
+/// worst wound.
+pub(crate) fn can_press(
+    st: &WorldState,
+    by: PersonId,
+    on: PersonId,
+    at: Instant,
+) -> Result<([bool; 2], WoundId), &'static str> {
+    if by != on && !together(st, by, on, at) {
+        return Err("aid.no_reach");
+    }
+    let hands = body_of(st, by)
+        .filter(|b| b.vit.conscious() && !b.asleep())
+        .map_or([false; 2], |b| b.hands_work());
+    if hands == [false; 2] {
+        return Err("body.needs");
+    }
+    let b = body_of(st, on)
+        .filter(|b| b.vit.alive)
+        .ok_or("aid.no_patient")?;
+    // His own hands are on his wounds while they bleed; who bleeds no more has nothing to press.
+    let worst = b
+        .aid_target(AidKind::Press, None)
+        .filter(|_| by != on || b.bleeds())
+        .ok_or("aid.no_wound")?;
+    Ok((hands, worst))
+}
+
 /// The hands of `by` lie on a wound of `on` from `at` for `seconds`: the one named, else the worst nobody holds. The
 /// one pressing, whoever presses and in whatever mode; Err = the code of the refusal, and nothing is done. His own hands
 /// lie on his wounds by themselves whenever they are free (`Body::step`), so pressing his own only asks whether they do.
@@ -362,17 +389,9 @@ pub fn press(
     }
     bring(st, or, by, at, out);
     bring(st, or, on, at, out);
-    let hands = body_of(st, by)
-        .filter(|b| b.vit.conscious() && !b.asleep())
-        .map_or([false; 2], |b| b.hands_work());
-    if hands == [false; 2] {
-        return Err("body.needs");
-    }
-    let b = body_of(st, on)
-        .filter(|b| b.vit.alive)
-        .ok_or("aid.no_patient")?;
-    let worst = b.aid_target(AidKind::Press, None).ok_or("aid.no_wound")?;
+    let (hands, worst) = can_press(st, by, on, at)?;
     let held = if by == on {
+        let b = body_of(st, on).ok_or("aid.no_patient")?;
         b.pressed().first().map(|first| {
             if b.pressed().contains(&worst) {
                 worst
@@ -490,9 +509,21 @@ fn ready_to_dress(
 ) -> Result<Ready, &'static str> {
     bring(st, or, by, at, out);
     bring(st, or, on, at, out);
-    if !body_of(st, by)
-        .is_some_and(|b| b.vit.conscious() && !b.asleep() && b.hands_work().contains(&true))
-    {
+    if body_of(st, by).is_some_and(Body::asleep) {
+        return Err("body.needs");
+    }
+    can_dress(st, or, by, on, at)
+}
+
+/// \[NEW\] `ready_to_dress` of `by` when he is awake, with both bodies as they are now.
+fn can_dress(
+    st: &WorldState,
+    or: &WorldOracles,
+    by: PersonId,
+    on: PersonId,
+    at: Instant,
+) -> Result<Ready, &'static str> {
+    if !body_of(st, by).is_some_and(|b| b.vit.conscious() && b.hands_work().contains(&true)) {
         return Err("body.needs");
     }
     let (me, patient) = (ActorId::Person(by), ActorId::Person(on));
@@ -515,9 +546,30 @@ fn ready_to_dress(
     })
 }
 
+/// \[NEW\] Whether `h`, whom `patient` comes to and meets at `there`, sees to him, as both are at `at`. Who is driven from
+/// outside is asked, and only he knows what he will say.
+pub(crate) fn can_seek(
+    st: &WorldState,
+    or: &WorldOracles,
+    patient: PersonId,
+    h: PersonId,
+    there: Option<PlaceId>,
+    at: Instant,
+) -> Result<(), &'static str> {
+    let found = healer(st, h, patient, at).map_err(NoCare::code)?;
+    let held = st.people.get(h).is_some_and(|p| p.scene_held.is_some());
+    if found.place != there || found.asleep && held {
+        return Err(NoCare::NoHealer.code());
+    }
+    if found.driven {
+        return Ok(());
+    }
+    can_dress(st, or, h, patient, at).map(drop)
+}
+
 /// `patient` stands before the healer `h` at `at` and asks for care: a sleeper is woken, then the healer dresses the worst
 /// wound. A healer who is driven from outside is only asked: he knows of it now, and whether he does it is his own
-/// choice. `begins`: he only lays his hand on the wound now, and the cloth holds when the time is over (`action::doing`).
+/// choice; the minute is that of the asking. `begins`: he only lays his hand on the wound now, and the cloth holds when the time is over (`action::doing`).
 /// Err = the code of the refusal.
 pub(crate) fn seek(
     st: &mut WorldState,
@@ -534,7 +586,7 @@ pub(crate) fn seek(
     }
     if found.driven {
         call(st, h, patient, None, at, out);
-        return Err("care.asked");
+        return Ok(Span::minutes(1));
     }
     if found.asleep && !rouse(st, or, h, at, out) {
         return Err(NoCare::NoHealer.code());

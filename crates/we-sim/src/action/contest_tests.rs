@@ -415,7 +415,7 @@ fn a_traveller_cannot_go_to_a_place_and_that_is_no_gap() {
     for place in [elsewhere, from, to] {
         let (out, ev) = run(&mut st, &or, &mut NoExecutor, &go(place), None);
         assert!(
-            !out.done && out.n > 0 && out.effects.is_empty(),
+            !out.done && out.n == 0 && out.effects.is_empty(),
             "{place:?}: {out:?}"
         );
         assert_eq!(
@@ -521,6 +521,8 @@ fn an_action_that_cannot_be_rolled_is_not_done() {
                 verdict,
                 road: Span::ZERO,
                 begins: false,
+                to: None,
+                answer: Answer::Open,
                 species_gap: None,
             },
         );
@@ -750,7 +752,7 @@ fn a_shortage_is_a_refusal_and_not_a_gap() {
         r.target = Some(TargetRef::Actor(ActorId::Person(other)));
         let (out, ev) = run(&mut st, &or, &mut NoExecutor, &r, None);
         assert!(
-            !out.done && out.n > 0 && out.effects.is_empty(),
+            !out.done && out.n == 0 && out.effects.is_empty(),
             "{what} {amount}: {out:?}"
         );
         assert_eq!(

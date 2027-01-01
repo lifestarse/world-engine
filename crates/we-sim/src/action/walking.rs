@@ -251,6 +251,20 @@ pub fn destination(
     }
 }
 
+/// \[NEW\] Where he walks before he begins: `destination`, unless his body does not carry him there; then he does it where
+/// he stands, and somebody brings the goods (`facts_of` has refused a shift and a healer he cannot walk to).
+pub(super) fn walks_to(
+    st: &WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    req: &ActionRequest,
+    at: Instant,
+) -> Option<PlaceId> {
+    let v = req.verb.as_str();
+    destination(st, or, pid, req, at)
+        .filter(|to| v == verbs::verb::WORK || v == SEEK_CARE || !cannot_walk(st, or, pid, *to, at))
+}
+
 /// \[NEW\] The nearest shop of his site, else its market. None = no such place, or no known roads.
 pub(super) fn shop_of(
     st: &WorldState,
@@ -264,36 +278,65 @@ pub(super) fn shop_of(
         .find_map(|k| roads.nearest_kind(site, here, k))
 }
 
-/// The road of "go to place" (w1 3.21.5) from `from` to `place` when the person sets out at `at`: the
-/// `road_min` the request names, else the road the world knows at his own pace (`walk`). A road known to
-/// lead nowhere (infinite, `RoadOracle::road_minutes`) is a failure, and so is a locked door on the way that
-/// keeps him out (`WorldOracles::barred`); an unknown one takes no time and is
-/// the gap `ROAD_GAP`. Whoever stands nowhere yet (`from` None) is placed: no road leads from there.
+/// \[NEW\] Can he set out for `place` at `at` ("go to place", w1 3.21.5)? Not who is under way or there already, and not by a
+/// road known to lead nowhere (infinite, `RoadOracle::road_minutes`) or through a locked door that keeps him out
+/// (`WorldOracles::barred`).
+pub(super) fn can_go(
+    st: &WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    req: &ActionRequest,
+    place: PlaceId,
+    at: Instant,
+) -> Result<(), &'static str> {
+    let row = st.whereabouts.where_is(ActorId::Person(pid));
+    if row.is_some_and(|w| w.transit.is_some()) {
+        // The router moves nobody who is on the way (`effects::precheck`).
+        return Err("travelling");
+    }
+    let here = crate::agents::where_at(st, pid, at);
+    if here == Some(place) {
+        return Err("already_here");
+    }
+    let named = road_named(req)?;
+    let Some(from) = here else {
+        return Ok(());
+    };
+    if or.barred(st, pid, from, place) {
+        return Err("door.locked");
+    }
+    if named.is_none() && sound_minutes(st, or, pid, from, place) == Some(f64::INFINITY) {
+        return Err("place.no_road");
+    }
+    Ok(())
+}
+
+/// The minutes of the road the request itself names.
+fn road_named(req: &ActionRequest) -> Result<Option<u32>, &'static str> {
+    optional_arg(req, "road_min", "args.road_min", |v| {
+        v.as_u64().and_then(|m| u32::try_from(m).ok())
+    })
+}
+
+/// The road of "go to place" of who can go (`can_go`) and sets out at `at`: the minutes the request names, else those the
+/// world knows at his own pace (`walk`). An unknown road takes no time and is the gap `ROAD_GAP`. Whoever stands nowhere
+/// yet is placed: no road leads from there.
 pub(super) fn go_there(
     st: &mut WorldState,
     or: &WorldOracles,
     pid: PersonId,
     req: &ActionRequest,
-    from: Option<PlaceId>,
     place: PlaceId,
     at: Instant,
     events: &mut Vec<SimEvent>,
 ) -> Done {
-    let named = match optional_arg(req, "road_min", "args.road_min", |v| {
-        v.as_u64().and_then(|m| u32::try_from(m).ok())
-    }) {
+    let named = match road_named(req) {
         Ok(m) => m,
         Err(reason) => return Done::fail(reason),
     };
-    if from.is_some_and(|f| or.barred(st, pid, f, place)) {
-        return Done::fail("door.locked");
-    }
-    let time = match (named, from) {
+    let time = match (named, crate::agents::where_at(st, pid, at)) {
         (Some(m), _) => Span::minutes(i64::from(m)),
         (None, None) => Span::ZERO,
-        (None, Some(from)) if sound_minutes(st, or, pid, from, place) == Some(f64::INFINITY) => {
-            return Done::fail("place.no_road")
-        }
         (None, Some(from)) => {
             let (road, told) = walk(st, or, pid, from, place, at);
             events.extend(told);

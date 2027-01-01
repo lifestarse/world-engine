@@ -277,7 +277,7 @@ pub(crate) fn begin(
     (start, end): (Instant, Instant),
 ) -> SimResult<Vec<SimEvent>> {
     crate::effects::can_apply(st, effects, end)?;
-    can_pay(st, effects)?;
+    can_pay(st, effects, None)?;
     let who = src.actor;
     // What he was at is over.
     st.break_off(who, start);
@@ -338,17 +338,34 @@ pub(crate) fn begin(
     Ok(out)
 }
 
-/// Whether everybody who pays in this batch has the coin now.
-fn can_pay(st: &WorldState, effects: &[Effect]) -> SimResult<()> {
+/// Whether everybody who gives in this batch, or only `of`, has the coin and the things now: nobody gives on what he is
+/// only to get by it.
+pub(super) fn can_pay(st: &WorldState, effects: &[Effect], of: Option<PersonId>) -> SimResult<()> {
     let mut due: std::collections::BTreeMap<PersonId, i64> = Default::default();
+    let mut things: std::collections::BTreeMap<(PersonId, &GoodId), i64> = Default::default();
     for e in effects {
-        if let Effect::Money {
-            from: Party::Person(p),
-            amount,
-            ..
-        } = e
-        {
-            *due.entry(*p).or_default() += amount.0;
+        match e {
+            Effect::Money {
+                from: Party::Person(p),
+                amount,
+                ..
+            } if of.is_none_or(|o| o == *p) => *due.entry(*p).or_default() += amount.0,
+            Effect::Thing {
+                from: Party::Person(p),
+                good,
+                count,
+                ..
+            } if of.is_none_or(|o| o == *p) => {
+                *things.entry((*p, good)).or_default() += i64::from(*count);
+            }
+            _ => {}
+        }
+    }
+    for ((p, good), need) in things {
+        let have = (st.people.get(p)).map_or(0, |p| p.econ.stock.count(good));
+        if i64::from(have) < need {
+            let good = good.to_string();
+            return Err(SimError::Mind(MindError::StockNegative { good }));
         }
     }
     for (p, need) in due {

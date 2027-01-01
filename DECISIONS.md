@@ -1655,3 +1655,10 @@ The owner, 2026-12-28, after live trials of entries 108 to 117: food, the dead a
     - **Found, not mended:** the instant of a row depends on how time is cut (`daily::clock_advance::stamp`): 4 of 1701 rows carry another minute, state and order are the same. `known::STAMPED` leaves those instants out in one test and goes with the fault.
     - **Left:** sessions and scenes are compared by the fingerprint only; the tests of we-sim and we-world are not moved yet.
 221. **Who chooses what to do reads the purse and the larder as they are at the moment of the choice [NEW].** No folded copy of them is kept across a slice: between two turns he, or another of his household, may have eaten or paid (`DailyWorld::econ`, `household::planned_econ`).
+222. **The judge asks the hand before the act begins [NEW]** (extends 8, 221).
+    - What the handler of a verb would refuse (a full stomach, no fire, a locked door, no road, a healer without hands, an empty purse, no cloth) came out only after the act had its number and the road was walked. Now `action::answer` is asked first, in the same instant and with nothing changed; who is refused has begun nothing, and who begins does what the answer said. There is no second opinion.
+    - It knows the world as it stands when he sets out. What changes while he walks or works he learns on the spot.
+    - That somebody else says no is an outcome, not a refusal of the judge. Who bears him a grudge or fears him he does not choose to talk to (`contacts::turns_away`): one test for the choice, the act and the day off screen.
+    - Who asks a healer driven from outside has asked him: that is an act of a minute, and the healer is told.
+    - Food is judged by the air of the room where it will be cooked, not of the one he stands in.
+    - Test over the whole catalogue: `action::handler_tests`. Worlds 5, 21 and 306 keep their fingerprints for 30 days: nothing there was refused by a hand.

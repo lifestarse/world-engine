@@ -641,7 +641,7 @@ pub fn come_back(
     keep_up(st, or, site, ended, at, false)
 }
 
-fn driven(st: &WorldState, who: PersonId) -> bool {
+pub(crate) fn driven(st: &WorldState, who: PersonId) -> bool {
     st.people
         .get(who)
         .is_some_and(|p| matches!(p.control, ControlKind::External(_)))

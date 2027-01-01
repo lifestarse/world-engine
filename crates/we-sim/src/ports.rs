@@ -827,6 +827,9 @@ pub fn has_alcoholic_drink(st: &WorldState, or: &WorldOracles, me: ActorId, at: 
 pub struct LocalExecutor;
 
 impl ActExecutor for LocalExecutor {
+    fn plan(&self, st: &WorldState, or: &WorldOracles, call: &PortCall<'_>) -> Option<HookResult> {
+        Some(port_plan(st, or, call).unwrap_or_else(HookResult::no_engine))
+    }
     fn execute(
         &mut self,
         st: &mut WorldState,
@@ -841,6 +844,15 @@ impl ActExecutor for LocalExecutor {
 pub struct WithLocal<E: ActExecutor>(pub E);
 
 impl<E: ActExecutor> ActExecutor for WithLocal<E> {
+    fn plan(&self, st: &WorldState, or: &WorldOracles, call: &PortCall<'_>) -> Option<HookResult> {
+        let r = self.0.plan(st, or, call)?;
+        if !r.ok && r.reason.as_ref().is_some_and(|c| c.as_str() == NO_ENGINE) {
+            if let Some(local) = port_plan(st, or, call) {
+                return Some(local);
+            }
+        }
+        Some(r)
+    }
     fn execute(
         &mut self,
         st: &mut WorldState,

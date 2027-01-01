@@ -207,6 +207,9 @@ pub fn decide(entry: Option<&CatalogEntry>, f: &Facts) -> Result<Option<CheckSpe
 }
 
 impl ActExecutor for NoExecutor {
+    fn plan(&self, _: &WorldState, _: &WorldOracles, _: &PortCall<'_>) -> Option<HookResult> {
+        Some(HookResult::no_engine())
+    }
     fn execute(
         &mut self,
         _st: &mut WorldState,
@@ -660,7 +663,7 @@ pub(super) fn facts_of(
                 exhausted,
                 &ctx,
             ) {
-                Ok(p) => match food_there(st, or, pid, p, start) {
+                Ok(p) => match food_there(st, or, pid, req, p, start) {
                     Some(p) => plan = Some(p),
                     None => f.resource = Some(ResourceLaw::CostThings),
                 },
@@ -686,6 +689,7 @@ fn food_there(
     st: &WorldState,
     or: &WorldOracles,
     pid: PersonId,
+    req: &ActionRequest,
     mut plan: VerbPlan,
     at: Instant,
 ) -> Option<VerbPlan> {
@@ -705,7 +709,9 @@ fn food_there(
             return None;
         }
         // Where nobody knows how it cooks here the act itself says so.
-        if let Some((_, s)) = crate::larder::cook_time(st, or, pid, &food.spec, at) {
+        let to = walks_to(st, or, pid, req, at);
+        let there = to.or_else(|| crate::agents::where_at(st, pid, at));
+        if let Some((_, s)) = crate::larder::cook_time(st, or, pid, &food.spec, there, at) {
             plan.minutes = plan.minutes.saturating_add((s / 60.0).ceil() as u32);
         }
         return Some(plan);
@@ -745,8 +751,9 @@ pub fn judge(st: &WorldState, or: &WorldOracles, req: &ActionRequest) -> Verdict
     verdict_of(&facts_of(st, or, req, entry, None), entry)
 }
 
-/// \[NEW\] What is left of the verdict of `judge` once the handler of the verb is asked too (`ports::port_plan`), without a roll
-/// and without doing it: what is still accepted is not refused when it is done in the same instant.
+/// \[NEW\] What is left of the verdict of `judge` once the handler of the verb is asked too (`answer`), without a roll and
+/// without doing it: what is still accepted is not refused when it is done in the same instant. That somebody else would
+/// say no nobody is told before he asks.
 pub fn with_port(
     st: &WorldState,
     or: &WorldOracles,
@@ -756,23 +763,13 @@ pub fn with_port(
     let Some(entry) = entry(req.verb.as_str()).filter(|_| verdict.ok) else {
         return verdict;
     };
-    let Handler::Port(port, fixed) = entry.handler else {
+    let Some(pid) = req.actor.person() else {
         return verdict;
     };
-    let call = PortCall {
-        req,
-        entry,
-        port,
-        fixed,
-        degree: None,
-        start: start_of(st, req),
-    };
-    let plan = crate::ports::port_plan(st, or, &call).unwrap_or_else(HookResult::no_engine);
-    if plan.ok {
-        verdict
-    } else {
-        handler_refusal(&req.verb, plan.reason)
-    }
+    let j = facts_of(st, or, req, Some(entry), None);
+    let asked = Asked::of(st, or, pid, req, entry, &j);
+    let said = answer(st, or, &crate::ports::LocalExecutor, &asked, None);
+    said.refusal(&req.verb).unwrap_or(verdict)
 }
 
 /// The verdict of a verb its handler could not do.

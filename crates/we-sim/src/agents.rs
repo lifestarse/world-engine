@@ -1158,7 +1158,9 @@ pub fn set_out_and_act(
     let at = now.minute().0.saturating_add(i64::from(road));
     let (out, ev) = go_and_act(st, or, exec, pid, req, at, road);
     events.extend(ev);
-    (out, events, road)
+    // Who is refused before he sets out has walked nowhere.
+    let walked = if out.n > 0 { road } else { 0 };
+    (out, events, walked)
 }
 
 /// The person a request is about.

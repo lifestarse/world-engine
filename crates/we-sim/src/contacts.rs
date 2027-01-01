@@ -152,7 +152,19 @@ fn in_reach(st: &WorldState, a: PersonId, b: PersonId, at: Instant) -> Result<()
     }
 }
 
-/// Those of `actors` whom `pid` can talk to at its minute `pm`.
+/// \[NEW\] Does `who` bear `of` a grudge or fear him so much that he does not talk to him? His face says so before a word is
+/// said: the one test, for the choice of a partner and for the act.
+pub(crate) fn turns_away(
+    st: &WorldState,
+    or: &WorldOracles,
+    who: PersonId,
+    of: PersonId,
+    pm: i64,
+) -> bool {
+    crate::agents::regard(st, or, who, of, pm).is_some_and(|v| v < or.mind.agency.partner_floor)
+}
+
+/// Those of `actors` whom `pid` can talk to at its minute `pm` and who talk to him.
 pub(crate) fn partners(
     st: &WorldState,
     or: &WorldOracles,
@@ -165,6 +177,7 @@ pub(crate) fn partners(
         .iter()
         .copied()
         .filter(|o| *o != pid && in_reach(st, pid, *o, at).is_ok())
+        .filter(|o| !turns_away(st, or, *o, pid, pm))
         .collect();
     if there.is_empty() {
         return there;
@@ -697,18 +710,12 @@ pub(crate) fn off_screen_day(
         }
         let there: Vec<PersonId> = there
             .into_iter()
-            .filter(|o| off_screen_at(st, *o, m, watched))
+            .filter(|o| off_screen_at(st, *o, m, watched) && !turns_away(st, or, *o, pid, m))
             .collect();
         let view = crate::agents::agent_view(st, or, &there, pid, m);
         let Some(other) = talk_target(&view, &or.mind) else {
             continue;
         };
-        if crate::agents::regard(st, or, other, pid, m)
-            .is_some_and(|v| v < or.mind.agency.partner_floor)
-        {
-            // He turns away.
-            continue;
-        }
         out.extend(talk(st, or, pid, other, m));
         out.extend(feel_talk(st, or, pid, other, day, m));
         out.extend(feel_talk(st, or, other, pid, day, m));

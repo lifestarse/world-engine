@@ -231,8 +231,9 @@ pub fn refuse_reason(v: &Verdict) -> Result<Option<RefuseReason>, String> {
         | KEY_REPEAT => R::Already,
         "detected" | "overpowered" | "seen_through" | "failed" | "fight.failed" => R::ContestLost,
         "trade.no_price" => R::PriceUnknown,
-        "care.asked" | "target.asleep" | "talk.refused" | "trade.too_low" | "trade.too_high"
-        | "trade.refused" => R::OtherRefused,
+        "target.asleep" | "talk.refused" | "trade.too_low" | "trade.too_high" | "trade.refused" => {
+            R::OtherRefused
+        }
         "text.illiterate" | "not_understood" | "price_not_named" | "obligation.deed"
         | "verb.unknown" | "actor.unknown" | "args.skill" | "args.difficulty" | "args.value"
         | "args.amount" | "args.minutes" | "args.what" | "args.ethanol_g" | "args.road_min" => {
@@ -706,6 +707,15 @@ pub struct Facts {
 /// Executes verbs whose mechanics live above this crate (scene, fight, doors, items, acts).
 /// Implemented by we-links / we-world; `NoExecutor` answers "no_engine" (never "success without consequences").
 pub trait ActExecutor {
+    /// \[NEW\] What `execute` would answer, without a roll and with nothing changed. None = only the doing shows it.
+    fn plan(
+        &self,
+        _st: &WorldState,
+        _or: &WorldOracles,
+        _call: &PortCall<'_>,
+    ) -> Option<HookResult> {
+        None
+    }
     fn execute(
         &mut self,
         st: &mut WorldState,
@@ -843,6 +853,10 @@ struct Accepted {
     road: Span,
     /// What lasts is only begun (`run_after_road`).
     begins: bool,
+    /// Where he walks before he begins.
+    to: Option<PlaceId>,
+    /// What the handler answered.
+    answer: Answer,
     /// The gap of a species the biosphere does not list, met while judging.
     species_gap: Option<SimEvent>,
 }
@@ -863,8 +877,14 @@ mod duration_tests;
 #[cfg(test)]
 mod walk_tests;
 
+#[cfg(test)]
+mod handler_tests;
+
 mod judging;
 pub use judging::*;
+
+mod answer;
+use answer::*;
 
 mod carry_out;
 pub use carry_out::*;
