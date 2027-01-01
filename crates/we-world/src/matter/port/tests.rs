@@ -73,3 +73,42 @@ fn water_never_gets_hotter_than_it_boils() {
         assert_eq!(found, Some(seconds), "{spec} {way}");
     }
 }
+
+/// Who asks for a curve that another is at waits for that one and builds none beside it.
+#[test]
+fn a_curve_is_built_once_however_many_ask() {
+    let (k, at) = kitchen();
+    let air = at(1.0);
+    let key = CurveKey {
+        spec: "grain".into(),
+        clean: false,
+        life: air.life,
+        k5: math::floor(air.kelvin / STEP_K) as i32,
+        damp: 1,
+        air: AirKey::of(&air.place).unwrap(),
+    };
+    let place = k
+        .curves
+        .lock()
+        .unwrap()
+        .entry(key.clone())
+        .or_default()
+        .clone();
+    let (at_it, told) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        let first = s.spawn(|| {
+            let slow = || {
+                at_it.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                Curve::new(&k.book, &k.lump, &key).map(Arc::new)
+            };
+            place.get_or_init(slow).clone().unwrap()
+        });
+        told.recv().unwrap();
+        let others = [0, 1, 2].map(|_| s.spawn(|| k.curve(key.clone()).unwrap()));
+        let first = first.join().unwrap();
+        for other in others {
+            assert!(Arc::ptr_eq(&first, &other.join().unwrap()));
+        }
+    });
+}

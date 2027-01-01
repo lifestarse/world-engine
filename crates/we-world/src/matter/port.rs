@@ -541,6 +541,9 @@ struct Left {
     skin: f64,
 }
 
+/// What is worked out once, by whoever asks first; the others wait for him.
+type Once<T> = Arc<OnceLock<Result<T, LawsError>>>;
+
 /// A question and its answer, once there is one.
 pub(super) type Asked<Q, A> = Arc<(Q, OnceLock<A>)>;
 
@@ -592,7 +595,7 @@ const MOST_EXACT: usize = 512;
 pub(crate) struct KernelMatter {
     book: Arc<Book>,
     lump: Thing,
-    curves: Mutex<BTreeMap<CurveKey, Arc<Curve>>>,
+    curves: Mutex<BTreeMap<CurveKey, Once<Arc<Curve>>>>,
     burnt: Mutex<BTreeMap<BurntKey, Arc<Left>>>,
     /// What became of a lot in these cells.
     exact: Memo<(Lot, Vec<(RoomAir, Span)>), Result<Fate, String>>,
@@ -635,13 +638,16 @@ impl KernelMatter {
     }
 
     fn curve(&self, key: CurveKey) -> Result<Arc<Curve>, LawsError> {
-        let all = || self.curves.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(known) = all().get(&key) {
-            return Ok(known.clone());
-        }
-        // Laid down with the table open to others: whoever is first, the piece is the same.
-        let new = Arc::new(Curve::new(&self.book, &self.lump, &key)?);
-        Ok(all().entry(key).or_insert(new).clone())
+        let place = {
+            let mut all = self.curves.lock().unwrap_or_else(PoisonError::into_inner);
+            match all.get(&key) {
+                Some(known) => known.clone(),
+                None => all.entry(key.clone()).or_default().clone(),
+            }
+        };
+        // Laid down with the table open to others.
+        let new = || Curve::new(&self.book, &self.lump, &key).map(Arc::new);
+        place.get_or_init(new).clone()
     }
 
     /// The curves around an air. None: no curve tells this lot.
