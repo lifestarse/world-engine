@@ -16,7 +16,9 @@ pub struct Table<K: Ord + Copy, V> {
 
 impl<K: Ord + Copy, V> Default for Table<K, V> {
     fn default() -> Self {
-        Table { map: BTreeMap::new() }
+        Table {
+            map: BTreeMap::new(),
+        }
     }
 }
 
@@ -95,7 +97,9 @@ impl<K: Ord + Copy, V> Table<K, V> {
 
 impl<K: Ord + Copy, V> FromIterator<(K, V)> for Table<K, V> {
     fn from_iter<I: IntoIterator<Item = (K, V)>>(it: I) -> Self {
-        Table { map: it.into_iter().collect() }
+        Table {
+            map: it.into_iter().collect(),
+        }
     }
 }
 impl<K: Ord + Copy, V> Extend<(K, V)> for Table<K, V> {
@@ -123,7 +127,9 @@ impl<K: Ord + Copy + Serialize, V: Serialize> Serialize for Table<K, V> {
 
 struct TableVisitor<K, V>(PhantomData<(K, V)>);
 
-impl<'de, K: Ord + Copy + Deserialize<'de>, V: Deserialize<'de>> Visitor<'de> for TableVisitor<K, V> {
+impl<'de, K: Ord + Copy + Deserialize<'de>, V: Deserialize<'de>> Visitor<'de>
+    for TableVisitor<K, V>
+{
     type Value = Table<K, V>;
     fn expecting(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         f.write_str("a sequence of [key, value] pairs with distinct keys")
@@ -160,7 +166,10 @@ pub struct Dense<I: DenseId, T> {
 
 impl<I: DenseId, T> Default for Dense<I, T> {
     fn default() -> Self {
-        Dense { v: Vec::new(), _i: PhantomData }
+        Dense {
+            v: Vec::new(),
+            _i: PhantomData,
+        }
     }
 }
 
@@ -169,7 +178,10 @@ impl<I: DenseId, T> Dense<I, T> {
     where
         T: Clone,
     {
-        Dense { v: vec![v; n], _i: PhantomData }
+        Dense {
+            v: vec![v; n],
+            _i: PhantomData,
+        }
     }
     pub fn from_vec(v: Vec<T>) -> Self {
         Dense { v, _i: PhantomData }
@@ -184,10 +196,16 @@ impl<I: DenseId, T> Dense<I, T> {
         (0..self.v.len()).map(I::from_index)
     }
     pub fn iter(&self) -> impl Iterator<Item = (I, &T)> {
-        self.v.iter().enumerate().map(|(i, t)| (I::from_index(i), t))
+        self.v
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (I::from_index(i), t))
     }
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (I, &mut T)> {
-        self.v.iter_mut().enumerate().map(|(i, t)| (I::from_index(i), t))
+        self.v
+            .iter_mut()
+            .enumerate()
+            .map(|(i, t)| (I::from_index(i), t))
     }
     pub fn get(&self, i: I) -> Option<&T> {
         self.v.get(i.index())
@@ -244,14 +262,21 @@ pub struct Lru<K: Ord + Clone, V> {
 impl<K: Ord + Clone, V> Lru<K, V> {
     /// A limit of 0 is treated as 1.
     pub fn new(limit: usize) -> Self {
-        Lru { map: BTreeMap::new(), order: BTreeMap::new(), tick: 0, limit: limit.max(1) }
+        Lru {
+            map: BTreeMap::new(),
+            order: BTreeMap::new(),
+            tick: 0,
+            limit: limit.max(1),
+        }
     }
     fn touch(&mut self, k: &K) {
         if let Some((t, _)) = self.map.get_mut(k) {
-            self.order.remove(t);
-            self.tick += 1;
-            *t = self.tick;
-            self.order.insert(self.tick, k.clone());
+            // The key goes back as it came out: no copy of it.
+            if let Some(own) = self.order.remove(t) {
+                self.tick += 1;
+                *t = self.tick;
+                self.order.insert(self.tick, own);
+            }
         }
     }
     pub fn get(&mut self, k: &K) -> Option<&V> {
@@ -269,13 +294,19 @@ impl<K: Ord + Clone, V> Lru<K, V> {
         self.order.insert(self.tick, k.clone());
         self.map.insert(k, (self.tick, v));
         while self.map.len() > self.limit {
-            let Some((&t, _)) = self.order.iter().next() else { break };
+            let Some((&t, _)) = self.order.iter().next() else {
+                break;
+            };
             if let Some(old) = self.order.remove(&t) {
                 self.map.remove(&old);
             }
         }
     }
-    pub fn get_or_try_insert_with<E>(&mut self, k: K, f: impl FnOnce() -> Result<V, E>) -> Result<&V, E> {
+    pub fn get_or_try_insert_with<E>(
+        &mut self,
+        k: K,
+        f: impl FnOnce() -> Result<V, E>,
+    ) -> Result<&V, E> {
         if self.map.contains_key(&k) {
             self.touch(&k);
         } else {
@@ -313,7 +344,10 @@ mod tests {
         t.insert(PersonId(3), 30);
         t.insert(PersonId(1), 10);
         t.insert(PersonId(2), 20);
-        assert_eq!(t.keys().collect::<Vec<_>>(), vec![PersonId(1), PersonId(2), PersonId(3)]);
+        assert_eq!(
+            t.keys().collect::<Vec<_>>(),
+            vec![PersonId(1), PersonId(2), PersonId(3)]
+        );
         *t.get_or_insert_with(PersonId(4), || 0) += 5;
         assert_eq!(t.get(PersonId(4)), Some(&5));
         let j = serde_json::to_string(&t).unwrap();
@@ -322,7 +356,10 @@ mod tests {
         assert_eq!(back, t);
         assert!(serde_json::from_str::<Table<PersonId, u32>>("[[1,1],[1,2]]").is_err());
         let back2: Table<PersonId, u32> = serde_json::from_str("[[3,30],[1,10]]").unwrap();
-        assert_eq!(back2.keys().collect::<Vec<_>>(), vec![PersonId(1), PersonId(3)]);
+        assert_eq!(
+            back2.keys().collect::<Vec<_>>(),
+            vec![PersonId(1), PersonId(3)]
+        );
         t.retain(|k, _| k.0 % 2 == 0);
         assert_eq!(t.len(), 2);
         assert_eq!(t.range(PersonId(3)..).count(), 1);
@@ -352,7 +389,10 @@ mod tests {
         d[CellId(1)] = 2.5;
         let id = d.push(7.0);
         assert_eq!(id, CellId(3));
-        assert_eq!(d.ids().collect::<Vec<_>>(), vec![CellId(0), CellId(1), CellId(2), CellId(3)]);
+        assert_eq!(
+            d.ids().collect::<Vec<_>>(),
+            vec![CellId(0), CellId(1), CellId(2), CellId(3)]
+        );
         assert_eq!(serde_json::to_string(&d).unwrap(), "[0.0,2.5,0.0,7.0]");
         let back: Dense<CellId, f64> = serde_json::from_str("[1,2]").unwrap();
         assert_eq!(back.as_slice(), &[1.0, 2.0]);
@@ -380,5 +420,61 @@ mod tests {
         c.clear();
         assert!(c.is_empty());
         assert_eq!(Lru::<u8, u8>::new(0).limit(), 1);
+    }
+
+    /// Asking makes an entry the last to go and copies no key; what goes is what was asked for longest ago.
+    #[test]
+    fn lru_asks_without_copying_the_key() {
+        use core::cell::Cell;
+        use std::rc::Rc;
+        #[derive(Debug)]
+        struct Key(u32, Rc<Cell<u32>>);
+        impl Clone for Key {
+            fn clone(&self) -> Self {
+                self.1.set(self.1.get() + 1);
+                Key(self.0, self.1.clone())
+            }
+        }
+        impl PartialEq for Key {
+            fn eq(&self, o: &Self) -> bool {
+                self.0 == o.0
+            }
+        }
+        impl Eq for Key {}
+        impl PartialOrd for Key {
+            fn partial_cmp(&self, o: &Self) -> Option<core::cmp::Ordering> {
+                Some(self.cmp(o))
+            }
+        }
+        impl Ord for Key {
+            fn cmp(&self, o: &Self) -> core::cmp::Ordering {
+                self.0.cmp(&o.0)
+            }
+        }
+        let copies = Rc::new(Cell::new(0));
+        let key = |n: u32| Key(n, copies.clone());
+        let mut c: Lru<Key, u32> = Lru::new(4);
+        // The keys by the time they were last asked for, the longest ago first.
+        let mut model: Vec<u32> = Vec::new();
+        let mut x = 7u32;
+        for _ in 0..2000 {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let n = (x >> 16) % 7;
+            let before = copies.get();
+            let hit = c.get(&key(n)).copied();
+            assert_eq!(copies.get(), before, "asking copied a key");
+            assert_eq!(hit, model.contains(&n).then_some(n));
+            model.retain(|k| *k != n);
+            model.push(n);
+            if hit.is_none() {
+                c.insert(key(n), n);
+                if model.len() > 4 {
+                    model.remove(0);
+                }
+            }
+            assert_eq!((c.map.len(), c.order.len()), (model.len(), model.len()));
+            let order: Vec<u32> = c.order.values().map(|k| k.0).collect();
+            assert_eq!(order, model);
+        }
     }
 }
