@@ -7,14 +7,20 @@
 //! and two houses cannot have one lot without having one address. A lot at a corner is counted to the street that runs west
 //! to east \[A\]: it has one door, and either street would do.
 //!
+//! The streets are roads with lengths: they are cut where two of them cross and where a door opens (`streets_to`), so that the
+//! way between two doors is as long as the ground between them, and who lives next door is next door. Where they run out of
+//! the ground the country begins, and its fields and woods.
+//!
 //! The houses of the layout stand from the beginning (`ready`). When all are lived in, the village builds on the yards
 //! along its streets (`spare`), the one nearest to the crossing first: infill. When those are full too, it has no lot left.
-use crate::graph::{centre_key, nearest, steps_from, CellXy};
+use crate::graph::{centre_key, nearest, steps_from, CellXy, CENTRE};
 use crate::ids::DOMAIN_PICK;
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::space::Address;
+use we_core::id::PlaceId;
+use we_core::math;
 use we_core::rng::{KeyPart, Stream};
-use we_environ::consts::{Medium, Tile, GRID};
+use we_environ::consts::{Medium, Tile, CELL_M, GRID};
 use we_environ::terrain::{Ground, StreetGrid};
 
 /// A lot: one cell of the ground beside a street.
@@ -28,6 +34,31 @@ pub struct Lot {
     pub steps: u32,
 }
 
+/// The way from the streets of a village to its water.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Shore {
+    /// The street cell it leaves the streets at.
+    pub from: CellXy,
+    pub m: f64,
+}
+
+/// The streets of a village as far as some doors need them: the cells where two cross or a door opens, and the ways between
+/// them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StreetNet {
+    pub cells: BTreeSet<CellXy>,
+    pub ways: Vec<StreetWay>,
+}
+
+/// A way between two cells of a street, or over land where no street joins them.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct StreetWay {
+    pub a: CellXy,
+    pub b: CellXy,
+    pub m: f64,
+    pub street: bool,
+}
+
 /// The plan of a village.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettlementPlan {
@@ -38,6 +69,12 @@ pub struct SettlementPlan {
     pub market: Vec<CellXy>,
     /// The water nearest to the crossing, over land; None = none on this ground.
     pub water: Option<CellXy>,
+    /// The way to the nearest water, on this ground or beyond it; None = nobody knows where it is.
+    pub shore: Option<Shore>,
+    /// Steps from the crossing to every cell of a street that can be reached.
+    streets: BTreeMap<CellXy, u32>,
+    /// The places the cells of the streets are, where they have been given names.
+    named: BTreeMap<PlaceId, CellXy>,
     lots: BTreeMap<Address, Lot>,
     ready: Vec<Address>,
     spare: Vec<Address>,
@@ -141,6 +178,20 @@ impl SettlementPlan {
             .filter(|(c, _)| wet(c))
             .min_by_key(|(c, n)| (**n, c.1, c.0))
             .map(|(c, _)| *c);
+        let paved = |(x, y): &CellXy| ground.tile(*x, *y) == Some(Tile::Street);
+        let streets: BTreeMap<CellXy, u32> = (steps.iter())
+            .filter(|(c, _)| paved(c))
+            .map(|(c, n)| (*c, *n))
+            .collect();
+        let shore = water.and_then(|w| {
+            let off = steps_from(&ground.tiles, w, Medium::Land);
+            let way = |c: &CellXy| Some((*off.get(c)?, c.1, c.0));
+            let (n, y, x) = streets.keys().filter_map(way).min()?;
+            Some(Shore {
+                from: (x, y),
+                m: f64::from(n) * CELL_M,
+            })
+        });
         let mut all: Vec<(bool, Lot)> = Vec::new();
         if let Some(lines) = ground.streets {
             for (y, row) in ground.tiles.iter().enumerate() {
@@ -175,6 +226,9 @@ impl SettlementPlan {
             crossing,
             market,
             water,
+            shore,
+            streets,
+            named: BTreeMap::new(),
             spare: yards.iter().map(|l| l.address).collect(),
             lots: (houses.into_iter().map(|(_, l)| l))
                 .chain(yards)
@@ -183,6 +237,114 @@ impl SettlementPlan {
             ready,
             works,
         }
+    }
+
+    /// The same plan with the water that lies beyond its ground, m to the east and to the north of its middle. People leave
+    /// the village by the end of a street that makes the way from the crossing the shortest, and go on over the country.
+    pub fn with_water_at(mut self, beyond: Option<(f64, f64)>) -> SettlementPlan {
+        if self.shore.is_none() {
+            self.shore = beyond.and_then(|(east, north)| {
+                let off = |c: usize, mid: usize| (c as f64 - mid as f64) * CELL_M;
+                let way =
+                    |c: CellXy| math::hypot(east - off(c.0, CENTRE.0), north - off(c.1, CENTRE.1));
+                let all = self
+                    .ends()
+                    .map(|(c, n)| (f64::from(n) * CELL_M + way(c), c));
+                let (_, from) = all.min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))?;
+                let m = way(from);
+                Some(Shore { from, m })
+            });
+        }
+        self
+    }
+
+    /// The same plan with the place every cell of its streets is.
+    pub fn with_names(mut self, id: impl Fn(CellXy) -> PlaceId) -> SettlementPlan {
+        self.named = self.streets.keys().map(|c| (id(*c), *c)).collect();
+        self
+    }
+
+    /// The cell of a street a place is; None = it is no street of this village.
+    pub fn stretch(&self, place: PlaceId) -> Option<CellXy> {
+        self.named.get(&place).copied()
+    }
+
+    /// Where the streets run out of the ground, with the steps from the crossing.
+    fn ends(&self) -> impl Iterator<Item = (CellXy, u32)> + '_ {
+        let edge = |c: usize| c == 0 || c + 1 == GRID;
+        let all = self.streets.iter().map(|(c, n)| (*c, *n));
+        all.filter(move |((x, y), _)| edge(*x) || edge(*y))
+    }
+
+    /// The end of a street nearest to the crossing and how far it is from there, m: there the built ground ends and the
+    /// country begins.
+    pub fn way_out(&self) -> Option<(CellXy, f64)> {
+        let (c, n) = self.ends().min_by_key(|(c, n)| (*n, c.1, c.0))?;
+        Some((c, f64::from(n) * CELL_M))
+    }
+
+    /// The streets between the crossing and these cells of them: cut where two cross and at every one of these cells. A
+    /// crossing that leads to none of them is left out. Where water cuts a street off, the way goes over land.
+    pub fn streets_to(&self, doors: &BTreeSet<CellXy>) -> StreetNet {
+        let (Some(first), Some(lines)) = (self.crossing, self.ground.streets) else {
+            return StreetNet::default();
+        };
+        let meets = |c: &CellXy| lines.on_row(c.1) && lines.on_column(c.0);
+        let kept = |c: &CellXy| *c == first || doors.contains(c);
+        let mut cells: BTreeSet<CellXy> = self.streets.keys().copied().collect();
+        cells.retain(|c| kept(c) || meets(c));
+        // Along a line from cell to cell, as long as all between them is street.
+        let whole = |a: CellXy, b: CellXy| {
+            let between = (a.1..=b.1).flat_map(|y| (a.0..=b.0).map(move |x| (x, y)));
+            between.into_iter().all(|c| self.streets.contains_key(&c))
+        };
+        let mut joined: BTreeSet<(CellXy, CellXy)> = BTreeSet::new();
+        for a in &cells {
+            let east = cells.iter().filter(|b| b.1 == a.1 && b.0 > a.0);
+            let north = cells.iter().filter(|b| b.0 == a.0 && b.1 > a.1);
+            let next = [
+                lines.on_row(a.1).then(|| east.min()).flatten(),
+                lines.on_column(a.0).then(|| north.min()).flatten(),
+            ];
+            joined.extend(next.into_iter().flatten().map(|b| (*a, *b)));
+        }
+        joined.retain(|(a, b)| whole(*a, *b));
+        loop {
+            let ways = |c: &CellXy| joined.iter().filter(|(a, b)| a == c || b == c).count();
+            let blind = cells.iter().find(|c| !kept(c) && ways(c) < 2).copied();
+            let Some(blind) = blind else { break };
+            cells.remove(&blind);
+            joined.retain(|(a, b)| *a != blind && *b != blind);
+        }
+        let way = |(a, b): &(CellXy, CellXy)| StreetWay {
+            a: *a,
+            b: *b,
+            m: (a.0.abs_diff(b.0) + a.1.abs_diff(b.1)) as f64 * CELL_M,
+            street: true,
+        };
+        let mut ways: Vec<StreetWay> = joined.iter().map(way).collect();
+        let mut apart = cells.clone();
+        let mut start = Some(first);
+        while let Some(from) = start {
+            apart.remove(&from);
+            let mut open = vec![from];
+            while let Some(c) = open.pop() {
+                for (a, b) in joined.iter().filter(|(a, b)| *a == c || *b == c) {
+                    let n = if *a == c { *b } else { *a };
+                    if apart.remove(&n) {
+                        open.push(n);
+                    }
+                }
+            }
+            start = apart.iter().copied().min_by_key(|c| (self.streets[c], *c));
+            ways.extend(start.map(|b| StreetWay {
+                a: first,
+                b,
+                m: f64::from(self.streets[&b]) * CELL_M,
+                street: false,
+            }));
+        }
+        StreetNet { cells, ways }
     }
 
     /// The houses that stand from the beginning, by address.
@@ -320,6 +482,10 @@ mod tests {
     fn where_there_is_no_land_there_is_no_lot() {
         let p = plan(1, |_, _| true);
         assert!(everybody(&p).is_empty() && p.market.is_empty() && p.crossing.is_none());
+        assert_eq!(
+            (p.way_out(), p.streets_to(&BTreeSet::new())),
+            (None, StreetNet::default())
+        );
         let any = Address {
             street: 0,
             house: 1,
@@ -331,8 +497,89 @@ mod tests {
 
     #[test]
     fn the_nearest_water_is_that_of_the_ground() {
-        assert_eq!(plan(1, |_, _| false).water, None);
-        let at = plan(1, |x, _| x < 5).water.expect("the lake");
+        let dry = plan(1, |_, _| false);
+        assert_eq!((dry.water, dry.shore), (None, None));
+        let p = plan(1, |x, _| x < 5);
+        let at = p.water.expect("the lake");
         assert_eq!(at.0, 4);
+        let s = p.shore.expect("the way to it");
+        let off = at.0.abs_diff(s.from.0) + at.1.abs_diff(s.from.1);
+        assert!(p.streets.contains_key(&s.from));
+        assert_eq!(s.m, off as f64 * CELL_M);
+        // What lies farther is not asked for.
+        assert_eq!(p.clone().with_water_at(Some((900.0, 0.0))).shore, p.shore);
+    }
+
+    /// Water beyond the ground is as far as it is: the streets to their end, then over the country.
+    #[test]
+    fn water_beyond_the_ground_is_reached_from_the_end_of_a_street() {
+        for (east, north) in [(900.0, 0.0), (0.0, -1500.0), (-2000.0, 1000.0)] {
+            let p = plan(2, |_, _| false).with_water_at(Some((east, north)));
+            let s = p.shore.expect("the way to it");
+            let (x, y) = s.from;
+            assert!([x, y].iter().any(|c| *c == 0 || *c == GRID - 1), "{s:?}");
+            let all = math::hypot(east, north);
+            let walked = f64::from(p.streets[&s.from]) * CELL_M + s.m;
+            let (cx, cy) = p.crossing.expect("a crossing");
+            let off = |c: usize, mid: usize| (c as f64 - mid as f64) * CELL_M;
+            let straight = math::hypot(east - off(cx, CENTRE.0), north - off(cy, CENTRE.1));
+            assert!(walked >= straight - 1e-6, "{walked} {straight}");
+            assert!(walked < 1.5 * all + 410.0, "{walked} {all}");
+        }
+        assert_eq!(plan(2, |_, _| false).with_water_at(None).shore, None);
+    }
+
+    /// The shortest way between two cells of the net, m.
+    fn far(net: &StreetNet, a: CellXy, b: CellXy) -> Option<f64> {
+        let mut at = BTreeMap::from([(a, 0.0_f64)]);
+        for _ in 0..net.cells.len() {
+            for w in &net.ways {
+                for (p, q) in [(w.a, w.b), (w.b, w.a)] {
+                    if let Some(m) = at.get(&p).map(|m| m + w.m) {
+                        let old = at.entry(q).or_insert(f64::INFINITY);
+                        *old = old.min(m);
+                    }
+                }
+            }
+        }
+        at.get(&b).copied()
+    }
+
+    /// The ways are those of the ground: every door is as far from the crossing as its steps say, and two doors on one
+    /// stretch of street as far apart as they stand, those next to each other one cell.
+    #[test]
+    fn the_ways_between_doors_are_as_long_as_the_ground_between_them() {
+        for (seed, wet) in [(0, 0), (1, 0), (2, 15), (5, 22)] {
+            let p = plan(seed, |x, _| (x == 9 && wet > 0) || x < wet.min(3));
+            let all: Vec<CellXy> = (everybody(&p).iter())
+                .map(|a| p.lot(a).expect("a lot").door)
+                .collect();
+            let some: BTreeSet<CellXy> = all.iter().step_by(7).copied().collect();
+            let net = p.streets_to(&some);
+            assert!(some.is_subset(&net.cells));
+            let first = p.crossing.expect("a crossing");
+            for d in &some {
+                let m = far(&net, first, *d).expect("a way");
+                let steps = f64::from(p.streets[d]) * CELL_M;
+                assert!(m >= steps, "{seed} {d:?}: {m} {steps}");
+                if wet == 0 {
+                    assert_eq!(m, steps, "{seed} {d:?}");
+                }
+            }
+            let line = |a: &CellXy, b: &CellXy| a.1 == b.1 && p.ground.streets.unwrap().on_row(a.1);
+            for a in &some {
+                for b in some.iter().filter(|b| wet == 0 && line(a, b)) {
+                    let m = a.0.abs_diff(b.0) as f64 * CELL_M;
+                    assert_eq!(far(&net, *a, *b), Some(m), "{seed} {a:?} {b:?}");
+                }
+            }
+        }
+        // Nobody needs a street: the crossing alone, and no ways to nowhere but those round a block.
+        let p = plan(1, |_, _| false);
+        let net = p.streets_to(&BTreeSet::new());
+        for c in net.cells.iter().filter(|c| Some(**c) != p.crossing) {
+            let ways = net.ways.iter().filter(|w| w.a == *c || w.b == *c).count();
+            assert!(ways >= 2, "{c:?}");
+        }
     }
 }

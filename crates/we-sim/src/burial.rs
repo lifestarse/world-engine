@@ -504,6 +504,7 @@ pub fn ground_now(
     Some(GroundNow {
         frost_m: frost_m(st, or, site, at).unwrap_or(0.0),
         mud,
+        field_m: crate::homes::field_road_m(st, site),
         ..ground_of(st.sites.get(site)?)
     })
 }
@@ -520,6 +521,7 @@ pub fn ground_of(s: &crate::state::SiteState) -> GroundNow {
         wood: s.ground.contains(&Ground::Wood),
         water: s.ground.contains(&Ground::Water),
         open: true,
+        field_m: crate::homes::FIELD_ROAD_M,
     }
 }
 
@@ -600,6 +602,7 @@ fn spend(
         wood: true,
         water: true,
         open: true,
+        field_m: crate::homes::FIELD_ROAD_M,
     };
     let n = u32::try_from(plan.hands.len() + plan.nameless).unwrap_or(1);
     let met = st

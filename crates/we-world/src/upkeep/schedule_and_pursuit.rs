@@ -6,7 +6,7 @@ use we_sim::oracles::RoadTime;
 impl<S: EventStore> Engine<S> {
     /// Who leaves a non-fight scene by schedule this moment (w3 3.14): a non-lead, able,
     /// awake member whose shift (with the road to work) is due, unless the scene is at his
-    /// workplace. He goes to the street; from the street he goes to his workplace, when there is a way
+    /// workplace. He goes out into the street before it; from a street he goes to his workplace, when there is a way
     /// and its door lets him in. Nobody leaves for a workplace he cannot get to.
     pub(crate) fn schedule_leavers(&self, run: &SceneRun, at: Instant) -> Vec<(ActorId, PlaceId)> {
         let mut out = Vec::new();
@@ -16,7 +16,9 @@ impl<S: EventStore> Engine<S> {
         let Some(g) = self.graphs.get(&run.site) else {
             return out;
         };
-        let from_street = g.street == run.spec.place;
+        let from_street = (g.place(run.spec.place))
+            .is_some_and(|p| p.kind == we_contracts::scales::PlaceKind::Street);
+        let out_of_here = g.way_off(run.spec.place).unwrap_or(g.street);
         let leads: BTreeSet<ActorId> = run
             .spec
             .cast
@@ -84,7 +86,7 @@ impl<S: EventStore> Engine<S> {
             };
             if !from_street {
                 if !closed() {
-                    out.push((a, g.street));
+                    out.push((a, out_of_here));
                 }
                 continue;
             }

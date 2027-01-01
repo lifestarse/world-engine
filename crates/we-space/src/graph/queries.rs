@@ -297,6 +297,38 @@ pub fn nearest_where(
     best.map(|(_, p)| p)
 }
 
+/// \[NEW\] How far the places lie from `from` over open ground, m: light and sight go along the streets and end at the first
+/// house. Empty when `from` is under a roof or no place of the graph. Weights as in `path`.
+pub fn open_ways(g: &PlaceGraph, from: PlaceId, o: &PathOpts) -> BTreeMap<PlaceId, f64> {
+    let open: BTreeSet<PlaceId> = g
+        .places
+        .iter()
+        .filter(|p| !p.is_indoors())
+        .map(|p| p.id)
+        .collect();
+    let mut out = BTreeMap::new();
+    if !open.contains(&from) {
+        return out;
+    }
+    let adj = adjacency(g, o);
+    let mut next = BTreeSet::from([(W(0.0), from)]);
+    while let Some((w, p)) = next.pop_first() {
+        if out.contains_key(&p) {
+            continue;
+        }
+        out.insert(p, w.0);
+        if !open.contains(&p) {
+            continue;
+        }
+        for (q, (len, _)) in adj.get(&p).into_iter().flatten() {
+            if !out.contains_key(q) {
+                next.insert((W(w.0 + len), *q));
+            }
+        }
+    }
+    out
+}
+
 /// The full-label reference search path() replaced (kept to prove the order is unchanged).
 #[cfg(test)]
 pub(crate) fn path_reference(

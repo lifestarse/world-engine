@@ -1820,7 +1820,10 @@ loop:
   streets, and for every place its cell, the side of its door and the house on it. It is refused where `observe` is. A place
   without a cell has `off`, the reason; `unknown` lists what the engine does not know. A place has a handle only when the
   session has one: ask again after an observation that names a new place. The plan (`WorldState.villages`) follows from seed
-  and planet and is not saved; `homes::lay_villages` lays it at genesis and in `load_snapshot`.
+  and planet and is not saved; `homes::lay_villages` lays it at genesis and in `load_snapshot`. `roads` lists the roads
+  between places next to each other, and every walk of the settlement is made of them: `between` (two numbers in `places`,
+  from 0), `kind`, `length_m`; `at_most`: it is no longer than that, and nobody knows how long. The streets are cut at
+  crossings and doors; every stretch is a place of kind "street" with a cell.
 * **Frames between steps.** `motion` tells where the person and those he sees by eye were at `arena.since` and are at
   `arena.until`; the client draws the way between. It is refused where `observe` is, gives no new handles and logs
   nothing, also at a decision point. Outside a scene there are no points: only the place, the posture and who walks. Of his
@@ -2143,6 +2146,7 @@ protocol number (`format` of `hello`) is 2.
     "streets":[{"number":0,"eastward":true,"line":9}],"crossing":[19,21],"market":[[20,22],...],"water":null},
     "places":[{"kind":"room","address":{"street":0,"house":73,"flat":null},"cell":[36,10],"door":"south",
       "outside":{"width_m":4.08,"depth_m":4.08,"storeys":1,"eaves_m":1.9,"ridge_m":3.08},"walls":{...},"roof":{...},"windows":{...}}],
+    "roads":[{"between":[0,1],"kind":"street","length_m":21.2},{"between":[14,2],"kind":"door","length_m":10.0}],
     "unknown":["..."]}}   (rows go from the south to the north, cells from the west to the east)
 god-only (need --god): "inspect" (same selectors as the CLI), "events" {since, kind}, "subscribe" {kinds}, "watch" {site}
 <- {"id":13,"ok":false,"error":{"code":"not_attached","detail":"..."}}

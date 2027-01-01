@@ -5,7 +5,7 @@
 //! from the body, the ground, the tool and the hands (`we_acts_material::grave`). What becomes of the matter afterwards
 //! is of the laws alone.
 use crate::engine::Engine;
-use crate::places::{mean_distance_m, FIELD_M2, FIELD_ROAD_M};
+use crate::places::{mean_distance_m, FIELD_M2};
 use we_acts_material::elements::ElFacts;
 use we_acts_material::grave;
 use we_acts_social::paf::{self, Believes, Customs};
@@ -113,8 +113,8 @@ pub(crate) fn customs_at(st: &WorldState, or: &WorldOracles, site: SiteId) -> Op
 fn by_the_ground(ways: &mut [String], s: &SiteState) {
     let ground = we_sim::burial::ground_of(s);
     let over = Over {
-        body_m: FIELD_ROAD_M,
-        wood_m: Some(FIELD_ROAD_M),
+        body_m: ground.field_m,
+        wood_m: Some(ground.field_m),
     };
     let work = |m: &String| {
         let need = need_over(way_of(m)?, GROWN_KG, &ground, DIGGER, BEARERS, over);
@@ -215,8 +215,8 @@ impl RiteOracle for Rites {
         hands: u32,
     ) -> Result<RiteNeed, &'static str> {
         let over = Over {
-            body_m: FIELD_ROAD_M,
-            wood_m: Some(FIELD_ROAD_M),
+            body_m: ground.field_m,
+            wood_m: Some(ground.field_m),
         };
         need_over(way, body.kg(), ground, tool, hands, over)
     }
@@ -244,6 +244,7 @@ impl<S: EventStore> Engine<S> {
             wood: false,
             water: false,
             open: false,
+            field_m: we_sim::homes::FIELD_ROAD_M,
         };
         let found = self
             .graphs
@@ -256,6 +257,7 @@ impl<S: EventStore> Engine<S> {
         if let Some(around) = we_sim::burial::ground_now(&self.st, &self.or, site, at) {
             out.stones = around.stones;
             out.wood = around.wood;
+            out.field_m = around.field_m;
             if open {
                 (out.frost_m, out.mud) = (around.frost_m, around.mud);
             }

@@ -367,8 +367,10 @@ impl<S: EventStore> Engine<S> {
 pub(super) fn open_site(st: &we_sim::WorldState, place: PlaceId) -> Option<SiteId> {
     let keys: Vec<String> = crate::places::open_keys().collect();
     st.sites.keys().find(|s| {
-        keys.iter()
-            .any(|k| crate::places::place_id(st.seed, *s, k) == place)
+        we_sim::homes::stretch_at(st, *s, place).is_some()
+            || keys
+                .iter()
+                .any(|k| crate::places::place_id(st.seed, *s, k) == place)
     })
 }
 

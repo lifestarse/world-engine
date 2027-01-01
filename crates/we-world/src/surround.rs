@@ -219,86 +219,9 @@ pub fn water_temp_of(rows: &[(WeatherHour, f64)], depth_m: f64) -> Result<WaterT
     Ok(s)
 }
 
-/// Squared chord between two points on the unit sphere (w3 3.16 nearest wet sample).
-pub fn chord2(a: (f64, f64), b: (f64, f64)) -> f64 {
-    let xyz = |(lat, lon): (f64, f64)| {
-        let (la, lo) = (lat.to_radians(), lon.to_radians());
-        use we_core::math::{cos, sin};
-        (cos(la) * cos(lo), cos(la) * sin(lo), sin(la))
-    };
-    let (p, q) = (xyz(a), xyz(b));
-    let sq = |x: f64| x * x;
-    sq(p.0 - q.0) + sq(p.1 - q.1) + sq(p.2 - q.2)
-}
-
-/// Street grid of the nearest-water search: 5 x 5 points 100 m apart (\[NEW\] \[unverified\]: the
-/// scale at which a water place enters the place graph of a settlement).
-pub const STREET_GRID: (usize, f64) = (5, 100.0);
-/// District grid: 5 x 5 points 1 km apart (w3 3.16: the district grid is 5x5; spacing \[unverified\]).
-pub const DISTRICT_GRID: (usize, f64) = (5, 1000.0);
-/// Metres per degree of latitude on a sphere of `radius_m`.
-fn m_per_deg(radius_m: f64) -> f64 {
-    radius_m * std::f64::consts::PI / 180.0
-}
-
-/// Points of a grid around (lat, lon) in grid order (row-major, south-west first).
-pub fn grid_points(lat: f64, lon: f64, grid: (usize, f64), radius_m: f64) -> Vec<(f64, f64)> {
-    let (n, step) = grid;
-    let half = (n as f64 - 1.0) / 2.0;
-    let dlat = step / m_per_deg(radius_m);
-    let dlon = dlat / we_core::math::cos(lat.to_radians()).abs().max(1e-6);
-    let mut out = Vec::with_capacity(n * n);
-    for i in 0..n {
-        for j in 0..n {
-            let la = (lat + (i as f64 - half) * dlat).clamp(-90.0, 90.0);
-            let lo = lon + (j as f64 - half) * dlon;
-            out.push((la, lo));
-        }
-    }
-    out
-}
-
-/// Picks the nearest wet sample of a grid (squared chord, ties -> first in grid order).
-pub fn nearest_wet(
-    at: (f64, f64),
-    points: &[(f64, f64)],
-    wet: &dyn Fn(f64, f64) -> Option<Hydro>,
-) -> Option<Hydro> {
-    let mut best: Option<(f64, Hydro)> = None;
-    for p in points {
-        if let Some(h) = wet(p.0, p.1) {
-            let d = chord2(at, *p);
-            if best.as_ref().is_none_or(|(b, _)| d < *b) {
-                best = Some((d, h));
-            }
-        }
-    }
-    best.map(|b| b.1)
-}
-
-/// Hydrology of a water place (w3 3.16 `hydro_of`): the planet sample at the point when wet,
-/// else the nearest wet sample of the street grid, then of the district grid, then the river within a walk; None -> gap
-/// `water.hydro`.
+/// Hydrology of a water place (w3 3.16 `hydro_of`): that of the nearest water; None -> gap `water.hydro`.
 pub fn hydro_of(planet: &we_planet::Planet, lat: f64, lon: f64) -> Option<Hydro> {
-    let wet = |la: f64, lo: f64| {
-        let h = Hydro::from_sample(&planet.sample(la, lo));
-        h.kind.is_some().then_some(h)
-    };
-    if let Some(h) = wet(lat, lon) {
-        return Some(h);
-    }
-    let r = planet.body.radius_km * 1000.0;
-    for g in [STREET_GRID, DISTRICT_GRID] {
-        if let Some(h) = nearest_wet((lat, lon), &grid_points(lat, lon, g, r), &wet) {
-            return Some(h);
-        }
-    }
-    // The river itself, narrower than the grids: people of a town over its floods walk down to it.
-    let n = planet.river_beside(lat, lon)?;
-    let walk = n.dist_km - n.width_m / 2000.0;
-    (walk <= we_society::geo::DAILY_WALK_KM)
-        .then(|| wet(n.lat, n.lon))
-        .flatten()
+    we_sim::waterside::water_near(planet, lat, lon).map(|w| w.hydro)
 }
 
 /// The water at a water place (w3 3.16 `with_temp`): depth and flow of the hydrology, the
@@ -720,31 +643,5 @@ mod tests {
                 "the deeper water stays"
             );
         }
-    }
-
-    #[test]
-    fn nearest_wet_prefers_the_closest_then_grid_order() {
-        let pts = grid_points(10.0, 20.0, STREET_GRID, 6.371e6);
-        assert_eq!(pts.len(), 25);
-        let wet_far = pts[0];
-        let wet_near = pts[7];
-        let lake = |d: f64| Hydro {
-            kind: Some(we_environ::water::WaterKind::Lake),
-            lake_depth_m: Some(d),
-            ..Hydro::default()
-        };
-        let f = |la: f64, lo: f64| {
-            if (la, lo) == wet_far {
-                Some(lake(1.0))
-            } else if (la, lo) == wet_near {
-                Some(lake(2.0))
-            } else {
-                None
-            }
-        };
-        let h = nearest_wet((10.0, 20.0), &pts, &f).unwrap();
-        assert_eq!(h.lake_depth_m, Some(2.0));
-        assert!(nearest_wet((10.0, 20.0), &pts, &|_, _| None).is_none());
-        assert!(chord2((0.0, 0.0), (0.0, 0.0)).abs() < 1e-15);
     }
 }

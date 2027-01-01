@@ -355,7 +355,7 @@ impl<S: EventStore> Engine<S> {
             let herders = Herders {
                 range: wild,
                 yard: &yard,
-                road_m: crate::places::FIELD_ROAD_M,
+                road_m: we_sim::homes::field_road_m(&self.st, site),
                 sp: &sp,
                 of,
                 seconds: (hands * HERDER_S).min(self.herd_asks_s(site)),

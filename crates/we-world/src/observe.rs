@@ -824,6 +824,31 @@ impl<S: EventStore> Engine<S> {
         })
     }
 
+    /// \[NEW\] Where somebody may set out for from `here`, in the order of `ways_out`. Who stands in a street sees the village
+    /// before him: he sets out for any place of it, and the next stretch of street, which is no end in itself, comes last.
+    fn roads_out(&self, pid: PersonId, g: &SiteGraph, here: PlaceId) -> Vec<PlaceId> {
+        use we_contracts::scales::PlaceKind;
+        let street = |p: PlaceId| g.place(p).is_some_and(|x| x.kind == PlaceKind::Street);
+        let next = self.ways_out(pid, g, here);
+        if !street(here) {
+            return next;
+        }
+        let own = [
+            g.home_of.get(&pid).copied(),
+            g.work_of.get(&pid).copied(),
+            self.came_from(pid, here),
+        ];
+        let all = g.graph.places.iter().map(|p| p.id);
+        let all = own.into_iter().flatten().chain(all.filter(|p| !street(*p)));
+        let mut out: Vec<PlaceId> = Vec::new();
+        for to in all.chain(next) {
+            if to != here && g.place(to).is_some() && !out.contains(&to) {
+                out.push(to);
+            }
+        }
+        out
+    }
+
     /// \[NEW\] The places next to `here` in the order the menu offers them: his home, his workplace, the
     /// place he came from, then the others as the graph has them.
     fn ways_out(&self, pid: PersonId, g: &SiteGraph, here: PlaceId) -> Vec<PlaceId> {

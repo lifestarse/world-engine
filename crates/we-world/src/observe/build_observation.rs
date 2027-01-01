@@ -403,8 +403,8 @@ impl<S: EventStore> Engine<S> {
         })
     }
 
-    /// The places on fire by the ledger of hazards that a person sees from `here`: his own, and in the open those next
-    /// to it. A flame is seen in the dark.
+    /// The places on fire by the ledger of hazards that a person sees from `here`: his own, and in the open those along the
+    /// streets. A flame is seen in the dark.
     fn burning_places(
         &self,
         s: &mut Session,
@@ -417,21 +417,23 @@ impl<S: EventStore> Engine<S> {
             return Vec::new();
         };
         let now = x.ledger_minute(self.st.epoch, self.st.now);
-        let mut near = vec![here];
-        if !g.indoors(here) {
-            near.extend(g.neighbours(here).into_iter().map(|(p, _)| p));
+        if x.hazards.burning.is_empty() {
+            return Vec::new();
         }
+        let mut near = we_space::graph::open_ways(&g.graph, here, &Default::default());
+        near.insert(here, 0.0);
         let mut out: Vec<SeenEntity> = Vec::new();
-        for place in near {
+        for (place, way_m) in near {
             let burns = x.hazards.burning.get(&place);
             if !burns.is_some_and(|b| b.burning_at(now)) {
                 continue;
             }
-            // He stands before it as far as the place is wide.
+            // He stands before it as far as the place is wide, or as it is away.
             let wide = g
                 .place(place)
                 .and_then(|p| p.area_m2)
-                .map_or(ROOM_HIGH_M, |a| a.max(1.0).sqrt());
+                .map_or(ROOM_HIGH_M, |a| a.max(1.0).sqrt())
+                .max(way_m);
             let level = we_perception::senses::light::sight_level(
                 wide,
                 ROOM_HIGH_M,
@@ -1225,7 +1227,7 @@ impl<S: EventStore> Engine<S> {
                     let free = !we_sim::law::in_custody(&self.st, pid)
                         && we_sim::marks::held_fast(&self.st, pid, self.st.now).is_none();
                     if free {
-                        for to in self.ways_out(pid, g, here) {
+                        for to in self.roads_out(pid, g, here) {
                             // The door he cannot open is no way out.
                             if self.or.barred(&self.st, pid, here, to) {
                                 continue;

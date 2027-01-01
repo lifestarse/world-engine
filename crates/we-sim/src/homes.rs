@@ -15,12 +15,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use we_contracts::scales::PlaceKind;
 use we_contracts::space::Address;
-use we_core::id::{PersonId, SiteId, WorldSeed};
+use we_core::id::{PersonId, PlaceId, SiteId, WorldSeed};
 use we_core::rng::Stream;
 use we_core::time::LocalDay;
+use we_environ::consts::{CELL_M, GRID};
 use we_environ::terrain::{read_ground, TerrainPoint};
 use we_hazards::local::DISPLACE_LEVEL;
 use we_mind::mind::occupations::{occupation, Workplace, OCCUPATIONS};
+use we_space::graph::CellXy;
 use we_space::plots::SettlementPlan;
 
 /// Largest house number on a street of the town (w1 3.18.1 `HOUSE_MAX`).
@@ -29,6 +31,23 @@ pub const HOUSE_MAX: u64 = 120;
 pub const FLAT_MAX: u64 = 80;
 /// Streets of the town part used for hashing \[NEW\] \[unverified\].
 pub const STREETS: u64 = 40;
+
+/// The field of a settlement, m2 (one hectare) \[unverified\].
+pub const FIELD_M2: f64 = 10_000.0;
+/// From the middle of a village to the middle of its field where no plan of it is at hand, m: half the ground a village has,
+/// then half the field.
+pub const FIELD_ROAD_M: f64 = (GRID / 2) as f64 * CELL_M + 0.5 * (CELL_M + 100.0);
+
+/// \[NEW\] From the last cell of a street over the edge of the built ground to the middle of a piece of land of this size, m.
+pub fn into_the_country_m(m2: f64) -> f64 {
+    0.5 * (CELL_M + m2.sqrt())
+}
+
+/// \[NEW\] The way from the crossing of a settlement to its field, m: so far its dead, its dung and its hay are carried.
+pub fn field_road_m(st: &WorldState, site: SiteId) -> f64 {
+    let out = st.villages.get(&site).and_then(|v| v.way_out());
+    out.map_or(FIELD_ROAD_M, |(_, m)| m + into_the_country_m(FIELD_M2))
+}
 
 /// The plans of the villages by settlement.
 pub type Villages = BTreeMap<SiteId, Arc<SettlementPlan>>;
@@ -63,6 +82,17 @@ pub fn work_key(occ: &str) -> String {
     format!("work.{occ}")
 }
 
+/// \[NEW\] The key of a stretch of street in the country, by its cell on the plan of the village. Where the village begins,
+/// at the crossing, it is the one street every settlement has.
+pub fn stretch_key((x, y): CellXy) -> String {
+    format!("street.{x}.{y}")
+}
+
+/// \[NEW\] The cell of the village of `site` a stretch of its streets is; None = the place is none.
+pub fn stretch_at(st: &WorldState, site: SiteId, place: PlaceId) -> Option<CellXy> {
+    st.villages.get(&site)?.stretch(place)
+}
+
 /// \[NEW\] The village around the point of a settlement: as many people as one quarter counts (`village::QUARTER`), on the
 /// ground of the planet there. The settlement counts thousands or millions; those who are followed live in this one village
 /// of its country. None = the planet does not know its own ground there. Without a planet the ground is the bare plain the
@@ -90,7 +120,20 @@ fn village(
         .collect();
     works.push(crate::law::GUARD_KEY.to_string());
     let works: Vec<&str> = works.iter().map(String::as_str).collect();
-    (ground.real || planet.is_none()).then(|| SettlementPlan::on(ground, &works, rng, s.id))
+    (ground.real || planet.is_none()).then(|| {
+        let plan = SettlementPlan::on(ground, &works, rng, s.id);
+        // The planet is asked for the water only where the ground itself has none.
+        let far = planet.filter(|_| plan.shore.is_none());
+        let far = far.and_then(|p| crate::waterside::shore_near(p, s.lat, s.lon));
+        let first = plan.crossing;
+        plan.with_water_at(far).with_names(|c| {
+            if Some(c) == first {
+                crate::hazards::place_id(seed, s.id, "street")
+            } else {
+                crate::hazards::place_id(seed, s.id, &stretch_key(c))
+            }
+        })
+    })
 }
 
 /// \[NEW\] Lays out the villages of the settlements that have none yet. To be called wherever settlements come into a

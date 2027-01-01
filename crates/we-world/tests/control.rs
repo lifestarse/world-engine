@@ -8,7 +8,7 @@ use we_contracts::control::{
     Speech, TickMode,
 };
 use we_contracts::perception::SpeechText;
-use we_contracts::scales::{MoveClass, SpeechAct, Volume};
+use we_contracts::scales::{MoveClass, PlaceKind, SpeechAct, Volume};
 use we_core::time::Span;
 use we_world::{AttachError, BodyFilter, ControlError, ControlMode, StopReason, WorldEvent};
 
@@ -216,18 +216,29 @@ fn speech_reaches_the_people_at_the_same_place() {
             .unwrap()
     };
     if place(&e, a) != place(&e, b) {
-        // Both walk to the street.
-        for c in [ca, cb] {
-            let obs = e.observe(c).unwrap();
-            let go = obs
-                .menu
-                .iter()
-                .find(|m| m.class == MoveClass::Leave)
-                .unwrap()
-                .id;
-            e.submit(c, Intent::pick(go)).unwrap();
+        // Each walks out of his house and then to the market.
+        let market = |e: &we_world::Engine<_>, c| {
+            let map = e.map(c).unwrap();
+            let on = |p: &we_world::observe::map::MapPlace| p.kind == Some(PlaceKind::Market);
+            map.places.iter().find(|p| on(p)).unwrap().place
+        };
+        for to_market in [false, true] {
+            for c in [ca, cb] {
+                let obs = e.observe(c).unwrap();
+                let to = market(&e, c);
+                let row = |m: &&we_contracts::control::MenuItem| {
+                    m.class == MoveClass::Leave && (!to_market || (to.is_some() && m.target == to))
+                };
+                let go = obs.menu.iter().find(row).unwrap().id;
+                e.submit(c, Intent::pick(go)).unwrap();
+            }
+            for _ in 0..60 {
+                if e.waiting().len() == 2 {
+                    break;
+                }
+                e.run_until_decision(Span::hours(1)).unwrap();
+            }
         }
-        e.run_until_decision(Span::hours(1)).unwrap();
     }
     assert_eq!(place(&e, a), place(&e, b));
     let mut say = Intent::wait();

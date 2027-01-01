@@ -359,6 +359,7 @@ impl<S: EventStore> Engine<S> {
                     }
                 }
                 let yard = TargetRef::Place(self.st.yard(site));
+                let road_m = we_sim::homes::field_road_m(&self.st, site);
                 let grain = self.with_land(|x| {
                     let plot = x.plots.get_mut(&key)?;
                     let food = plot.row.as_ref().map(|c| c.good.clone());
@@ -367,7 +368,7 @@ impl<S: EventStore> Engine<S> {
                     let (kg, left) = land::work_plot(plot, seconds, sow, day);
                     let reaped = stood && plot.crop.is_none();
                     // The hours the crop did not ask for bring it the dung of the yards.
-                    let left = land::carry_dung(x, &yard, &key, left, crate::places::FIELD_ROAD_M);
+                    let left = land::carry_dung(x, &yard, &key, left, road_m);
                     Some((food, kg, left, reaped))
                 });
                 let Some(Some((food, kg, left, reaped))) = grain else {

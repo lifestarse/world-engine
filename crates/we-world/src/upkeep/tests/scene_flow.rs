@@ -401,10 +401,10 @@ pub(super) fn a_second_leaves_when_his_shift_is_due() {
     .unwrap();
     e.st.people.get_mut(p[1]).unwrap().econ.job = Some(job.clone());
     let leave = e.schedule_leavers(&e.scenes[&id], at);
-    let street = e.graphs[&e.scenes[&id].site].street;
-    if e.scenes[&id].spec.place != street {
-        assert_eq!(leave, vec![(ActorId::Person(p[1]), street)]);
-    }
+    // The street before the house.
+    let street = e.graphs[&e.scenes[&id].site].way_off(e.scenes[&id].spec.place);
+    let street = street.expect("a street");
+    assert_eq!(leave, vec![(ActorId::Person(p[1]), street)]);
     // On the street he goes on to his workplace, when there is one of the graph and a way to it.
     let site = e.scenes[&id].site;
     let work = e.graphs[&site]

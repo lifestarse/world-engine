@@ -1151,10 +1151,13 @@ fn a_walk_takes_the_length_of_the_way_at_the_speed_of_the_walker() {
     let (mut e, _, who, street) = with_nothing_at(122, "street");
     let site = e.st.people.get(who).unwrap().core.site;
     let (home, field) = (e.graphs[&site].home_of[&who], e.graphs[&site].keys["field"]);
-    let road = crate::places::FIELD_ROAD_M;
+    let road = we_sim::homes::field_road_m(&e.st, site);
     assert_eq!(e.walk_s(site, street, field, Some(1.5)), Ok(road / 1.5));
-    // Through the door of the house first.
-    assert_eq!(e.walk_s(site, home, field, Some(1.0)), Ok(road + 10.0));
+    // From the house by its own way, its door first.
+    let own = we_space::route::route(&e.graphs[&site].graph, home, field, &Default::default());
+    let own = own.metres.expect("a way");
+    assert!(own >= 10.0 + 55.0, "{own}");
+    assert_eq!(e.walk_s(site, home, field, Some(1.0)), Ok(own));
     assert_eq!(e.walk_s(site, street, street, Some(1.0)), Ok(0.0));
     assert!(
         e.walk_s(site, street, PlaceId(u64::MAX), Some(1.0))

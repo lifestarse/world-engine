@@ -2,7 +2,6 @@
 //! hay is made for the lean part of the year. Milk and eggs pay the work in them on the stall, and what is above that belongs to
 //! those who hold the herd (`we_sim::holdings`); the wool comes into the store. Herders with few beasts tame more.
 use crate::engine::Engine;
-use crate::places::FIELD_ROAD_M;
 use we_acts_material::land;
 use we_contracts::actions::TargetRef;
 use we_contracts::keys::SpecKey;
@@ -63,7 +62,8 @@ impl<S: EventStore> Engine<S> {
                 // Nobody keeps more beasts than feed the people.
                 let feeds_all_s = self.herd_asks_s(site);
                 let care = given.min(feeds_all_s * days);
-                let kept = self.with_land(|x| land::keep_herd(x, &yard, care, FIELD_ROAD_M));
+                let road_m = we_sim::homes::field_road_m(&self.st, site);
+                let kept = self.with_land(|x| land::keep_herd(x, &yard, care, road_m));
                 let Some(mut kept) = kept.filter(|_| given > 0.0) else {
                     continue;
                 };

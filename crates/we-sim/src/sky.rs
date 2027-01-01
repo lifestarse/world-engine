@@ -139,13 +139,22 @@ fn flames_at(st: &WorldState, or: &WorldOracles, site: SiteId, here: PlaceId, at
         };
         flames.extend(burns(here).map(|cd| (half(here), cd)));
         if !indoors(here) {
-            for l in &g.links {
-                let Some(n) = l.other(here) else { continue };
-                let d = l.length_m.unwrap_or_else(|| half(here) + half(n));
-                flames.extend(burns(n).map(|cd| (d, cd)));
-                if !indoors(n) {
-                    flames.extend(crate::fires::flame_cd(st, n).map(|cd| (d, cd)));
-                }
+            // What burns in the open, or burns down, is seen along the streets. Hardly ever anything does.
+            let fires: Vec<(PlaceId, f64)> = (g.places.iter().map(|p| p.id))
+                .filter(|n| *n != here)
+                .flat_map(|n| {
+                    let open = (!indoors(n)).then(|| crate::fires::flame_cd(st, n));
+                    let cd = burns(n).into_iter().chain(open.flatten());
+                    cd.map(move |cd| (n, cd))
+                })
+                .collect();
+            if !fires.is_empty() {
+                let ways = we_space::graph::open_ways(g, here, &Default::default());
+                flames.extend(
+                    fires
+                        .iter()
+                        .filter_map(|(n, cd)| Some((*ways.get(n)?, *cd))),
+                );
             }
         }
     }

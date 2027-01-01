@@ -1141,8 +1141,8 @@ fn a_prisoner_does_not_walk_out() {
     let (mut e, head) = world();
     let c = e.attach(head, ControlMode::External).expect("attach");
     let now = e.now();
-    let to = home_graph(&e, head).street;
     let home = home_graph(&e, head).home_of[&head];
+    let to = home_graph(&e, head).way_off(home).expect("a street");
     assert!(crate::engine::put(&mut e.st, ActorId::Person(head), home));
     e.st.society
         .captives
@@ -2228,7 +2228,8 @@ fn a_shout_is_heard_in_the_street() {
     let (mut e, head) = world();
     let other = others(&e, head)[0];
     let g = home_graph(&e, head);
-    let (home, street) = (g.home_of[&head], g.street);
+    let home = g.home_of[&head];
+    let street = g.way_off(home).expect("a street");
     let door = g
         .graph
         .links

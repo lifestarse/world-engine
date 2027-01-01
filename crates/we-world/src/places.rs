@@ -9,7 +9,8 @@
 //! place carries its natural key in `Place.key` and no display name (DECISIONS 61); a dwelling carries the
 //! typed address of its residents. we-sim reads the graph through `WorldOracles::place_graph`.
 //!
-//! Layout: one street; one dwelling per address behind a door; one workplace per occupation, in the
+//! Layout: the streets of the village, cut where two cross and where a door opens (`SettlementPlan::streets_to`), the crossing in
+//! the middle being the place "street" every settlement has; one dwelling per address behind a door; one workplace per occupation, in the
 //! open where the occupation is practised outdoors (`work_kind`, DECISIONS 63), where also works whoever
 //! has a job there under another occupation (DECISIONS 67); a market; a water place when the site
 //! record says there is open water, and the bank of who works on it beside it; the field of the settlement, where land
@@ -17,9 +18,14 @@
 //! workplace of who is away from the settlement stand empty until he comes back.
 //! Areas are per-capita floor norms marked \[unverified\].
 //!
-//! Cells: where a dwelling, a workplace under a roof, the market and the water are, the plan of the village says
-//! (`we_sim::homes::village_of`). The street, the fields, the woods and the bank have no cell of their own, a flat neither: the
+//! Cells: where a stretch of street, a dwelling, a workplace under a roof, the market and the water are, the plan of the village
+//! says (`we_sim::homes::village_of`). The fields, the woods and the bank have no cell of their own, a flat neither: the
 //! town has no plan.
+//!
+//! Lengths: those of the plan, from the middle of a cell to the middle of the next. The fields and the woods lie where the
+//! streets run out of the built ground, half their own side beyond it. The way to the water is the one on the ground, or to
+//! the nearest water of the planet; where nobody knows it, `WATER_WITHIN_M`. A house without a lot, a flat of the town too,
+//! has its door at the crossing.
 //!
 //! Doors: every dwelling and every workplace under a roof has one (`we_sim::marks::door_of`), and who lives or works
 //! there holds its key. The state in the graph is the untouched one; the present state is that of the world
@@ -30,9 +36,11 @@ use we_contracts::keys::{ExitId, PropKey};
 use we_contracts::scales::{DoorKind, Light, LinkKind, PlaceKind, PlaceMedium};
 use we_contracts::space::{Address, Door, Link, Place, PlaceGraph};
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
+use we_environ::consts::CELL_M;
 use we_mind::mind::occupations::OCCUPATIONS;
 use we_mind::person::work::Job;
 use we_sim::hazards::{dwelling_key, home_place_id};
+use we_sim::homes::into_the_country_m;
 use we_sim::WorldState;
 use we_space::graph::CellXy;
 use we_space::plots::{Lot, SettlementPlan};
@@ -41,22 +49,22 @@ use we_space::plots::{Lot, SettlementPlan};
 /// derives the place of a dwelling that is not in the graph yet (`we_sim::hazards::home_place_id`).
 pub use we_sim::hazards::place_id;
 /// Where an occupation is practised: the plan of the village gives its lots by the same rule.
-pub use we_sim::homes::{work_key, work_kind};
+pub use we_sim::homes::{stretch_key, work_key, work_kind, FIELD_M2, FIELD_ROAD_M};
 
 /// Floor area per resident of a dwelling and the least of it: what heats a home reckons with the same.
 pub use we_sim::fires::{HOME_M2_PER_HEAD, HOME_MIN_M2};
 /// Workshop floor, m2 \[unverified\].
 pub const WORK_M2: f64 = 60.0;
-/// Street segment in front of the houses, m2 (30 m x 30 m) \[unverified\].
+/// The ground about somebody who stands in a street, m2 (30 m x 30 m) \[unverified\]: that of two stretches near each other is
+/// partly the same.
 pub const STREET_M2: f64 = 900.0;
 /// Market square, m2 \[unverified\].
 pub const MARKET_M2: f64 = 400.0;
 /// Water place (bank and shallows), m2 \[unverified\].
 pub const WATER_M2: f64 = 400.0;
-/// The field of a settlement, m2 (one hectare) \[unverified\].
-pub const FIELD_M2: f64 = 10_000.0;
-/// Road from the street to the field, m \[unverified\].
-pub const FIELD_ROAD_M: f64 = 300.0;
+/// A settlement has open water when some lies within a day's walk of it (`we_society::geo::ground_at`). Where no plan and no
+/// planet says how far, its people are taken to walk as far as that, m: no less is known, and water for nothing is not.
+pub const WATER_WITHIN_M: f64 = we_society::geo::DAILY_WALK_KM * 1000.0;
 /// From the bank or the boat of who works on the water to the open water, m \[unverified\].
 pub const PIER_WATER_M: f64 = 5.0;
 
@@ -112,6 +120,20 @@ fn place(
 /// The lot a dwelling or a workplace under a roof has on the plan of its village; None = it has none.
 pub fn lot_of<'a>(v: &'a SettlementPlan, key: &str, address: Option<&Address>) -> Option<&'a Lot> {
     address.map_or_else(|| v.work(key), |a| v.lot(a))
+}
+
+/// From the crossing to the middle of the market beside it, m: two cells by two at its corner. Where water leaves no room for
+/// one, people trade on the crossing itself.
+fn market_m(v: Option<&SettlementPlan>) -> f64 {
+    let Some((v, (x, y))) = v.and_then(|v| Some((v, v.crossing?))) else {
+        return we_core::math::hypot(1.5 * CELL_M, 1.5 * CELL_M);
+    };
+    let n = v.market.len().max(1) as f64;
+    let mean = |own: usize, of: fn(&CellXy) -> usize| {
+        let off = v.market.iter().map(|c| of(c) as f64 - own as f64);
+        off.sum::<f64>() / n * CELL_M
+    };
+    we_core::math::hypot(mean(x, |c| c.0), mean(y, |c| c.1))
 }
 
 /// The occupation behind every workplace `site` can have: those of the table and those its people have.
@@ -178,6 +200,7 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
         match p.kind {
             PlaceKind::Market => v.market.first().copied(),
             PlaceKind::Water => v.water,
+            PlaceKind::Street => v.stretch(p.id),
             _ => lot_of(v, &p.key, p.address.as_ref()).map(|l| l.cell),
         }
     };
@@ -187,6 +210,23 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
         places.push(p);
     };
     let street = place_id(seed, site, "street");
+    // The cells of the streets somebody needs, and the place each of them is.
+    let mut doors_at: BTreeSet<CellXy> = BTreeSet::new();
+    let crossing = village.as_ref().and_then(|v| v.crossing);
+    let mut stretch = |cell: Option<CellXy>| match cell {
+        Some(c) if cell != crossing => {
+            doors_at.insert(c);
+            place_id(seed, site, &stretch_key(c))
+        }
+        _ => street,
+    };
+    let way_out = village.as_ref().and_then(|v| v.way_out()).map(|(c, _)| c);
+    // No plan: the whole way out of the village is still to be walked.
+    let to_edge =
+        [FIELD_ROAD_M - into_the_country_m(FIELD_M2), 0.0][usize::from(way_out.is_some())];
+    let beyond = |m2: f64| Some(to_edge + into_the_country_m(m2));
+    let shore = village.as_ref().and_then(|v| v.shore);
+    let shore_m = Some(shore.map_or(WATER_WITHIN_M, |s| s.m));
     add(
         &mut places,
         place(
@@ -216,7 +256,7 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
         a: street,
         b: market,
         kind: LinkKind::Street,
-        length_m: Some(60.0),
+        length_m: Some(market_m(village.as_deref())),
         door_id: None,
     });
     let open_water = water.then(|| place_id(seed, site, "water"));
@@ -234,10 +274,10 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
             ),
         );
         links.push(Link {
-            a: street,
+            a: stretch(shore.map(|s| s.from)),
             b: w,
             kind: LinkKind::Water,
-            length_m: Some(120.0),
+            length_m: shore_m,
             door_id: None,
         });
     }
@@ -333,12 +373,13 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
             tag("home"),
         );
         p.address = *addr;
+        let lot = (village.as_ref()).and_then(|v| lot_of(v, &key, addr.as_ref()));
         add(&mut places, p);
         links.push(Link {
-            a: street,
+            a: stretch(lot.map(|l| l.door)),
             b: id,
             kind: LinkKind::Door,
-            length_m: Some(10.0),
+            length_m: Some(CELL_M),
             door_id: Some(door_to(id, who)),
         });
         for pid in who {
@@ -350,11 +391,17 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
         let id = place_id(seed, site, &key);
         let kind = work_kind(occ);
         // Open ground is as large as the public place of its sort, and no door leads to it.
-        let (area, way) = match kind {
-            PlaceKind::Field | PlaceKind::Forest => (FIELD_M2, LinkKind::Road),
-            PlaceKind::Pier => (WATER_M2, LinkKind::Road),
-            PlaceKind::Street => (STREET_M2, LinkKind::Road),
-            _ => (WORK_M2, LinkKind::Door),
+        let (area, way, from, length_m) = match kind {
+            PlaceKind::Field | PlaceKind::Forest => {
+                (FIELD_M2, LinkKind::Road, way_out, beyond(FIELD_M2))
+            }
+            PlaceKind::Pier => (WATER_M2, LinkKind::Road, shore.map(|s| s.from), shore_m),
+            PlaceKind::Street => (STREET_M2, LinkKind::Road, way_out, beyond(STREET_M2)),
+            _ => {
+                let lot = village.as_ref().and_then(|v| lot_of(v, &key, None));
+                let door = lot.map(|l| l.door);
+                (WORK_M2, LinkKind::Door, door, Some(CELL_M))
+            }
         };
         add(
             &mut places,
@@ -369,10 +416,10 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
             ),
         );
         links.push(Link {
-            a: street,
+            a: stretch(from),
             b: id,
             kind: way,
-            length_m: Some(40.0),
+            length_m,
             door_id: (way == LinkKind::Door).then(|| door_to(id, who)),
         });
         for pid in who {
@@ -395,10 +442,10 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
         ),
     );
     links.push(Link {
-        a: street,
+        a: stretch(way_out),
         b: field,
         kind: LinkKind::Road,
-        length_m: Some(FIELD_ROAD_M),
+        length_m: beyond(FIELD_M2),
         door_id: None,
     });
     // Who works on the water stands beside it.
@@ -427,13 +474,51 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
             tag("guard"),
         ),
     );
+    let lot = (village.as_ref()).and_then(|v| v.work(we_sim::law::GUARD_KEY));
     links.push(Link {
-        a: street,
+        a: stretch(lot.map(|l| l.door)),
         b: guard,
         kind: LinkKind::Door,
-        length_m: Some(40.0),
+        length_m: Some(CELL_M),
         door_id: None,
     });
+    // The streets, last of all: as far as the doors need them, and where somebody stands or something lies.
+    if let Some(v) = &village {
+        let lie = laid.iter().copied();
+        let stand = st.whereabouts.rows().flat_map(|w| {
+            let bound = w.transit.as_ref().map(|t| t.to);
+            [Some(w.place), bound].into_iter().flatten()
+        });
+        let used = lie.chain(stand).filter_map(|p| v.stretch(p));
+        doors_at.extend(used.filter(|c| Some(*c) != crossing));
+        let net = v.streets_to(&doors_at);
+        let id = |c: CellXy| {
+            let own = Some(c) != crossing;
+            own.then(|| place_id(seed, site, &stretch_key(c)))
+                .unwrap_or(street)
+        };
+        for c in net.cells.iter().filter(|c| Some(**c) != crossing) {
+            add(
+                &mut places,
+                place(
+                    id(*c),
+                    PlaceKind::Street,
+                    &stretch_key(*c),
+                    Light::Outdoor,
+                    PlaceMedium::Land,
+                    STREET_M2,
+                    tag("street"),
+                ),
+            );
+        }
+        links.extend(net.ways.iter().map(|w| Link {
+            a: id(w.a),
+            b: id(w.b),
+            kind: [LinkKind::Road, LinkKind::Street][usize::from(w.street)],
+            length_m: Some(w.m),
+            door_id: None,
+        }));
+    }
     let graph = PlaceGraph {
         seed,
         settlement: site,
@@ -495,15 +580,9 @@ impl SiteGraph {
         })
     }
 
-    /// \[NEW\] Where somebody ends who runs out of a place: from any place but the street into the street, from the
-    /// street to the nearest open ground on land (ties by id). None = no way leads out.
+    /// \[NEW\] Where somebody ends who runs out of a place: from a house into the street before it, from open ground to the
+    /// nearest other on land (ties by id). None = no way leads out.
     pub fn way_off(&self, from: PlaceId) -> Option<PlaceId> {
-        if from != self.street {
-            return self
-                .links_of(from)
-                .map(|(to, _)| to)
-                .find(|to| *to == self.street);
-        }
         let far = |l: &Link| l.length_m.unwrap_or(f64::INFINITY);
         self.links_of(from)
             .filter(|(to, _)| {
@@ -606,16 +685,25 @@ mod tests {
         genesis::populate(seed, &spec, &cfg, &d, &or).unwrap().0
     }
 
+    /// The stretch of street a place opens to, the kind of the way and its length, m.
+    fn front(g: &SiteGraph, of: PlaceId) -> (PlaceId, LinkKind, f64) {
+        let street = |p: &PlaceId| g.place(*p).is_some_and(|x| x.key.starts_with("street"));
+        let (to, l) = g.links_of(of).find(|(to, _)| street(to)).expect("a street");
+        (to, l.kind, l.length_m.expect("a length"))
+    }
+
     #[test]
     fn the_graph_is_a_pure_function_of_the_state() {
         let st = state(12);
         let g = site_graph(&st, genesis::BARE_SITE, false);
         assert_eq!(g, site_graph(&st, genesis::BARE_SITE, false));
-        // Everybody has a home; every home hangs on the street by a door.
+        // Everybody has a home; every home hangs on its street by a door.
         assert_eq!(g.home_of.len(), 12);
         for home in g.home_of.values() {
             assert!(g.indoors(*home));
-            assert!(g.neighbours(*home).contains(&(g.street, LinkKind::Door)));
+            assert_eq!(g.neighbours(*home).len(), 1);
+            let (_, way, m) = front(&g, *home);
+            assert_eq!((way, m), (LinkKind::Door, CELL_M));
         }
         assert!(!g.indoors(g.street));
         // s09 LIGHT_OF: a dwelling is lit by its windows, a workplace by its kind.
@@ -804,7 +892,7 @@ mod tests {
             let p = seen.places.iter().find(|p| p.id == work).unwrap();
             assert_eq!((p.kind, p.medium), (*kind, PlaceMedium::Land), "{occ}");
             assert_eq!(p.is_indoors(), *kind == PlaceKind::Work, "{occ}");
-            assert_eq!(g.neighbours(work)[0], (g.street, *way), "{occ}");
+            assert_eq!(g.neighbours(work)[0], (front(g, work).0, *way), "{occ}");
             // The bank lies on the water where the settlement has any.
             let wet = g
                 .keys
@@ -818,7 +906,8 @@ mod tests {
         let open: BTreeSet<String> = open_keys().collect();
         let g = site_graph(&e.st, site, true);
         for (key, id) in &g.keys {
-            assert_eq!(open.contains(key), !g.indoors(*id), "{key}");
+            let stretch = key.starts_with("street.");
+            assert_eq!(open.contains(key) || stretch, !g.indoors(*id), "{key}");
         }
         // With water every bank is five metres from it, and nobody else is.
         let w = g.keys["water"];
@@ -834,9 +923,9 @@ mod tests {
             .graph
             .links
             .iter()
-            .filter(|l| l.b == w && l.a != g.street)
+            .filter(|l| l.b == w && l.length_m == Some(PIER_WATER_M))
             .map(|l| {
-                assert_eq!((l.kind, l.length_m), (LinkKind::Water, Some(PIER_WATER_M)));
+                assert_eq!(l.kind, LinkKind::Water);
                 l.a
             })
             .collect();
@@ -851,7 +940,9 @@ mod tests {
         assert!(g
             .place(w)
             .is_some_and(|p| p.medium == PlaceMedium::Water && p.kind == PlaceKind::Water));
-        assert!(g.neighbours(g.street).contains(&(w, LinkKind::Water)));
+        // The bare plain shows no water: it is as far as a settlement with water can have it, and not at the door.
+        let (_, way, m) = front(&g, w);
+        assert_eq!((way, m), (LinkKind::Water, WATER_WITHIN_M));
         assert!(!g.indoors(w));
         // A site without people still has its public places.
         let other = SiteId {
@@ -894,11 +985,17 @@ mod tests {
             let p = g.place(f).unwrap();
             assert_eq!((p.kind, p.medium), (PlaceKind::Field, PlaceMedium::Land));
             assert!(!g.indoors(f));
-            assert_eq!(g.neighbours(f), [(g.street, LinkKind::Road)]);
-            // It comes after the others, which keep their order; only the guard house stands behind it.
-            let n = g.graph.places.len();
-            assert_eq!(g.graph.places[n - 2].id, f);
-            assert_eq!(g.graph.places[n - 1].key, we_sim::law::GUARD_KEY);
+            // It lies beyond the end of a street, and the way to it is the one its dead and its dung are brought.
+            assert_eq!(g.neighbours(f).len(), 1);
+            let (_, way, _) = front(&g, f);
+            assert_eq!(way, LinkKind::Road);
+            let all = we_space::route::route(&g.graph, g.street, f, &Default::default());
+            let road_m = we_sim::homes::field_road_m(&st, genesis::BARE_SITE);
+            assert_eq!(all.metres, Some(road_m));
+            // It comes after the others, which keep their order; only the guard house and the streets stand behind it.
+            let mut after = g.graph.places.iter().skip_while(|p| p.id != f).skip(1);
+            assert_eq!(after.next().unwrap().key, we_sim::law::GUARD_KEY);
+            assert!(after.all(|p| p.key.starts_with("street.")));
         }
     }
 
@@ -922,7 +1019,7 @@ mod tests {
         let guard = we_sim::law::guard_place(st.seed, genesis::BARE_SITE);
         assert_eq!(g.keys.get(we_sim::law::GUARD_KEY), Some(&guard));
         assert!(g.indoors(guard));
-        assert_eq!(g.neighbours(guard), [(g.street, LinkKind::Door)]);
+        assert_eq!(g.neighbours(guard), [(front(&g, guard).0, LinkKind::Door)]);
         assert!(!open_keys().any(|k| k == we_sim::law::GUARD_KEY));
     }
 
@@ -933,6 +1030,88 @@ mod tests {
         assert!((g.apart_m(g.street).unwrap() - 15.642).abs() < 1e-9);
         assert_eq!(g.apart_m(PlaceId(1)), None);
         assert_eq!(mean_distance_m(0.0), 0.0);
+    }
+
+    /// Who lives next door is next door: a cry out of one house is heard in the next and not at the other end of the village,
+    /// so is the light of its fire seen before the two, and the way there is as long as the ground between.
+    #[test]
+    fn the_house_next_door_is_near_and_the_end_of_the_village_far() {
+        use we_contracts::scales::HearLevel;
+        use we_sim::hearing::{ears, Sound};
+        let mut spec: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 12;
+        let store = we_core::record::MemStore::new();
+        let mut e =
+            crate::Engine::genesis(WorldSeed(9), &spec, EngineConfig::bare(), store).unwrap();
+        let site = e.info().home_site;
+        let v = we_sim::homes::village_of(&e.st, site).expect("a plan");
+        let gap = |a: &Lot, b: &Lot| a.door.0.abs_diff(b.door.0) + a.door.1.abs_diff(b.door.1);
+        let next = |a: &Address| {
+            let house = a.house + 2;
+            v.lot(&Address { house, ..*a }).copied()
+        };
+        let (own, beside) = (v.ready().iter())
+            .find_map(|a| Some((*v.lot(a)?, next(a)?)))
+            .expect("two houses wall to wall");
+        assert_eq!(gap(&own, &beside), 1);
+        let off = |a: &Address| gap(&own, v.lot(a).expect("a lot"));
+        let end = *v.ready().iter().max_by_key(|a| off(a)).unwrap();
+        assert!(off(&end) >= 20, "{}", off(&end));
+        // Three who live alone.
+        let who: Vec<PersonId> = e.st.people.keys().collect();
+        for (pid, a) in who.iter().zip([own.address, beside.address, end]) {
+            let home = home_place_id(e.st.seed, site, &a.to_string());
+            let p = e.st.people.get_mut(*pid).unwrap();
+            (p.ext.address, p.ext.home) = (Some(a), Some(home));
+        }
+        e.refresh_places();
+        let g = &e.graphs[&site];
+        let home = [0, 1, 2].map(|i| g.home_of[&who[i]]);
+        let far = |a: PlaceId, b: PlaceId| {
+            let r = we_space::route::route(&g.graph, a, b, &Default::default());
+            r.metres.expect("a way")
+        };
+        assert_eq!(far(home[0], home[1]), 3.0 * CELL_M);
+        assert!(far(home[0], home[2]) >= 22.0 * CELL_M);
+        let fronts = home.map(|h| front(g, h).0);
+        for (h, f) in home.iter().zip(fronts) {
+            let roads = e.or.roads.as_ref().expect("roads");
+            assert_eq!(roads.nearest_outdoor(who[0], site, *h), Some(f));
+        }
+        let now = e.st.now;
+        let site_now = e.st.sites.get_mut(site).expect("the site");
+        let fire = we_hazards::local::BurningPlace {
+            fuel: we_hazards::physics::sky::Fuel::Timber,
+            moisture_pct: 5.0,
+            day: site_now.clock(e.st.epoch).local(now).day.0,
+            until: site_now.ledger_minute(e.st.epoch, now) + 60,
+        };
+        let lit = |e: &crate::Engine<we_core::record::MemStore>, at: PlaceId| {
+            we_sim::sky::light_in(&e.st, &e.or, site, Some(at), now).expect("light")
+        };
+        let dark = fronts.map(|f| lit(&e, f));
+        for (pid, h) in who.iter().zip(home) {
+            e.st.whereabouts
+                .relocate(ActorId::Person(*pid), h, None, now);
+        }
+        let cry = Sound {
+            db_1m: 88.0,
+            speech: true,
+            absorption_db_m: 0.005,
+        };
+        let heard = ears(&e.st, &e.or, site, home[0], Some(who[0]), &cry, None, now);
+        // The doors stand open: next door the words are made out, at the end only that somebody calls, if at all.
+        let hears = |p: PersonId| heard.iter().find(|x| x.who == p);
+        let near = hears(who[1]).expect("the neighbour hears");
+        assert_eq!((near.dist_m, near.level), (3.0 * CELL_M, HearLevel::Words));
+        assert!(hears(who[2]).is_none_or(|x| x.level < HearLevel::Words && x.db < near.db - 20.0));
+        let s = e.st.sites.get_mut(site).expect("the site");
+        s.hazards.burning.insert(home[0], fire);
+        let more: Vec<f64> = (fronts.iter().zip(dark))
+            .map(|(f, d)| lit(&e, *f) - d)
+            .collect();
+        assert!(more[0] > more[1] && more[1] > 100.0 * more[2], "{more:?}");
+        assert!(more[2] > 0.0, "{more:?}");
     }
 
     /// The flats of one house are its rooms; the house next door is not. Both doors must stand open for the smoke.

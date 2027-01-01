@@ -45,8 +45,43 @@ fn every_house_stands_on_its_own_lot_with_its_door_to_a_street() {
             houses += 1;
         }
         assert!(houses > 1, "seed {seed}: {houses}");
-        // The lengths people walk by are not those of this ground: the answer says so and gives none.
-        assert!(m.unknown.iter().any(|u| u.contains("roads")));
-        assert!(!serde_json::to_string(&m).unwrap().contains("length_m"));
+        // Every road has its length, and a road between two cells is as long as the ground between them. The plain shows no
+        // water: a way to it is only bounded.
+        assert!(!m.unknown.iter().any(|u| u.contains("roads")));
+        assert!(!m.roads.is_empty());
+        let middle = |p: &MapPlace| {
+            let [x, y] = p.cell?;
+            // The market is four cells, and the first of them is at the crossing.
+            let of: Vec<[usize; 2]> = match p.kind {
+                Some(PlaceKind::Market) => g.market.clone(),
+                _ => vec![[x, y]],
+            };
+            let n = of.len() as f64;
+            let sum = |i: usize| of.iter().map(|c| c[i] as f64).sum::<f64>() / n * g.cell_m;
+            Some([sum(0), sum(1)])
+        };
+        let mut reached = BTreeSet::from([0]);
+        for _ in 0..m.places.len() {
+            for r in &m.roads {
+                let [a, b] = r.between;
+                if reached.contains(&a) || reached.contains(&b) {
+                    reached.extend([a, b]);
+                }
+            }
+        }
+        assert_eq!(reached.len(), m.places.len(), "a place without a road");
+        for r in &m.roads {
+            let length = r.length_m.expect("a length");
+            let [a, b] = r.between.map(|i| &m.places[i]);
+            let wet = [a, b].iter().any(|p| p.kind == Some(PlaceKind::Water));
+            assert!(
+                !r.at_most || wet || b.kind == Some(PlaceKind::Pier),
+                "{r:?}"
+            );
+            if let (Some(p), Some(q)) = (middle(a), middle(b)) {
+                let off = we_core::math::hypot(p[0] - q[0], p[1] - q[1]);
+                assert!((length - off).abs() < 1e-9, "{r:?}: {off}");
+            }
+        }
     }
 }

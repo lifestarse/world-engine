@@ -3,10 +3,10 @@
 //! plan the addresses are drawn from (`we_sim::homes::village_of`) and changes nothing.
 //!
 //! What the engine does not know is said, not filled in: `MapView.unknown` for the whole map, `MapPlace.off` for a place
-//! without a cell. The lengths of the roads are among it: those people walk by are not yet those of this ground.
+//! without a cell, `MapRoad.at_most` for a way nobody has measured.
 
 use super::*;
-use we_contracts::scales::PlaceKind;
+use we_contracts::scales::{LinkKind, PlaceKind, PlaceMedium};
 use we_contracts::space::Address;
 use we_environ::built::{house_outside, HouseOutside};
 use we_environ::consts::{Tile, CELL_M};
@@ -16,13 +16,12 @@ use we_space::graph::CellXy;
 use we_space::plots::SettlementPlan;
 
 /// What nobody in the engine knows about any of it.
-const UNKNOWN: [&str; 7] = [
+const UNKNOWN: [&str; 6] = [
     "where on its lot a house stands, and how its rooms lie",
     "whose the houses on the ground are that no place of the list stands on: the people there are only counted",
     "the houses of the town: its flats have numbers and no ground",
     "the walls, the roof, the windows and the storeys of a workplace: only its floor is known",
     "a house where nobody is now: a dwelling is measured by those who live in it",
-    "the lengths of the roads: those people walk by are not measured on this ground yet",
     "the ground between the middles of two cells",
 ];
 
@@ -32,6 +31,8 @@ pub struct MapView {
     /// None = the village has no plan (`sim.homes.no_map`).
     pub ground: Option<MapGround>,
     pub places: Vec<MapPlace>,
+    /// The roads people walk by.
+    pub roads: Vec<MapRoad>,
     pub unknown: Vec<&'static str>,
 }
 
@@ -64,6 +65,19 @@ pub struct MapStreet {
     pub eastward: bool,
     /// Its row, or its column.
     pub line: usize,
+}
+
+/// A road between two places next to each other. Every walk of the settlement is made of them.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct MapRoad {
+    /// The numbers of the two in `MapView.places`, from 0.
+    pub between: [usize; 2],
+    pub kind: LinkKind,
+    /// From the middle of the one to the middle of the other. None = nobody knows it.
+    pub length_m: Option<f64>,
+    /// It is no longer than that, and how long nobody knows: people have water within a day's walk, and no planet shows where.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub at_most: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
@@ -187,8 +201,10 @@ impl<S: EventStore> Engine<S> {
             let lot = village
                 .as_deref()
                 .and_then(|v| crate::places::lot_of(v, &x.key, x.address.as_ref()));
+            let stretch = village.as_ref().and_then(|v| v.stretch(x.id));
             let cell = match (x.kind, &village) {
                 (_, None) => Err("the village has no plan"),
+                _ if stretch.is_some() => stretch.ok_or("a stretch of street"),
                 (PlaceKind::Market, Some(v)) => v
                     .market
                     .first()
@@ -229,8 +245,26 @@ impl<S: EventStore> Engine<S> {
             }
             out
         });
+        let all = &g.graph.places;
+        let number: BTreeMap<PlaceId, usize> = all.iter().map(|x| x.id).zip(0..).collect();
+        // The shore is what nobody may know: the way to the water, and to the bank of who works on it.
+        let nowhere = village.as_ref().is_none_or(|v| v.shore.is_none());
+        let bank = |i: usize| all[i].kind == PlaceKind::Pier;
+        let wet = |i: usize| all[i].medium == PlaceMedium::Water;
+        let roads = g.graph.links.iter().filter_map(|l| {
+            let between = [*number.get(&l.a)?, *number.get(&l.b)?];
+            let [a, b] = between;
+            let to_shore = (bank(a) || wet(a)) != (bank(b) || wet(b));
+            Some(MapRoad {
+                between,
+                kind: l.kind,
+                length_m: l.length_m,
+                at_most: nowhere && to_shore,
+            })
+        });
         Ok(MapView {
             site,
+            roads: roads.collect(),
             places: places.collect(),
             ground: village.as_deref().map(ground),
             unknown: UNKNOWN.to_vec(),

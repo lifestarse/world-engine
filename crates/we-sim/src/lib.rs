@@ -20,6 +20,7 @@
 //! * `care`: who heals, helps, presses, dresses, is woken for it and cries for it, in every mode of the world.
 //! * `prices`: what food costs at a site, one price for the live, the skipped and the folded day.
 //! * `flood`: the water a hazard left at the places of a site; `lights`: the one table of lights and their burning.
+//! * `waterside`: the open water nearest to a settlement.
 //! * `sky`, `wide`: sky/weather glue and wide hazards (w1 3.27, 3.28).
 //! * `wild`: the life of the open country around a site.
 //! * `oracles`: `WorldOracles` (8.4); `weather`: the `WeatherOracle` adapter over the planet's weather engine.
@@ -91,6 +92,7 @@ pub mod trade;
 pub mod vessel;
 pub mod vital;
 pub mod wares;
+pub mod waterside;
 pub mod weather;
 pub mod wide;
 pub mod wild;

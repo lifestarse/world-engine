@@ -4,8 +4,9 @@
 
 use super::*;
 use crate::genesis;
-use we_contracts::scales::{FearState, PlaceKind, SightLevel};
-use we_contracts::space::Place;
+use we_contracts::scales::{FearState, LinkKind, PlaceKind, SightLevel};
+use we_contracts::space::{Link, Place};
+use we_environ::consts::CELL_M;
 use we_mind::mind::traits::Trait;
 use we_space::whereabouts::Spot;
 
@@ -90,7 +91,16 @@ impl<S: EventStore> Engine<S> {
                 && !matches!(p.kind, PlaceKind::Field | PlaceKind::Forest)
         });
         let (mut open, mut all) = (0.0, 0.0);
-        for p in settled {
+        // A street is as large as it is long: the grounds about two who stand near each other on it are partly the same.
+        let street = |p: &&Place| p.key == "street" || p.key.starts_with("street.");
+        let long_m = |l: &Link| match l.kind {
+            LinkKind::Street => l.length_m.unwrap_or(0.0),
+            _ => 0.0,
+        };
+        let paved = g.graph.links.iter().map(long_m).sum::<f64>() * CELL_M;
+        let streets = paved.max(crate::places::STREET_M2);
+        (open, all) = (open + streets, all + streets);
+        for p in settled.filter(|p| !street(p)) {
             all += area(p);
             if public(p) {
                 open += area(p);

@@ -700,6 +700,8 @@ pub struct GroundNow {
     pub water: bool,
     /// Open ground on land.
     pub open: bool,
+    /// The way to it from the middle of the settlement, m: so far the body and the wood are brought.
+    pub field_m: f64,
 }
 
 /// \[NEW\] The work and the matter a rite needs.
