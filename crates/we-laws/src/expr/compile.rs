@@ -427,7 +427,7 @@ impl Compiler<'_> {
         if !plain.is_empty() || named.len() != signature.inputs.len() {
             return Err(needs());
         }
-        for (input, want) in &signature.inputs {
+        for (input, want) in signature.inputs.iter() {
             let Some((_, node)) = named.iter().find(|(n, _)| n == input) else {
                 return Err(needs());
             };
@@ -473,6 +473,7 @@ fn jump(over: usize) -> Result<u16> {
 mod tests {
     use super::super::parse::parse;
     use super::*;
+    use std::sync::Arc;
 
     /// Knows the formula `steps`, which uses `floor`, and `even`, which does not.
     struct Two {
@@ -506,7 +507,7 @@ mod tests {
             let mut scope = Two {
                 units: Units::default(),
                 signature: Signature {
-                    inputs: Vec::new(),
+                    inputs: Arc::new([]),
                     out: Dim::none(),
                 },
                 may_jump,

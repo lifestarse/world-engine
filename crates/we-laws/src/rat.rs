@@ -46,6 +46,10 @@ impl Rat {
             if off < best.0 {
                 best = (off, Rat::new(num as i64, i64::from(den))?);
             }
+            // Nothing is nearer than this.
+            if best.0 == 0.0 {
+                break;
+            }
         }
         Ok(best.1)
     }
@@ -54,11 +58,18 @@ impl Rat {
         self.num == 0
     }
     pub fn plus(self, o: Rat) -> Result<Rat> {
+        // Most exponents are whole.
+        if let (1, 1, Some(num)) = (self.den, o.den, self.num.checked_add(o.num)) {
+            return Ok(Rat { num, den: 1 });
+        }
         let (a, b) = (i128::from(self.num), i128::from(self.den));
         let (c, d) = (i128::from(o.num), i128::from(o.den));
         Rat::reduced(a * d + c * b, b * d)
     }
     pub fn times(self, o: Rat) -> Result<Rat> {
+        if let (1, 1, Some(num)) = (self.den, o.den, self.num.checked_mul(o.num)) {
+            return Ok(Rat { num, den: 1 });
+        }
         Rat::reduced(
             i128::from(self.num) * i128::from(o.num),
             i128::from(self.den) * i128::from(o.den),

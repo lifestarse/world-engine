@@ -20,6 +20,10 @@ use crate::expr::{compile, Expr, Named, Node, Scope, Stop, Ty};
 use crate::formula::{FormulaId, Signature};
 use crate::unit::Units;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+/// The stores of what was told of the room of a node, by kind.
+type Told = Option<Rc<BTreeMap<String, SlotId>>>;
 
 /// A store that must be made before a law can be bound.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -90,14 +94,16 @@ impl Undo for Gauges {
 impl Gauges {
     /// The number of the gauge with this name that reads what `make` gives. It is made if there is none; then somebody must hold it
     /// ([`Gauges::hold`]) before the next [`Gauges::sweep`].
-    pub fn number(&mut self, name: &str, make: impl FnOnce() -> Gauge) -> Result<u32> {
+    pub fn number(&mut self, name: String, make: impl FnOnce() -> Gauge) -> Result<u32> {
         let gauge = make();
-        let its = self.named.range((name.to_string(), 0)..);
-        let mut its = its.map_while(|((of, n), ())| (of == name).then_some(*n));
+        let first = (name, 0);
+        let its = self.named.range(&first..);
+        let mut its = its.map_while(|((of, n), ())| (*of == first.0).then_some(*n));
         if let Some(n) = its.find(|n| self.get(*n) == Some(&gauge)) {
             return Ok(n);
         }
-        let row = Some((name.to_string(), gauge));
+        let (name, _) = first;
+        let row = Some((name.clone(), gauge));
         let free = self.free.keys().next().copied();
         let n = match free {
             Some(n) => {
@@ -111,7 +117,7 @@ impl Gauges {
                 n
             }
         };
-        self.named.insert((name.to_string(), n), ());
+        self.named.insert((name, n), ());
         self.loose.insert(n);
         Ok(n)
     }
@@ -226,6 +232,8 @@ pub struct PlaceScope<'a> {
     /// The nodes that were looked at: named by a reference (also if no such node is there), or a neighbour of a `sum`. The ends of the place may be
     /// missing in it.
     pub(super) seen: BTreeSet<String>,
+    /// What [`host::told_stuff`] said of each node that was asked about. No store comes while a law is worked out.
+    told: BTreeMap<&'a str, Told>,
     /// The names of the law without a place.
     table: LawScope<'a>,
     /// Who `b` and `l` are inside a `sum`.
@@ -271,6 +279,7 @@ impl<'a> PlaceScope<'a> {
             lacks: Vec::new(),
             wants: Vec::new(),
             seen: BTreeSet::new(),
+            told: BTreeMap::new(),
             table: LawScope::kept(book, law, reaction)?,
             neighbour: None,
             uncounted: BTreeMap::new(),
@@ -485,7 +494,7 @@ impl<'a> PlaceScope<'a> {
     fn gauge(&mut self, letter: &str, spot: &Spot, word: &str, gauge: Gauge) -> Result<Vec<Op>> {
         if !spot.outside || gauge.is_clock() || gauge.is_told() {
             let name = format!("{} {word}", spot.name);
-            return Ok(vec![Op::Slot(self.gauges.number(&name, || gauge)?)]);
+            return Ok(vec![Op::Slot(self.gauges.number(name, || gauge)?)]);
         }
         let value: std::result::Result<f64, Stop> = gauge.read(&AsTheyAre(self.stores));
         match value {
@@ -495,10 +504,18 @@ impl<'a> PlaceScope<'a> {
         }
     }
 
+    fn told_stuff(&mut self, spot: &'a Spot) -> Told {
+        spot.room.as_ref()?;
+        let stores = self.stores;
+        let told = self.told.entry(&spot.name);
+        told.or_insert_with(|| host::told_stuff(stores, spot).map(Rc::new))
+            .clone()
+    }
+
     /// How much there is of a kind in a node, or of all kinds with a tag. None: nothing in it is that.
-    fn holding(&self, spot: &Spot, name: &str) -> Option<Gauge> {
-        let told = host::told_stuff(self.stores, spot);
-        let stuff = told.as_ref().unwrap_or(&spot.stuff);
+    fn holding(&mut self, spot: &'a Spot, name: &str) -> Option<Gauge> {
+        let told = self.told_stuff(spot);
+        let stuff = told.as_deref().unwrap_or(&spot.stuff);
         let kinds = &self.book.kinds;
         let held: Vec<SlotId> = if kinds.contains_key(name) {
             stuff.get(name).copied().into_iter().collect()
@@ -512,10 +529,10 @@ impl<'a> PlaceScope<'a> {
     }
 
     /// `C`, `m`, `gas` and `gaskg`: sums over all the stuff of a node, in a room whose stuff was told over that.
-    fn of_stuff(&mut self, letter: &str, spot: &Spot, what: &str) -> Result<Vec<Op>> {
+    fn of_stuff(&mut self, letter: &str, spot: &'a Spot, what: &str) -> Result<Vec<Op>> {
         let book = self.book;
-        let told = host::told_stuff(self.stores, spot);
-        let stuff = told.as_ref().unwrap_or(&spot.stuff);
+        let told = self.told_stuff(spot);
+        let stuff = told.as_deref().unwrap_or(&spot.stuff);
         let gases = stuff
             .iter()
             .filter_map(|(id, s)| Some((*s, book.kinds.get(id)?)))
@@ -656,7 +673,7 @@ impl<'a> PlaceScope<'a> {
             return Err(self.lacking(format!("l.{what}")));
         };
         let name = format!("{} {what}", link.name);
-        Ok(vec![Op::Slot(self.gauges.number(&name, || gauge)?)])
+        Ok(vec![Op::Slot(self.gauges.number(name, || gauge)?)])
     }
 
     /// The distance between `a` and `b`.
@@ -687,8 +704,8 @@ impl<'a> PlaceScope<'a> {
     /// What can still react.
     fn left(&mut self, r: &Reaction) -> Result<Vec<Op>> {
         let spot = self.spot("a")?;
-        let told = host::told_stuff(self.stores, spot);
-        let stuff = told.as_ref().unwrap_or(&spot.stuff);
+        let told = self.told_stuff(spot);
+        let stuff = told.as_deref().unwrap_or(&spot.stuff);
         let mut kinds = Vec::new();
         let mut fault = None;
         for (id, n) in used_up(self.book, r) {
@@ -866,7 +883,7 @@ impl<'a> PlaceScope<'a> {
         };
         let make = || Gauge::Phase { length_ms };
         Ok(vec![Op::Slot(
-            self.gauges.number(&format!("w {name}"), make)?,
+            self.gauges.number(format!("w {name}"), make)?,
         )])
     }
 }

@@ -2,7 +2,7 @@
 //! `own_unit`, `show` of kernel.py).
 use crate::error::{LawsError, Result};
 use crate::rat::Rat;
-use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// The base units, in the order in which a unit is shown. The units of a book follow them.
 const BASE: [&str; 10] = [
@@ -39,7 +39,7 @@ pub const MAX_OWN: usize = 32;
 /// What a number is measured in: base units with their exponents, sorted, none of them zero. Without any,
 /// a plain number.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Dim(Vec<(u8, Rat)>);
+pub struct Dim(Arc<[(u8, Rat)]>);
 
 impl Dim {
     pub fn none() -> Dim {
@@ -49,12 +49,27 @@ impl Dim {
         self.0.is_empty()
     }
     fn add(&self, o: &Dim, times: Rat) -> Result<Dim> {
-        let mut sum: BTreeMap<u8, Rat> = self.0.iter().copied().collect();
-        for &(base, e) in &o.0 {
-            let old = sum.get(&base).copied().unwrap_or(Rat::ZERO);
-            sum.insert(base, old.plus(e.times(times)?)?);
+        if o.is_none() {
+            return Ok(self.clone());
         }
-        Ok(Dim(sum.into_iter().filter(|(_, e)| !e.is_zero()).collect()))
+        if self.is_none() && times == Rat::ONE {
+            return Ok(o.clone());
+        }
+        // Both are sorted.
+        let mut sum = Vec::with_capacity(self.0.len() + o.0.len());
+        let mut old = self.0.iter().copied().peekable();
+        for &(base, e) in o.0.iter() {
+            while let Some(before) = old.next_if(|(b, _)| *b < base) {
+                sum.push(before);
+            }
+            let here = old.next_if(|(b, _)| *b == base);
+            let e = here.map_or(Rat::ZERO, |(_, e)| e).plus(e.times(times)?)?;
+            if !e.is_zero() {
+                sum.push((base, e));
+            }
+        }
+        sum.extend(old);
+        Ok(Dim(sum.into()))
     }
     /// The unit of a product.
     pub fn times(&self, o: &Dim) -> Result<Dim> {
@@ -112,7 +127,7 @@ impl Units {
                 .map(|i| i + BASE.len())
         });
         if let Some(i) = place.and_then(|i| u8::try_from(i).ok()) {
-            return Ok(Some(Dim(vec![(i, Rat::ONE)])));
+            return Ok(Some(Dim([(i, Rat::ONE)].into())));
         }
         let Some((_, parts)) = DERIVED.iter().find(|(d, _)| *d == name) else {
             return Ok(None);
@@ -120,7 +135,7 @@ impl Units {
         let mut out = Dim::none();
         for (b, e) in *parts {
             if let Some(i) = base(b).and_then(|i| u8::try_from(i).ok()) {
-                out = out.times(&Dim(vec![(i, Rat::new(*e, 1)?)]))?;
+                out = out.times(&Dim([(i, Rat::new(*e, 1)?)].into()))?;
             }
         }
         Ok(Some(out))

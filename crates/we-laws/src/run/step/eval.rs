@@ -10,6 +10,7 @@ use crate::error::LawsError;
 use crate::expr::code::{Code, Op};
 use crate::expr::run::{run, Arith, Env, Stop};
 use crate::thing::LEAST_CAPACITY;
+use std::borrow::Cow;
 use std::cell::Cell;
 use we_core::math;
 
@@ -753,11 +754,11 @@ fn left_of(at: &Point<'_>, law: &Bound, amounts: &[f64], s: SlotId, scale: f64) 
 /// push would be whole at rest and faded right beside it, and the slope between the two would be a jump over nearly nothing.
 ///
 /// A speed below the least normal f64 is rest too: it has lost its digits, and no share of a push could bring it to 0.
-fn drawn(at: &Point<'_>, law: &Bound, amounts: &[f64]) -> Vec<f64> {
-    let mut out = amounts.to_vec();
+fn drawn<'r>(at: &Point<'_>, law: &Bound, amounts: &'r [f64]) -> Cow<'r, [f64]> {
+    let mut out = Cow::Borrowed(amounts);
     // The push whose flows come now, if it starts from rest. The work that its taker gets is the last of them.
     let mut starts = 0.0;
-    for (f, r) in law.flows.iter().zip(&mut out) {
+    for (i, (f, r)) in law.flows.iter().zip(amounts).enumerate() {
         match &f.what {
             What::Push { speed, other, .. } => {
                 starts = if apart(at, *speed, *other).abs() < f64::MIN_POSITIVE {
@@ -767,7 +768,7 @@ fn drawn(at: &Point<'_>, law: &Bound, amounts: &[f64]) -> Vec<f64> {
                 };
             }
             What::Follow { .. } => {}
-            What::Work { gives: true, .. } if starts != 0.0 => *r = starts,
+            What::Work { gives: true, .. } if starts != 0.0 => out.to_mut()[i] = starts,
             What::Work { .. }
             | What::Pair { .. }
             | What::Turn { .. }
@@ -788,7 +789,7 @@ fn fading(
     let at = once.at;
     let drawn = drawn(at, law, amounts);
     let mut z: f64 = 1.0;
-    for (f, r) in law.flows.iter().zip(&drawn) {
+    for (f, r) in law.flows.iter().zip(drawn.iter()) {
         if !(f.fade || is_energy(at.ctx, &f.what)) {
             continue;
         }
@@ -827,7 +828,7 @@ pub(in crate::run) fn empty_payer(
     let amounts: Vec<f64> = amounts.collect::<Result<_, _>>().ok()?;
     let drawn = drawn(at, law, &amounts);
     let mut found = None;
-    for (f, r) in law.flows.iter().zip(&drawn) {
+    for (f, r) in law.flows.iter().zip(drawn.iter()) {
         if !(f.fade || is_energy(at.ctx, &f.what)) {
             continue;
         }

@@ -47,10 +47,10 @@ pub trait Arith: Copy + std::fmt::Debug {
     fn asked(_: &Library, _: FormulaId, _: &[Self]) -> Option<Asked> {
         None
     }
-    fn known(_: &Asked) -> Option<Self> {
+    fn known(_: &Asked, _: &[Self]) -> Option<Self> {
         None
     }
-    fn keep(self, _: Asked) {}
+    fn keep(self, _: Asked, _: &[Self]) {}
 }
 
 /// The value if it is finite, else the name of the operation that has none.
@@ -154,11 +154,11 @@ impl Arith for f64 {
     fn asked(lib: &Library, id: FormulaId, inputs: &[f64]) -> Option<Asked> {
         Asked::of(lib, id, inputs)
     }
-    fn known(asked: &Asked) -> Option<f64> {
-        asked.known()
+    fn known(asked: &Asked, inputs: &[f64]) -> Option<f64> {
+        asked.known(inputs)
     }
-    fn keep(self, asked: Asked) {
-        asked.keep(self);
+    fn keep(self, asked: Asked, inputs: &[f64]) {
+        asked.keep(inputs, self);
     }
 }
 
@@ -263,13 +263,18 @@ fn call<V: Arith>(
         })?;
     }
     // A formula knows its inputs and nothing of the world.
-    let asked = stack.get(first..).and_then(|v| V::asked(lib, id, v));
-    if let Some(value) = asked.as_ref().and_then(V::known) {
+    let inputs = first..stack.len();
+    let asked = stack.get(inputs.clone()).and_then(|v| {
+        let asked = V::asked(lib, id, v)?;
+        Some((asked, V::known(&asked, v)))
+    });
+    if let Some((_, Some(value))) = asked {
         return Ok((value, first));
     }
     let value = steps(lib, &formula.code, &NoEnv, first, stack)?;
-    if let Some(asked) = asked {
-        value.keep(asked);
+    // What ran never takes its inputs off the stack.
+    if let (Some((asked, _)), Some(v)) = (asked, stack.get(inputs)) {
+        value.keep(asked, v);
     }
     Ok((value, first))
 }

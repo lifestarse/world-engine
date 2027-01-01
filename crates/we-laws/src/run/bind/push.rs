@@ -30,7 +30,7 @@ pub(super) fn ways(book: &Book, node: &Node, gauges: &mut Gauges) -> Result<Vec<
             continue;
         };
         // The name under which the laws read it too.
-        let gauge = gauges.number(&format!("{} {speed}", node.name), || Gauge::Level(m.speed))?;
+        let gauge = gauges.number(format!("{} {speed}", node.name), || Gauge::Level(m.speed))?;
         out.push(Bound {
             key: format!("{MOVES}@{}.{place}", node.name),
             law: MOVES.to_string(),

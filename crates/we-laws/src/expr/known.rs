@@ -36,7 +36,8 @@ thread_local! {
 /// A question to a formula, and the place where its answer is kept.
 #[derive(Copy, Clone)]
 pub struct Asked {
-    row: Row,
+    library: u32,
+    formula: u32,
     place: usize,
 }
 
@@ -47,38 +48,45 @@ impl Asked {
         if !dear || inputs.len() > MOST_INPUTS {
             return None;
         }
-        let mut row = Row {
-            library: lib.mark(),
-            formula: id.0,
-            ..NONE
-        };
         let mut mixed = u64::from(id.0);
-        for (to, x) in row.inputs.iter_mut().zip(inputs) {
-            *to = x.to_bits();
-            mixed = (mixed.rotate_left(5) ^ *to).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        for x in inputs {
+            mixed = (mixed.rotate_left(5) ^ x.to_bits()).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         }
         // The upper bits are the well mixed ones.
         let place = (mixed >> 40) as usize % PLACES;
-        Some(Asked { row, place })
+        Some(Asked {
+            library: lib.mark(),
+            formula: id.0,
+            place,
+        })
     }
 
-    pub(super) fn known(&self) -> Option<f64> {
+    /// `inputs`: those of the question. A formula always has the same number of them, so what lies behind them in the row means nothing.
+    pub(super) fn known(&self, inputs: &[f64]) -> Option<f64> {
         ROWS.with_borrow(|rows| {
             let kept = rows.get(self.place)?;
-            let same = kept.library == self.row.library
-                && kept.formula == self.row.formula
-                && kept.inputs == self.row.inputs;
+            let same = kept.library == self.library
+                && kept.formula == self.formula
+                && inputs
+                    .iter()
+                    .zip(&kept.inputs)
+                    .all(|(x, k)| x.to_bits() == *k);
             same.then_some(kept.value)
         })
     }
 
-    pub(super) fn keep(self, value: f64) {
+    pub(super) fn keep(self, inputs: &[f64], value: f64) {
         ROWS.with_borrow_mut(|rows| {
             if rows.is_empty() {
                 rows.resize(PLACES, NONE);
             }
             if let Some(kept) = rows.get_mut(self.place) {
-                *kept = Row { value, ..self.row };
+                kept.library = self.library;
+                kept.formula = self.formula;
+                kept.value = value;
+                for (to, x) in kept.inputs.iter_mut().zip(inputs) {
+                    *to = x.to_bits();
+                }
             }
         });
     }

@@ -10,6 +10,7 @@ use crate::unit::{Dim, Units};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 
 /// \[NEW\] Most formulas that may stand inside each other (a calls b calls c is three): the interpreter goes one
 /// level down the stack for each.
@@ -27,7 +28,8 @@ pub struct FormulaId(pub u32);
 /// What a caller must give and what comes back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signature {
-    pub inputs: Vec<(String, Dim)>,
+    /// Shared, for a compiler takes the signature of each formula that it calls.
+    pub inputs: Arc<[(String, Dim)]>,
     pub out: Dim,
 }
 

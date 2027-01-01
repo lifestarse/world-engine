@@ -234,7 +234,7 @@ fn content(s: &mut PlaceScope<'_>, kind: &Kind, letter: &str, course: Course) ->
                 let (book, spot) = (s.book, s.spot(letter)?);
                 let make = || Gauge::temperature(book, spot);
                 let name = format!("{} T", spot.name);
-                ops.push(Op::Slot(s.gauges.number(&name, make)?));
+                ops.push(Op::Slot(s.gauges.number(name, make)?));
             }
         }
         ops.extend([Op::Const(T0), Op::Sub, Op::Mul, Op::Add]);

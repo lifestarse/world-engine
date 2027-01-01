@@ -6,7 +6,9 @@
 use super::code::{Code, Op};
 use super::run::{run, NoEnv};
 use crate::formula::Library;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 /// Most parts of one code that are noted.
 pub(super) const MOST_NOTED: usize = 64;
@@ -16,7 +18,7 @@ const LEAST: usize = 4;
 /// Operations that leave one value, in the order in which they run.
 struct Part {
     /// Its own operations and the parts between them.
-    steps: Vec<Step>,
+    steps: Rc<[Step]>,
     /// How many operations it has, all in it counted.
     size: usize,
     /// Its value, if nothing in it hangs on the world: at a place the numbers of the things there are plain numbers too.
@@ -25,36 +27,59 @@ struct Part {
     places: usize,
 }
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Step {
-    /// An operation of its own, by its sort and its bits.
-    Op([u64; 2]),
+    /// An operation of its own.
+    Op(Own),
     /// The part with this number.
     Part(usize),
+}
+
+/// An operation, told from others by its sort and its bits.
+#[derive(Copy, Clone)]
+struct Own {
+    bits: [u64; 2],
+    op: Op,
+}
+
+impl PartialEq for Own {
+    fn eq(&self, other: &Own) -> bool {
+        self.bits == other.bits
+    }
+}
+
+impl Eq for Own {}
+
+impl PartialOrd for Own {
+    fn partial_cmp(&self, other: &Own) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Own {
+    fn cmp(&self, other: &Own) -> Ordering {
+        self.bits.cmp(&other.bits)
+    }
+}
+
+fn own(op: Op) -> Step {
+    Step::Op(Own { bits: bits(op), op })
 }
 
 /// All parts of a code; equal ones are one.
 #[derive(Default)]
 struct Parts {
     list: Vec<Part>,
-    numbers: BTreeMap<Vec<Step>, usize>,
-    /// The operations by their bits.
-    ops: BTreeMap<[u64; 2], Op>,
+    numbers: BTreeMap<Rc<[Step]>, usize>,
 }
 
 impl Parts {
-    fn own(&mut self, op: Op) -> Step {
-        let bits = bits(op);
-        self.ops.insert(bits, op);
-        Step::Op(bits)
-    }
-
-    fn number(&mut self, steps: Vec<Step>) -> usize {
-        if let Some(n) = self.numbers.get(&steps) {
+    fn number(&mut self, steps: &[Step]) -> usize {
+        if let Some(n) = self.numbers.get(steps) {
             return *n;
         }
         let mut size = 0;
-        for step in &steps {
+        for step in steps {
             size += match step {
                 Step::Op(_) => 1,
                 Step::Part(n) => {
@@ -65,7 +90,8 @@ impl Parts {
             };
         }
         let n = self.list.len();
-        self.numbers.insert(steps.clone(), n);
+        let steps: Rc<[Step]> = steps.into();
+        self.numbers.insert(Rc::clone(&steps), n);
         self.list.push(Part {
             steps,
             size,
@@ -83,15 +109,18 @@ impl Parts {
         if matches!(op, Op::Arg(_) | Op::Slot(_)) {
             return None;
         }
-        let values = inputs.iter().map(|n| self.list[*n].value.map(Op::Const));
-        let mut ops: Vec<Op> = values.collect::<Option<_>>()?;
-        ops.push(op);
+        if inputs.iter().any(|n| self.list[*n].value.is_none()) {
+            return None;
+        }
+        let values = inputs.iter().filter_map(|n| self.list[*n].value);
+        let ops: Vec<Op> = values.map(Op::Const).chain([op]).collect();
         run(lib, &Code::new(ops).ok()?, &NoEnv, &[], &mut Vec::new()).ok()
     }
 
     /// The number of the one part that `ops` are. None: they do not leave one value, or they are built as no text is.
     fn of(&mut self, lib: &Library, ops: &[Op]) -> Option<usize> {
         let mut stack: Vec<usize> = Vec::new();
+        let mut steps: Vec<Step> = Vec::new();
         let mut at = 0;
         while let Some(op) = ops.get(at) {
             at += 1;
@@ -112,25 +141,25 @@ impl Parts {
                     let yes = self.of(lib, ops.get(at..middle - 1)?)?;
                     let no = self.of(lib, ops.get(middle..end)?)?;
                     // How far to jump is seen when the parts are put together again.
-                    let first = self.own(match op {
+                    let first = own(match op {
                         Op::SkipIfNot(_) => Op::SkipIfNot(0),
                         _ => Op::SkipIfBelow(0),
                     });
-                    let second = self.own(Op::Skip(0));
+                    let second = own(Op::Skip(0));
                     let steps = [condition, yes, no].map(Step::Part);
                     let [condition, yes, no] = steps;
-                    stack.push(self.number(vec![condition, first, yes, second, no]));
+                    stack.push(self.number(&[condition, first, yes, second, no]));
                     at = end;
                     continue;
                 }
                 Op::Skip(_) | Op::Known(..) | Op::Note(_) => return None,
             };
             let first = stack.len().checked_sub(takes)?;
-            let inputs = stack.split_off(first);
-            let value = self.settled(lib, &inputs, *op);
-            let mut steps: Vec<Step> = inputs.into_iter().map(Step::Part).collect();
-            steps.push(self.own(*op));
-            let n = self.number(steps);
+            let value = self.settled(lib, &stack[first..], *op);
+            steps.clear();
+            steps.extend(stack.drain(first..).map(Step::Part));
+            steps.push(own(*op));
+            let n = self.number(&steps);
             self.list[n].value = value;
             stack.push(n);
         }
@@ -151,11 +180,11 @@ impl Parts {
         }
         let part = self.list.get(n)?;
         let mut jumps = Vec::new();
-        for step in &part.steps {
+        for step in part.steps.iter() {
             match step {
                 Step::Part(n) => self.put(*n, noted, out)?,
-                Step::Op(bits) => {
-                    let op = *self.ops.get(bits)?;
+                Step::Op(Own { op, .. }) => {
+                    let op = *op;
                     if matches!(op, Op::SkipIfNot(_) | Op::SkipIfBelow(_) | Op::Skip(_)) {
                         jumps.push(out.len());
                     }
@@ -212,7 +241,15 @@ pub(super) fn shared(lib: &Library, ops: &[Op]) -> Option<(Vec<Op>, usize)> {
     let mut parts = Parts::default();
     let whole = parts.of(lib, ops)?;
     let worth = |p: &Part| {
-        let calls = |s: &Step| matches!(s, Step::Op([18, _]));
+        let calls = |s: &Step| {
+            matches!(
+                s,
+                Step::Op(Own {
+                    op: Op::Call(_),
+                    ..
+                })
+            )
+        };
         p.value.is_none() && p.places > 1 && (p.size >= LEAST || p.steps.iter().any(calls))
     };
     let all = parts.list.iter().enumerate();
