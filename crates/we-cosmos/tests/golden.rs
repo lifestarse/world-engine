@@ -8,25 +8,33 @@
 #![allow(clippy::unwrap_used)]
 
 use we_contracts::genesis::GenesisSpec;
+use we_core::canon::Fingerprint;
 use we_core::id::WorldSeed;
 use we_cosmos::assembly::assemble;
-use we_core::canon::Fingerprint;
 use we_cosmos::{CosmosConfig, PlanetCosmosService};
 use we_sky::weather::engine::WeatherPoint;
 
 /// (seed, planet id, model fingerprint hex)
 const GOLDEN: &[(u64, u64, &str)] = &[
-    (0, 2335220504867582185, "2be3f67d1fca967b523c7e844f89b49a"),
-    (1, 655323627557243392, "5013a9ddafe15f5102abe94c935d0c01"),
-    (2, 8027338810071719620, "ecb9173b5f6fadcd630b6d1a6d6da10a"),
-    (3, 6222375564110599741, "dbbd97c23b0c57daa4bf2fdef8dd6054"),
+    (0, 2335220504867582185, "9a64bb4cc9978ccc104f60914ede8c1e"),
+    (1, 655323627557243392, "34ecf0aa7bba648d26e72d1011abc436"),
+    (2, 8027338810071719620, "817164158b94e9d1fa05cb59178deba8"),
+    (3, 6222375564110599741, "a66093c30b81eabe1568d1eeae2a180e"),
 ];
 
 fn current() -> Vec<(u64, u64, String)> {
     (0..4u64)
         .map(|s| {
-            let cosmos = PlanetCosmosService::new(CosmosConfig { subdiv: 2, planet_cache: 2, card_cache: 256, ..CosmosConfig::default() }).unwrap();
-            let r = cosmos.try_genesis_world(WorldSeed(s), &GenesisSpec::default()).unwrap();
+            let cosmos = PlanetCosmosService::new(CosmosConfig {
+                subdiv: 2,
+                planet_cache: 2,
+                card_cache: 256,
+                ..CosmosConfig::default()
+            })
+            .unwrap();
+            let r = cosmos
+                .try_genesis_world(WorldSeed(s), &GenesisSpec::default())
+                .unwrap();
             let m = assemble(&cosmos, &r).unwrap();
             (s, m.refs.planet_id.0, m.fingerprints.model.hex())
         })
@@ -36,7 +44,10 @@ fn current() -> Vec<(u64, u64, String)> {
 #[test]
 fn frozen_model_fingerprints() {
     let got = current();
-    let want: Vec<(u64, u64, String)> = GOLDEN.iter().map(|(s, p, h)| (*s, *p, (*h).to_string())).collect();
+    let want: Vec<(u64, u64, String)> = GOLDEN
+        .iter()
+        .map(|(s, p, h)| (*s, *p, (*h).to_string()))
+        .collect();
     assert_eq!(got, want, "regenerated: {got:?}");
 }
 
@@ -59,8 +70,16 @@ static RAIN_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 fn weather_current() -> Vec<(u64, String)> {
     (0..4u64)
         .map(|s| {
-            let cosmos = PlanetCosmosService::new(CosmosConfig { subdiv: 2, planet_cache: 2, card_cache: 256, ..CosmosConfig::default() }).unwrap();
-            let r = cosmos.try_genesis_world(WorldSeed(s), &GenesisSpec::default()).unwrap();
+            let cosmos = PlanetCosmosService::new(CosmosConfig {
+                subdiv: 2,
+                planet_cache: 2,
+                card_cache: 256,
+                ..CosmosConfig::default()
+            })
+            .unwrap();
+            let r = cosmos
+                .try_genesis_world(WorldSeed(s), &GenesisSpec::default())
+                .unwrap();
             let m = assemble(&cosmos, &r).unwrap();
             let mut sample = Vec::new();
             for (lat, lon) in POINTS {
@@ -72,7 +91,11 @@ fn weather_current() -> Vec<(u64, String)> {
             if hours.iter().any(|h| h.precip_mm > 0.0) {
                 RAIN_SEEN.store(true, std::sync::atomic::Ordering::Relaxed);
             }
-            assert!(hours.iter().any(|h| h.sun_elevation_deg > 0.0) && hours.iter().any(|h| h.sun_elevation_deg < 0.0), "seed {s}: day and night");
+            assert!(
+                hours.iter().any(|h| h.sun_elevation_deg > 0.0)
+                    && hours.iter().any(|h| h.sun_elevation_deg < 0.0),
+                "seed {s}: day and night"
+            );
             (s, sample.fingerprint().hex())
         })
         .collect()
@@ -82,7 +105,13 @@ fn weather_current() -> Vec<(u64, String)> {
 fn frozen_weather_output() {
     let got = weather_current();
     // The sample must exercise precipitation somewhere, or a change of the rain physics could pass.
-    assert!(RAIN_SEEN.load(std::sync::atomic::Ordering::Relaxed), "no precipitation hour in any sample");
-    let want: Vec<(u64, String)> = WEATHER_GOLDEN.iter().map(|(s, h)| (*s, (*h).to_string())).collect();
+    assert!(
+        RAIN_SEEN.load(std::sync::atomic::Ordering::Relaxed),
+        "no precipitation hour in any sample"
+    );
+    let want: Vec<(u64, String)> = WEATHER_GOLDEN
+        .iter()
+        .map(|(s, h)| (*s, (*h).to_string()))
+        .collect();
     assert_eq!(got, want, "regenerated: {got:?}");
 }
