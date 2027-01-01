@@ -296,9 +296,8 @@ impl WeatherEngine {
             return *v;
         }
         let act = self.active_sample(k);
-        let pairs: Vec<(ActiveStorm, &Storm)> =
-            act.iter().map(|(a, v, i)| (a.clone(), &v[*i])).collect();
-        let v = storms::effect(&pairs, s.x, s.east, s.north);
+        let pairs = act.iter().map(|(a, v, i)| (a, &v[*i]));
+        let v = storms::effect_of(pairs, s.x, s.east, s.north);
         self.lock().samples.insert(key, v);
         v
     }

@@ -25,7 +25,10 @@ pub fn storm_name_index(seed: Stream, id: StormId) -> u32 {
         StormKind::Extratropical => 0,
         StormKind::Tropical => 1,
     };
-    seed.domain(STORM_NAMES_DOMAIN).below((id.birth_day, kind, id.ordinal), u64::from(STORM_NAME_TABLE)) as u32
+    seed.domain(STORM_NAMES_DOMAIN).below(
+        (id.birth_day, kind, id.ordinal),
+        u64::from(STORM_NAME_TABLE),
+    ) as u32
 }
 
 pub const COARSE_DEG: f64 = 10.0;
@@ -164,7 +167,11 @@ pub fn season_terms(c: &CellSample, lat: f64, p: &PlanetParams, locked: bool) ->
         _ => {
             let press = p.pressure_bar.max(1e-3);
             let amp = if c.sea { 5.0 } else { 17.0 } * math::sin(math::to_rad(lat));
-            (amp * p.obliquity_deg / REFERENCE_OBLIQUITY_DEG * math::powf(press, -0.3).clamp(0.15, 1.4), 0.0)
+            (
+                amp * p.obliquity_deg / REFERENCE_OBLIQUITY_DEG
+                    * math::powf(press, -0.3).clamp(0.15, 1.4),
+                0.0,
+            )
         }
     };
     limit_season(a, b, c.tm)
@@ -208,7 +215,14 @@ const NLAT: usize = 18;
 const NLON: usize = 36;
 
 impl StormCatalog {
-    pub fn new(cmap: &ClimateMap, p: &PlanetParams, seed: Stream, day_h: u32, month_h: f64, locked: bool) -> StormCatalog {
+    pub fn new(
+        cmap: &ClimateMap,
+        p: &PlanetParams,
+        seed: Stream,
+        day_h: u32,
+        month_h: f64,
+        locked: bool,
+    ) -> StormCatalog {
         let mut grid = Vec::with_capacity(NLAT * NLON);
         for a in 0..NLAT {
             let la = -90.0 + (a as f64 + 0.5) * COARSE_DEG;
@@ -230,7 +244,8 @@ impl StormCatalog {
             let temps: Vec<f64> = grid
                 .iter()
                 .map(|(_, _, c, a, b)| {
-                    let th = 2.0 * PI * (phase - 0.25) - season_lag(c.sea, month_h, p.year_h, locked);
+                    let th =
+                        2.0 * PI * (phase - 0.25) - season_lag(c.sea, month_h, p.year_h, locked);
                     c.tm + a * math::cos(th) + b * math::cos(2.0 * th)
                 })
                 .collect();
@@ -245,7 +260,10 @@ impl StormCatalog {
                     let ts = temps[a.saturating_sub(1) * NLON + o];
                     let te = temps[a * NLON + (o + 1) % NLON];
                     let tw = temps[a * NLON + (o + NLON - 1) % NLON];
-                    let dy = (((a + 1).min(NLAT - 1) - a.saturating_sub(1)) as f64 * COARSE_DEG * km_deg).max(1.0);
+                    let dy = (((a + 1).min(NLAT - 1) - a.saturating_sub(1)) as f64
+                        * COARSE_DEG
+                        * km_deg)
+                        .max(1.0);
                     let dx = (2.0 * COARSE_DEG * km_deg * area).max(1.0);
                     let grad = math::hypot((tn - ts) / dy, (te - tw) / dx) * 1000.0;
                     let sinl = math::sin(math::to_rad(*la)).abs();
@@ -255,18 +273,34 @@ impl StormCatalog {
                     we.push(area * baro * fc * wet * air);
                     let sst = t - 273.15;
                     let ok = c.sea && la.abs() >= 5.0 && la.abs() <= 35.0;
-                    let tc = if ok { area * (sst - SST_TC_C).max(0.0) * (sinl / 0.2).min(1.0) * rot_rel } else { 0.0 };
+                    let tc = if ok {
+                        area * (sst - SST_TC_C).max(0.0) * (sinl / 0.2).min(1.0) * rot_rel
+                    } else {
+                        0.0
+                    };
                     wt.push(if cmap.wet { tc } else { 0.0 });
                 }
             }
             let scale = f64::from(day_h) / 24.0;
-            let rate_e = (ETC_RATE_PER_DAY * we.iter().sum::<f64>() / total_area * 18.0).min(14.0) * scale;
-            let rate_t = (TC_RATE_PER_DAY * wt.iter().sum::<f64>() / total_area * 18.0).min(2.0) * scale;
+            let rate_e =
+                (ETC_RATE_PER_DAY * we.iter().sum::<f64>() / total_area * 18.0).min(14.0) * scale;
+            let rate_t =
+                (TC_RATE_PER_DAY * wt.iter().sum::<f64>() / total_area * 18.0).min(2.0) * scale;
             let cum = |w: &[f64]| {
                 let mut s = 0.0;
-                w.iter().map(|x| { s += x; s }).collect::<Vec<f64>>()
+                w.iter()
+                    .map(|x| {
+                        s += x;
+                        s
+                    })
+                    .collect::<Vec<f64>>()
             };
-            table.push(BirthRow { cum_e: cum(&we), cum_t: cum(&wt), rate_e, rate_t });
+            table.push(BirthRow {
+                cum_e: cum(&we),
+                cum_t: cum(&wt),
+                rate_e,
+                rate_t,
+            });
         }
         StormCatalog {
             seed,
@@ -326,14 +360,29 @@ impl StormCatalog {
                 }
                 let lat = lat.clamp(-MAX_STORM_LAT, MAX_STORM_LAT);
                 let born = t0 + rng.range_f64(0.0, self.day_h);
-                let id = StormId { birth_day: day, kind, ordinal: n as u16 };
+                let id = StormId {
+                    birth_day: day,
+                    kind,
+                    ordinal: n as u16,
+                };
                 out.push(self.track(&mut rng, id, lat, lon, born, cell, phase, month_h, locked));
             }
         }
         out
     }
 
-    fn track(&self, rng: &mut SeqRng, id: StormId, lat: f64, lon: f64, born: f64, cell: usize, phase: f64, month_h: f64, locked: bool) -> Storm {
+    fn track(
+        &self,
+        rng: &mut SeqRng,
+        id: StormId,
+        lat: f64,
+        lon: f64,
+        born: f64,
+        cell: usize,
+        phase: f64,
+        month_h: f64,
+        locked: bool,
+    ) -> Storm {
         let rkm = self.radius_km;
         let deg_per_h = |ms: f64| ms * 3.6 / (PI * rkm / 180.0);
         let p_rel = self.pressure_bar.clamp(0.01, 5.0);
@@ -344,9 +393,11 @@ impl StormCatalog {
         if !tropical {
             life = rng.range_f64(ETC_LIFE_H.0, ETC_LIFE_H.1);
             dp = (10.0 + 35.0 * rng.beta(2.0, 4.0)) * p_rel;
-            let air_density = PA_PER_BAR * p_rel / (self.r_dry * self.norm_at_phase(cell, phase, month_h, locked));
+            let air_density = PA_PER_BAR * p_rel
+                / (self.r_dry * self.norm_at_phase(cell, phase, month_h, locked));
             vmax = 0.62 * math::sqrt(dp * 100.0 / (air_density * core::f64::consts::E));
-            radius = rossby_radius_km(lat.abs().max(15.0), self.rotation_h).clamp(250.0, 1600.0f64.min(0.35 * rkm).max(250.0));
+            radius = rossby_radius_km(lat.abs().max(15.0), self.rotation_h)
+                .clamp(250.0, 1600.0f64.min(0.35 * rkm).max(250.0));
             ue = rot * rng.range_f64(7.0, 15.0);
             vn = sgn * rng.range_f64(0.5, 3.0);
             rmax = radius;
@@ -356,7 +407,9 @@ impl StormCatalog {
             let pot = (30.0 + 9.0 * (sst - SST_TC_C)).clamp(25.0, 85.0);
             vmax = (pot * (0.45 + 0.55 * rng.beta(1.6, 2.4))).clamp(18.0, 85.0);
             dp = ah77_deficit_hpa(vmax) * p_rel;
-            radius = rng.range_f64(250.0, 550.0).clamp(100.0, (0.2 * rkm).max(100.0));
+            radius = rng
+                .range_f64(250.0, 550.0)
+                .clamp(100.0, (0.2 * rkm).max(100.0));
             rmax = (radius * rng.range_f64(0.08, 0.16)).clamp(15.0, 120.0);
             ue = -rot * rng.range_f64(3.0, 7.0);
             vn = sgn * rng.range_f64(1.0, 3.0);
@@ -368,7 +421,10 @@ impl StormCatalog {
         let mut nodes = Vec::with_capacity(steps + 1);
         for i in 0..=steps {
             let frac = (i as f64 * NODE_H / life).min(1.0);
-            let shape = math::powf(math::sin(PI * frac).max(0.0), if tropical { 1.3 } else { 1.0 });
+            let shape = math::powf(
+                math::sin(PI * frac).max(0.0),
+                if tropical { 1.3 } else { 1.0 },
+            );
             let decay = if tropical {
                 if self.land_at(la, lo) {
                     land_h += NODE_H;
@@ -377,8 +433,17 @@ impl StormCatalog {
             } else {
                 1.0
             };
-            nodes.push(StormNode { t_h: born + i as f64 * NODE_H, lat: la, lon: lo, intensity: (shape * decay).max(0.0) });
-            let (e, v) = if tropical && frac > recurve { (-ue * 1.2, vn * 1.6) } else { (ue, vn) };
+            nodes.push(StormNode {
+                t_h: born + i as f64 * NODE_H,
+                lat: la,
+                lon: lo,
+                intensity: (shape * decay).max(0.0),
+            });
+            let (e, v) = if tropical && frac > recurve {
+                (-ue * 1.2, vn * 1.6)
+            } else {
+                (ue, vn)
+            };
             la = (la + deg_per_h(v) * NODE_H).clamp(-MAX_STORM_LAT, MAX_STORM_LAT);
             lo += deg_per_h(e) * NODE_H / math::cos(math::to_rad(la)).max(0.15);
         }
@@ -393,7 +458,11 @@ impl StormCatalog {
             dp_hpa: dp,
             vmax_ms: vmax,
             nodes,
-            hemisphere: if coriolis(lat, self.rotation_h) >= 0.0 { 1.0 } else { -1.0 },
+            hemisphere: if coriolis(lat, self.rotation_h) >= 0.0 {
+                1.0
+            } else {
+                -1.0
+            },
             name_index: storm_name_index(self.seed, id),
         }
     }
@@ -419,7 +488,13 @@ pub fn position(s: &Storm, t: f64) -> Option<(f64, f64, f64, f64, f64)> {
     let i = (((t - n0.t_h) / NODE_H).floor() as usize).min(s.nodes.len() - 2);
     let (a, b) = (&s.nodes[i], &s.nodes[i + 1]);
     let f = ((t - a.t_h) / NODE_H).clamp(0.0, 1.0);
-    Some((a.lat + f * (b.lat - a.lat), a.lon + f * (b.lon - a.lon), a.intensity + f * (b.intensity - a.intensity), b.lat - a.lat, b.lon - a.lon))
+    Some((
+        a.lat + f * (b.lat - a.lat),
+        a.lon + f * (b.lon - a.lon),
+        a.intensity + f * (b.intensity - a.intensity),
+        b.lat - a.lat,
+        b.lon - a.lon,
+    ))
 }
 
 /// Prepare one storm for evaluation at t (None if inactive or intensity <= 0.01).
@@ -431,20 +506,53 @@ pub fn prepare(s: &Storm, t: f64, radius_km: f64, key: (i64, usize)) -> Option<A
     let c = unit(la, lo);
     let (pr, lr) = (math::to_rad(la), math::to_rad(lo));
     let east = [-math::sin(lr), math::cos(lr), 0.0];
-    let north = [-math::sin(pr) * math::cos(lr), -math::sin(pr) * math::sin(lr), math::cos(pr)];
+    let north = [
+        -math::sin(pr) * math::cos(lr),
+        -math::sin(pr) * math::sin(lr),
+        math::cos(pr),
+    ];
     let de = dlo * math::cos(pr);
     let mut nrm = math::hypot(de, dla);
     if nrm == 0.0 {
         nrm = 1.0;
     }
-    let along = [(de * east[0] + dla * north[0]) / nrm, (de * east[1] + dla * north[1]) / nrm, (de * east[2] + dla * north[2]) / nrm];
+    let along = [
+        (de * east[0] + dla * north[0]) / nrm,
+        (de * east[1] + dla * north[1]) / nrm,
+        (de * east[2] + dla * north[2]) / nrm,
+    ];
     let rr = s.radius_km / radius_km;
     let reach = (3.5 * rr).min(1.5);
-    Some(ActiveStorm { c, along, rr, rm: s.rmax_km / radius_km, intensity: inten, cos_reach: math::cos(reach), lat: la, lon: lo, storm_index: key })
+    Some(ActiveStorm {
+        c,
+        along,
+        rr,
+        rm: s.rmax_km / radius_km,
+        intensity: inten,
+        cos_reach: math::cos(reach),
+        lat: la,
+        lon: lo,
+        storm_index: key,
+    })
 }
 
 /// Contribution of every active storm at unit vector x (local basis east/north).
-pub fn effect(active: &[(ActiveStorm, &Storm)], x: [f64; 3], east: [f64; 3], north: [f64; 3]) -> StormEffect {
+pub fn effect(
+    active: &[(ActiveStorm, &Storm)],
+    x: [f64; 3],
+    east: [f64; 3],
+    north: [f64; 3],
+) -> StormEffect {
+    effect_of(active.iter().map(|(a, s)| (a, *s)), x, east, north)
+}
+
+/// \[NEW\] [`effect`] of storms that stand elsewhere.
+pub(super) fn effect_of<'a>(
+    active: impl Iterator<Item = (&'a ActiveStorm, &'a Storm)>,
+    x: [f64; 3],
+    east: [f64; 3],
+    north: [f64; 3],
+) -> StormEffect {
     let mut e = StormEffect::default();
     let mut deepest: f64 = 0.0;
     for (a, s) in active {
@@ -464,7 +572,13 @@ pub fn effect(active: &[(ActiveStorm, &Storm)], x: [f64; 3], east: [f64; 3], nor
         let (speed, rate, cl);
         if s.kind == StormKind::Tropical {
             let ratio = r / a.rm.max(1e-9);
-            let mut sp = s.vmax_ms * inten * if ratio < 1.0 { ratio } else { math::powf(ratio, -0.6) };
+            let mut sp = s.vmax_ms
+                * inten
+                * if ratio < 1.0 {
+                    ratio
+                } else {
+                    math::powf(ratio, -0.6)
+                };
             sp *= math::exp(-math::powi(q / 2.2, 4));
             speed = sp;
             e.d_t += inten * gauss;
@@ -473,7 +587,8 @@ pub fn effect(active: &[(ActiveStorm, &Storm)], x: [f64; 3], east: [f64; 3], nor
         } else {
             speed = s.vmax_ms * inten * q * math::exp(0.5 * (1.0 - q * q));
             e.d_t += 5.5 * inten * xi * math::exp(-0.5 * q * q);
-            let band = math::exp(-math::powi((xi + 0.35) / 0.22, 2)) + 0.6 * math::exp(-math::powi((xi - 0.55) / 0.3, 2));
+            let band = math::exp(-math::powi((xi + 0.35) / 0.22, 2))
+                + 0.6 * math::exp(-math::powi((xi - 0.55) / 0.3, 2));
             rate = inten * (0.35 * gauss + 1.1 * band * math::exp(-0.35 * q * q));
             cl = 0.7 * inten * math::exp(-0.45 * q * q);
             if q < 1.6 && inten > 0.25 {
@@ -488,7 +603,11 @@ pub fn effect(active: &[(ActiveStorm, &Storm)], x: [f64; 3], east: [f64; 3], nor
         e.cloud += cl;
         if r > 1e-9 {
             let div = if r > 1e-6 { r } else { 1.0 };
-            let t = [(a.c[1] * o[2] - a.c[2] * o[1]) / div, (a.c[2] * o[0] - a.c[0] * o[2]) / div, (a.c[0] * o[1] - a.c[1] * o[0]) / div];
+            let t = [
+                (a.c[1] * o[2] - a.c[2] * o[1]) / div,
+                (a.c[2] * o[0] - a.c[0] * o[2]) / div,
+                (a.c[0] * o[1] - a.c[1] * o[0]) / div,
+            ];
             let mut tn = crate::astro::norm(t);
             if tn == 0.0 {
                 tn = 1.0;
@@ -522,7 +641,11 @@ pub fn listing_row(a: &ActiveStorm, s: &Storm) -> StormListing {
         wind_ms: s.vmax_ms * a.intensity,
         pressure_deficit_hpa: s.dp_hpa * a.intensity,
         radius_km: s.radius_km,
-        category: if s.kind == StormKind::Tropical { crate::weather::physics::saffir_simpson(s.vmax_ms * a.intensity) } else { 0 },
+        category: if s.kind == StormKind::Tropical {
+            crate::weather::physics::saffir_simpson(s.vmax_ms * a.intensity)
+        } else {
+            0
+        },
         name_index: s.name_index,
     }
 }

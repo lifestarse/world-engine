@@ -545,10 +545,8 @@ impl WeatherEngine {
                     .map(|j| {
                         let t = from + long * (f64::from(j) + 0.5) / f64::from(each);
                         let act = self.active_sample((t / self.cal.sample_h).floor() as i64);
-                        let pairs: Vec<_> = (act.iter())
-                            .map(|(a, born, k)| (a.clone(), &born[*k]))
-                            .collect();
-                        storms::effect(&pairs, s.x, s.east, s.north).d_t
+                        let pairs = act.iter().map(|(a, born, k)| (a, &born[*k]));
+                        storms::effect_of(pairs, s.x, s.east, s.north).d_t
                     })
                     .sum();
                 sum / f64::from(each)
