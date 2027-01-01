@@ -10,7 +10,6 @@ we-society polity::tests::five_centuries_at_three_tiers_keep_the_polity_invarian
 we-world genesis::tests::species_and_households::a_world_of_a_small_species | not known; red on 2027-01-01 | genesis.hh.0.child.0: 10.141539193302892
 we-world::all determinism::the_yearly_rows_of_a_far_skip_are_in_time_order | bbdfdc8 2026-12-31 | the home country fights no war in 80 years
 we-world::all genesis_full::full_genesis_builds_a_home_in_a_country_and_is_deterministic | not known; red on 2027-01-01 | golden mismatch in crates/we-world/tests/golden/genesis.json (old -> new): after_30h: `"466726f1646b4e9c89ed38136fb06009"` -> `"4dc25ec7bbd97f0ce21079fc63748ebd"` genesis: `"7c7c242c76ebda56ed57ff1c836736de"` -> `"ea98599c73592dc3784afff8c0... #0c36590d
-we-world::all genesis_full::known_people_of_the_home_keep_their_occupations | c69cb31 2026-12-31 | assertion `left == right` failed left: 7 right: 5
 we-world::all genesis_full::polity_facts_come_from_the_polity_simulator | bbdfdc8 2026-12-31 | no war between map countries within 300 years (seed 1, countries [PolityId(0), PolityId(1), PolityId(2)])
 we-world::all golden_matrix::golden_matrix | not known; red on 2027-01-01 | planet_s1_p8.d30: no hazard:event event in the window: {"sim.action": 6124, "sim.applied": 1120, "sim.arrived": 389, "sim.attendance": 180, "sim.background": 72, "sim.birthday": 2, "sim.body": 9, "sim.fell_ill": 9, "sim.forgot": 7, "sim.lef... #94a949fd
 we-world::all residents::a_far_skip_leaves_living_newcomers_in_the_window_and_the_dead_stay_dead | not known; red on 2027-01-01 | timed out

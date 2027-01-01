@@ -4,6 +4,8 @@
 #![allow(clippy::unwrap_used)]
 mod common;
 use common::*;
+use std::collections::BTreeMap;
+use we_contracts::genesis::GenesisSpec;
 use we_core::id::WorldSeed;
 use we_core::record::MemStore;
 use we_core::sched::Lod;
@@ -190,71 +192,126 @@ fn polity_facts_come_from_the_polity_simulator() {
     assert_eq!(polity.facts(home, y0), Ok(f0));
 }
 
+/// Whether somebody whom a genesis home knows works, by what its record says of him. Of whom it tells no age it is the word for him. Kin come
+/// out of the lived generations (we-society `village`) and work by their age: who keeps a house always, else who is neither a child nor old. None =
+/// the record does not tell it: somebody has to mind a small child, or he is about to change over, for a family is told by up to a year off.
+fn works(
+    home: &we_contracts::world::HomeSetup,
+    year: f64,
+    k: &we_contracts::world::KnownPerson,
+) -> Option<bool> {
+    use we_society::village::{KEEPS_HOUSE_Y, OLD_Y};
+    let Some(age) = k.age_years.map(|a| a / year) else {
+        let word = k.relation.as_str();
+        return Some(we_society::household::known_person_works(word));
+    };
+    let of_kin = || home.houses.iter().flat_map(|h| &h.members);
+    let heads = of_kin().filter(|m| m.relation.as_str() == "head");
+    let mut heads = heads.map(|m| m.person_id).chain(home.holder);
+    if heads.any(|id| id == k.person_id) {
+        return Some(true);
+    }
+    if age < KEEPS_HOUSE_Y - 1.0 || age > OLD_Y + 1.0 {
+        return Some(false);
+    }
+    let known = home.people.iter().map(|c| (c.mother, c.age_years));
+    let mut all = known.chain(of_kin().map(|m| (m.mother, Some(m.age_years))));
+    let small = |a: f64| a / year < 4.0;
+    let nurses = all.any(|(m, a)| m == Some(k.person_id) && a.is_some_and(small));
+    let grown = age > KEEPS_HOUSE_Y + 1.0 && age < OLD_Y - 1.0;
+    (grown && !nurses).then_some(true)
+}
+
 /// truth:T3: the known people of the genesis home carry the society's occupation into the world
-/// (the head has the home's occupation; working relatives, friend, neighbour and landlord their own;
-/// colleague and boss one of the head's workplace; children and grandparents none).
+/// (the head has the home's occupation; kin that grew up in it and live here the same, for a trade is learned at home; friend, neighbour and
+/// landlord their own; colleague and boss one of the head's workplace; children and the old none). So in every world.
 #[test]
 fn known_people_of_the_home_keep_their_occupations() {
-    use we_society::household::known_person_works;
-    // Every home has a friend and a neighbour, who work.
-    let d = we_world::genesis::derive(WorldSeed(1), &spec(3), &full_cfg()).expect("derive");
+    use we_contracts::genesis::TechTier;
+    let tiers = [
+        TechTier::Medieval,
+        TechTier::Neolithic,
+        TechTier::Industrial,
+    ];
+    let worlds = (1..=9).zip(tiers.into_iter().cycle());
+    // How many were met of the kin (by their age on record) and of the others, here and elsewhere, who work and who do not.
+    let mut met: BTreeMap<(bool, bool, Option<bool>), usize> = BTreeMap::new();
+    std::thread::scope(|s| {
+        let all: Vec<_> = worlds
+            .map(|(seed, tier)| s.spawn(move || known_people(seed, tier)))
+            .collect();
+        for of in all.into_iter().flat_map(|t| t.join().unwrap()) {
+            *met.entry(of).or_default() += 1;
+        }
+    });
+    for seen in [
+        (true, true, Some(true)),
+        (true, true, Some(false)),
+        (true, false, Some(true)),
+        (false, true, Some(true)),
+    ] {
+        assert!(met.contains_key(&seen), "{seen:?} was never met: {met:?}");
+    }
+}
+
+/// Looks at everybody whom the home of one world knows: whether he is kin with an age on record, whether he lives here, whether he works.
+fn known_people(
+    seed: u64,
+    tier: we_contracts::genesis::TechTier,
+) -> Vec<(bool, bool, Option<bool>)> {
+    let asked = GenesisSpec {
+        tech: Some(tier),
+        ..spec(3)
+    };
+    let d = we_world::genesis::derive(WorldSeed(seed), &asked, &full_cfg()).expect("derive");
+    let year = d.kind().years(we_sim::life::work_age_y(tier)) / we_society::village::KEEPS_HOUSE_Y;
     let home = d.home.expect("a planet world has a home");
-    let e = full(1, 3);
+    let e = Engine::genesis(WorldSeed(seed), &asked, full_cfg(), MemStore::new());
+    let e = e.expect("full genesis");
     let st = e.god().state();
-    let mut working = 0;
-    for k in &home.people {
-        let natural = format!("genesis.kin.{}", k.person_id.0);
-        let (_, p) = st
-            .people
-            .iter()
-            .find(|(_, p)| p.core.natural == natural)
-            .expect("every known person is in the world");
-        assert_eq!(
-            p.core.occupation.as_deref(),
-            k.occupation.as_ref().map(|o| o.as_str()),
-            "{natural} ({})",
-            k.relation.as_str()
-        );
-        working += usize::from(k.occupation.is_some());
-    }
-    assert!(working > 0, "no known person of the home has an occupation");
-    assert_eq!(
-        working,
-        home.people
-            .iter()
-            .filter(|k| known_person_works(k.relation.as_str()))
-            .count()
-    );
-    let head = st
-        .people
-        .iter()
-        .find(|(_, p)| p.core.natural == "genesis.head")
-        .expect("head")
-        .1;
+    let of = |natural: &str| {
+        let mut all = st.people.iter().map(|(_, p)| p);
+        all.find(|p| p.core.natural == natural)
+    };
     let place = |p: &we_sim::state::Person| p.econ.job.as_ref().and_then(|j| j.place);
-    assert!(place(head).is_some(), "the head has a workplace");
-    for r in ["colleague", "boss"] {
-        let k = home
-            .people
-            .iter()
-            .find(|k| k.relation.as_str() == r)
-            .expect("every home has a colleague and a boss");
-        assert!(k.occupation.is_some(), "the {r} works with the head");
-        let natural = format!("genesis.kin.{}", k.person_id.0);
-        let p = st
-            .people
-            .iter()
-            .find(|(_, p)| p.core.natural == natural)
-            .expect("a known person")
-            .1;
-        assert_eq!(place(p), place(head), "the {r} works where the head does");
-    }
-    // Of a child it is the job of the parent who holds the home; the default spec asks for no child.
-    assert_eq!(home.holder, None, "the head earns his own living");
+    // A parent who holds the home has the name of his kinship.
+    let top = match home.holder {
+        Some(holder) => of(&format!("genesis.kin.{}", holder.0)),
+        None => of("genesis.head"),
+    };
+    let top = top.expect("who keeps the home is in the world");
     assert_eq!(
-        head.core.occupation.as_deref(),
-        Some(home.occupation.as_str())
+        top.core.occupation.as_deref(),
+        Some(home.occupation.as_str()),
+        "seed {seed}: who keeps the home earns its living"
     );
+    assert!(place(top).is_some(), "seed {seed}: he has a workplace");
+    let mut met = Vec::new();
+    for k in &home.people {
+        let word = k.relation.as_str();
+        let who = format!("seed {seed} {tier:?}: {word} of {:?}", k.age_years);
+        let occupation = k.occupation.as_ref().map(|o| o.as_str());
+        let works = works(&home, year, k);
+        if let Some(works) = works {
+            assert_eq!(occupation.is_some(), works, "{who}: {occupation:?}");
+        }
+        let (kin, here) = (k.age_years.is_some(), k.settlement_id == home.city_id);
+        if kin && here && occupation.is_some() {
+            assert_eq!(occupation, Some(home.occupation.as_str()), "{who}");
+        }
+        let Some(p) = of(&format!("genesis.kin.{}", k.person_id.0)) else {
+            // Of a drawn family only who would be older than anybody gets is not there.
+            let elder = ["mother", "father", "grandmother", "grandfather"].contains(&word);
+            assert!(elder && !kin, "{who} is not in the world");
+            continue;
+        };
+        assert_eq!(p.core.occupation.as_deref(), occupation, "{who}");
+        if matches!(word, "colleague" | "boss") {
+            assert_eq!(place(p), place(top), "{who} works where the head does");
+        }
+        met.push((kin, here, works));
+    }
+    met
 }
 
 /// REQ-COSMOS-10 and stubs:S16: the cataclysm schedule of a planet world has its regions peopled
