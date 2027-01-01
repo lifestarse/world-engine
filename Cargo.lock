@@ -1054,6 +1054,7 @@ dependencies = [
  "we-environ",
  "we-fight",
  "we-hazards",
+ "we-invariants",
  "we-laws",
  "we-links",
  "we-mind",

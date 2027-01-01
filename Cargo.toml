@@ -70,6 +70,7 @@ we-acts-material = { path = "crates/we-acts-material" }
 we-acts-social = { path = "crates/we-acts-social" }
 we-links = { path = "crates/we-links" }
 we-world = { path = "crates/we-world" }
+we-invariants = { path = "crates/we-invariants" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -668,7 +668,7 @@ fn one_who_dies_on_the_way_in_is_not_admitted_and_his_death_stands() {
     let deaths = e.god().deaths(EventSeq(1), EventSeq(u64::MAX)).unwrap();
     assert_eq!(deaths, vec![p[2]]);
     let print = e.fingerprint().unwrap();
-    let mut again = Engine::open(e.into_store(), None).unwrap();
+    let again = Engine::open(e.into_store(), None).unwrap();
     assert!(!again.st.people.get(p[2]).unwrap().core.alive);
     assert_eq!(again.fingerprint().unwrap(), print);
 }

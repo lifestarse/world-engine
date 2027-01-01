@@ -1,6 +1,5 @@
 //! we-world on other ground: no air, another weight, another day and year, and a whole generated planet.
 use crate::common::*;
-use we_contracts::config::BarePlace;
 use we_contracts::genesis::TechTier;
 use we_core::time::Span;
 use we_invariants::{below_zero, none, within};
@@ -10,40 +9,6 @@ use we_sim::sky::outside_body_env;
 use we_sim::vital::conception_chance;
 use we_sim::SimEvent;
 use we_world::EngineConfig;
-
-const AMOUNTS: [&str; 8] = [
-    "kg",
-    "fat_kg",
-    "lean_kg",
-    "gut_kcal",
-    "gut_ml",
-    "water_def_ml",
-    "lost_l",
-    "mass_kg",
-];
-
-fn places() -> Vec<(&'static str, BarePlace, f64)> {
-    let earth = BarePlace::default();
-    let with = |g: f64, bar: f64, o2: f64, day_min: u32, year_d: f64| {
-        let mut p = earth;
-        (
-            p.physics.gravity_ms2,
-            p.physics.pressure_bar,
-            p.physics.o2_bar,
-        ) = (g, bar, o2);
-        (p.day_min, p.year_s) = (day_min, year_d * 86_400.0);
-        // Spring begins after a quarter of the year.
-        p.spring_equinox_day = (p.year_s / (f64::from(day_min) * 60.0) / 4.0).floor();
-        p
-    };
-    vec![
-        ("light, thin air", with(3.7, 0.4, 0.15, 1477, 687.0), -5.0),
-        ("heavy, thick air", with(20.0, 4.0, 0.4, 600, 90.0), 30.0),
-        ("no air", with(1.6, 0.0, 0.0, 1440, 365.0), -60.0),
-        ("a day of 40 days", with(9.0, 1.0, 0.2, 57_600, 200.0), 15.0),
-        ("a year of 10 days", with(9.0, 1.0, 0.2, 1440, 10.0), 15.0),
-    ]
-}
 
 #[test]
 fn a_town_on_other_ground_keeps_its_numbers() {

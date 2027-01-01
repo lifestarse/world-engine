@@ -19,7 +19,7 @@ const DONE_OF: u64 = 12;
 /// The roles a second thing stands in.
 const SECOND: [Role; 3] = [Role::Instrument, Role::Material, Role::Destination];
 /// Native peoples with a body unlike a human's, by species id.
-const PEOPLES: [(u64, &str); 4] = [
+pub(super) const PEOPLES: [(u64, &str); 4] = [
     (81, "flyer"),
     (82, "many_legged"),
     (83, "burrower"),
@@ -118,7 +118,6 @@ impl Found {
 /// The home of a seed with its head in this state.
 fn home_in(s: &State, seed: u64, planet: &Arc<we_cosmos::PlanetModel>) -> Home {
     let mut h = home(seed);
-    let now = h.e.st.now;
     h.e.or.weather = Some(Arc::new(crate::genesis::ConstWeather(
         we_sim::oracles::WeatherSample {
             air_c: if s.frost { -20.0 } else { 16.0 },
@@ -135,29 +134,79 @@ fn home_in(s: &State, seed: u64, planet: &Arc<we_cosmos::PlanetModel>) -> Home {
     if s.fire {
         put_fire(&mut h.e, h.who, here, true);
     }
+    let people = PEOPLES.iter().any(|(_, people)| *people == s.name());
+    let who = h.who;
+    condition(&mut h, who, if people { "healthy" } else { s.name() });
+    if people {
+        h.e.st.now = native(&mut h, s.name(), planet)[usize::from(s.night)];
+    }
+    h
+}
+
+/// Makes the head of the home one of a native people of this planet. Gives the lightest hour of its next 24 and the darkest: a
+/// world with a planet has the light of its own sky.
+pub(super) fn native(
+    h: &mut Home,
+    people: &str,
+    planet: &Arc<we_cosmos::PlanetModel>,
+) -> [Instant; 2] {
+    let id = PEOPLES.iter().find(|(_, name)| *name == people).unwrap().0;
+    h.e.or.model = Some(Arc::clone(planet));
+    let core = &mut h.e.st.people.get_mut(h.who).unwrap().core;
+    core.species = Some(SpeciesId(id));
+    let site = core.site;
+    let hours = (0..24).map(|x| h.e.st.now.saturating_add(Span::minutes(60 * x)));
+    let lit = |at: &Instant| h.e.lux_of(site, *at).unwrap();
+    let by_light = |a: &Instant, b: &Instant| lit(a).total_cmp(&lit(b));
+    let (day, night) = (hours.clone().max_by(by_light), hours.min_by(by_light));
+    [day.unwrap(), night.unwrap()]
+}
+
+/// Brings a person into this condition.
+pub(super) fn condition(h: &mut Home, who: PersonId, name: &str) {
+    let now = h.e.st.now;
     let things: Vec<ItemId> = h.things.values().copied().collect();
-    let ctx = h.e.st.step_ctx(h.who, now);
-    let p = h.e.st.people.get_mut(h.who).unwrap();
+    let ctx = h.e.st.step_ctx(who, now);
+    let p = h.e.st.people.get_mut(who).unwrap();
     p.literacy = Some(2);
     let b = p.body.as_mut().unwrap();
     let t = b.now_min();
-    match s.name() {
+    let hurt = |b: &mut we_body::body::Body, part: BodyPart| {
+        let id = WoundId(900 + part as u64);
+        let mut w = we_body::types::Wound::new(id, part, WoundKind::Cut, 4, 5.0, now);
+        w.limb_told = 2;
+        b.wounds.push(w);
+    };
+    match name {
         "healthy" => {}
         "tired" => {
             b.effort.w_bal_j = 0.0;
             b.needs.sleep = we_body::needs::SleepAnchor::awake(t - 3_000.0, 0.2);
         }
+        "sleepless" => b.needs.sleep = we_body::needs::SleepAnchor::awake(t - 6_000.0, 0.2),
         "hungry" => {
             b.needs.reserves.gut_kcal = 0.0;
             b.needs.reserves.store_kcal = -6_000.0;
         }
+        "wasted" => {
+            let r = &mut b.needs.reserves;
+            (r.gut_kcal, r.store_kcal) = (0.0, -2_000.0);
+            (r.fat_kg, r.lean_kg) = (0.1 * r.fat_kg, 0.7 * r.lean0_kg);
+        }
+        "thirsty" => b.needs.reserves.water_def_ml = 2_500.0,
+        "parched" => b.needs.reserves.water_def_ml = 6_000.0,
+        "drunk" => b.intox.bac_g_l = 2.0,
         "hurt_hand" => {
-            let (arm, cut) = (BodyPart::RightArm, WoundKind::Cut);
-            let mut w = we_body::types::Wound::new(WoundId(900), arm, cut, 4, 5.0, now);
-            w.limb_told = 2;
-            b.wounds.push(w);
+            hurt(b, BodyPart::RightArm);
             assert_eq!(b.hands_work(), [false, true]);
         }
+        "hurt_hands" => {
+            hurt(b, BodyPart::RightArm);
+            hurt(b, BodyPart::LeftArm);
+            assert_eq!(b.hands_work(), [false, false]);
+        }
+        "hurt_leg" => hurt(b, BodyPart::LeftLeg),
+        "numb_hands" => b.thermal.hand_exposure = 1.0,
         "lying" => b.posture = Posture::LieDown,
         "asleep" => {
             b.fall_asleep(None, None, &ctx, &mut Vec::new());
@@ -170,7 +219,7 @@ fn home_in(s: &State, seed: u64, planet: &Arc<we_cosmos::PlanetModel>) -> Home {
         }
         "full_hands" => {
             for id in things.iter().take(2) {
-                put(&mut h.e, *id, h.who, PersonSlot::Hand);
+                put(&mut h.e, *id, who, PersonSlot::Hand);
             }
         }
         "child" => {
@@ -178,28 +227,12 @@ fn home_in(s: &State, seed: u64, planet: &Arc<we_cosmos::PlanetModel>) -> Home {
             p.core.born = now - Span::years(7).unwrap();
         }
         "illiterate" => p.literacy = Some(0),
-        people => {
-            let id = PEOPLES.iter().find(|(_, name)| *name == people).unwrap().0;
-            p.core.species = Some(SpeciesId(id));
-            h.e.or.model = Some(Arc::clone(planet));
-            // A world with a planet has the light of its own sky.
-            let site = h.e.st.people.get(h.who).unwrap().core.site;
-            let hours = (0..24).map(|x| now.saturating_add(Span::minutes(60 * x)));
-            let lit = |at: &Instant| h.e.lux_of(site, *at).unwrap();
-            let by_light = |a: &Instant, b: &Instant| lit(a).total_cmp(&lit(b));
-            let at = if s.night {
-                hours.min_by(by_light)
-            } else {
-                hours.max_by(by_light)
-            };
-            h.e.st.now = at.unwrap();
-        }
+        _ => panic!("{name}"),
     }
-    h
 }
 
 /// A mixing of a number that spreads the sample evenly (splitmix64).
-fn mixed(n: u64) -> u64 {
+pub(super) fn mixed(n: u64) -> u64 {
     let z = n.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);

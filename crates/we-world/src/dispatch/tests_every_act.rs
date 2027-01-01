@@ -1,6 +1,7 @@
 //! Every class of act there is, on every sort of thing that lies about in a home, on another person and on nothing: more than ten
 //! thousand cases, made out of the catalogue and the world and not written down one by one. A new class and a new thing are
 //! in here by themselves.
+mod billion;
 mod millions;
 
 use super::tests::{tell_laws, with_matter};
@@ -38,15 +39,14 @@ enum About {
 }
 
 fn home(seed: u64) -> Home {
+    home_on(seed, crate::config::EngineConfig::bare())
+}
+
+fn home_on(seed: u64, cfg: crate::config::EngineConfig) -> Home {
     let mut spec: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
     spec.persons = 2;
-    let mut e = Engine::genesis(
-        we_core::id::WorldSeed(seed),
-        &spec,
-        crate::config::EngineConfig::bare(),
-        MemStore::new(),
-    )
-    .unwrap();
+    let store = MemStore::new();
+    let mut e = Engine::genesis(we_core::id::WorldSeed(seed), &spec, cfg, store).unwrap();
     tell_laws(&mut e);
     let who = e.info().head.unwrap();
     let other = e.st.people.iter().map(|(id, _)| id).find(|id| *id != who);

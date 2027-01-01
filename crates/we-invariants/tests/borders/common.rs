@@ -1,5 +1,6 @@
 //! Small worlds and their books, for the borders of we-sim and we-world.
 use std::collections::{BTreeMap, BTreeSet};
+use we_contracts::config::BarePlace;
 use we_contracts::effect::{Effect, Party};
 use we_contracts::genesis::GenesisSpec;
 use we_core::canon::Hash128;
@@ -107,6 +108,78 @@ pub fn faults_of_books(st: &WorldState) -> Vec<String> {
     let mut out = Ledger::new().unbalanced(&l, 0);
     out.extend(l.overdrawn(may_owe));
     out
+}
+
+/// Amounts that are never below zero, as keys of a serialized state.
+pub const AMOUNTS: [&str; 8] = [
+    "kg",
+    "fat_kg",
+    "lean_kg",
+    "gut_kcal",
+    "gut_ml",
+    "water_def_ml",
+    "lost_l",
+    "mass_kg",
+];
+
+/// Other ground than the Earth, each with the temperature of its air, C.
+pub fn places() -> Vec<(&'static str, BarePlace, f64)> {
+    let earth = BarePlace::default();
+    let with = |g: f64, bar: f64, o2: f64, day_min: u32, year_d: f64| {
+        let mut p = earth;
+        (
+            p.physics.gravity_ms2,
+            p.physics.pressure_bar,
+            p.physics.o2_bar,
+        ) = (g, bar, o2);
+        (p.day_min, p.year_s) = (day_min, year_d * 86_400.0);
+        // Spring begins after a quarter of the year.
+        p.spring_equinox_day = (p.year_s / (f64::from(day_min) * 60.0) / 4.0).floor();
+        p
+    };
+    vec![
+        ("light, thin air", with(3.7, 0.4, 0.15, 1477, 687.0), -5.0),
+        ("heavy, thick air", with(20.0, 4.0, 0.4, 600, 90.0), 30.0),
+        ("no air", with(1.6, 0.0, 0.0, 1440, 365.0), -60.0),
+        ("a day of 40 days", with(9.0, 1.0, 0.2, 57_600, 200.0), 15.0),
+        ("a year of 10 days", with(9.0, 1.0, 0.2, 1440, 10.0), 15.0),
+    ]
+}
+
+/// All matter of a state, as its JSON, to the grain: what lies in lumps by where in the state they are, and the book of what left
+/// them. Together it weighs the same for ever. What fell on the ground and the gas of a fire are in the book already.
+pub fn matter(state: &serde_json::Value) -> Ledger {
+    use serde_json::Value;
+    fn stuff(v: &Value) -> i128 {
+        let grains = v.as_object().unwrap().values();
+        grains
+            .map(|g| g.as_str().unwrap().parse::<i128>().unwrap())
+            .sum()
+    }
+    fn lumps(v: &Value) -> i128 {
+        match v {
+            Value::Array(a) => a.iter().map(lumps).sum(),
+            Value::Object(m) => {
+                let rows = m.iter().filter(|(k, _)| *k != "space");
+                rows.map(|(k, x)| match k.as_str() {
+                    "stuff" if x.is_object() => stuff(x),
+                    _ => lumps(x),
+                })
+                .sum()
+            }
+            _ => 0,
+        }
+    }
+    let mut l = Ledger::new();
+    for (place, v) in state.as_object().unwrap() {
+        let grains = match place.as_str() {
+            "laid" => continue,
+            "matter_out" => v.as_object().unwrap().values().map(stuff).sum(),
+            _ => lumps(v),
+        };
+        l.add("matter", place, grains);
+    }
+    l
 }
 
 pub fn things(st: &WorldState) -> BTreeMap<ItemId, String> {

@@ -36,6 +36,8 @@ smallvec = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+# The balances of a world, and the list of its known sources and sinks.
+we-invariants = { workspace = true }
 # Workspace tests (domain and event-kind uniqueness) read the constants of every crate.
 we-astro = { workspace = true }
 

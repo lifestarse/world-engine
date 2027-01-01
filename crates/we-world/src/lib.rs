@@ -19,6 +19,9 @@
 #![allow(clippy::nonminimal_bool)]
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+#[cfg(test)]
+extern crate self as we_world;
+
 mod ahead;
 pub mod config;
 pub mod control;
