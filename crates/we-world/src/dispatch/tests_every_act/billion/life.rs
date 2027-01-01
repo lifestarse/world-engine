@@ -32,6 +32,7 @@ impl Draw {
 struct Deed {
     cls: ClassId,
     about: Vec<(Role, EntityRef)>,
+    keys: Vec<HKey>,
     words: String,
 }
 
@@ -167,6 +168,7 @@ fn choose(b: &mut Bench, obs: &Observation, r: &mut Draw) -> Option<Deed> {
                 cls: cls.clone(),
                 words: words.collect::<Vec<_>>().join(", "),
                 about: about.iter().map(|(role, (r, _))| (*role, *r)).collect(),
+                keys: about.iter().map(|(_, (_, k))| k.clone()).collect(),
             });
         }
     }
@@ -342,9 +344,11 @@ fn go_through(
             );
             break;
         }
+        let other = ActorId::Person(b.h.other);
+        let other_named = deed.keys.contains(&HKey::Actor(other));
         let results = b.h.e.sessions.get(&c).map(|s| s.inbox.results.clone());
         for why in results.iter().flatten().filter_map(|x| x.refusal) {
-            if why != RefuseReason::ContestLost {
+            if !lost_to_another(&deed.cls, other_named, why) {
                 fault(cls, format!("refused: {}", code_of(why)), words.clone());
             }
         }

@@ -28,7 +28,7 @@ pub(super) const LOOKS: [&str; 6] = [
     "things_exchange.weigh",
 ];
 /// The classes that lay a thing into something: with a store of food as the end of the way they lay it in there.
-const LAYS_IN: [&str; 3] = ["food.store", "put_in", "things_exchange.put_in"];
+pub(super) const LAYS_IN: [&str; 3] = ["food.store", "put_in", "things_exchange.put_in"];
 
 /// What the roles of an act name, in keys of the world; None = a name nobody could resolve.
 pub(super) type Keys = BTreeMap<Role, Option<HKey>>;
@@ -196,10 +196,13 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// The thing that is laid into a store, or why it does not go in there.
+    /// The thing that is laid into a store by an act of this class, or why it does not go in there. The store is no thing the judge of
+    /// the acts knows, but who lays something in does it with his body and his hands as in any other act, and that judge says
+    /// whether he can.
     pub(super) fn goes_in(
         &self,
         person: PersonId,
+        cls: &ClassId,
         what: Option<&HKey>,
         into: FoodAt,
     ) -> Result<ItemId, RefuseReason> {
@@ -225,7 +228,22 @@ impl<S: EventStore> Engine<S> {
         if it.owner.is_some_and(|a| !ours(a)) || self.st.attached.contains(&it.id) || !keeps {
             return Err(RefuseReason::ThingUnfit);
         }
-        Ok(it.id)
+        let af = ActFrame {
+            cls: cls.clone(),
+            lemma: None,
+            roles: BTreeMap::from([(Role::Patient, RoleFill::Entity(TargetRef::Item(it.id)))]),
+            unbound: Vec::new(),
+            source: FrameSource::Menu,
+        };
+        let cat = &self.acts.catalog;
+        let plan = we_acts::decompose(cat, &af).map_err(|no| no.reason)?;
+        let look = self.look_about(person, &[], &[it.id], None);
+        let facts = look.ok_or(RefuseReason::World)?.facts;
+        let ruling = we_acts::judge_family_plan(cat, &plan, &facts, true);
+        match ruling.ok {
+            true => Ok(it.id),
+            false => Err(ruling.reason.unwrap_or(RefuseReason::Unclear)),
+        }
     }
 
     /// Judges an act about a piece of food in a store as if he had it in his hand already: it is put there, the act is

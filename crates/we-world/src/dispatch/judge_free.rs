@@ -338,7 +338,7 @@ impl<S: EventStore> Engine<S> {
         match self.course(person, &af.cls, &roles, None, look.scene)? {
             Course::LayIn(into) => {
                 let what = roles.get(&Role::Patient).and_then(|k| k.as_ref());
-                self.goes_in(person, what, into)?;
+                self.goes_in(person, &af.cls, what, into)?;
                 Ok(May::of(STOW_S as f64))
             }
             Course::Act | Course::Taken(_) => {

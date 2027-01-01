@@ -269,7 +269,7 @@ impl<S: EventStore> Engine<S> {
     ) -> FreeRun {
         let me = ActorId::Person(person);
         let what = self.keys_of(c, person, frame).remove(&Role::Patient);
-        let id = match self.goes_in(person, what.flatten().as_ref(), into) {
+        let id = match self.goes_in(person, &frame.class, what.flatten().as_ref(), into) {
             Ok(id) => id,
             Err(why) => return self.no_food_act(person, frame, why),
         };

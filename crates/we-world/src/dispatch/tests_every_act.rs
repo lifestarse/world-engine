@@ -162,9 +162,31 @@ fn the_judge_of_every_act_says_the_same_twice_and_changes_nothing() {
     );
 }
 
-/// Does an act about things and persons, and gives why it was refused. Somebody else may have a say in it, and he loses:
-/// nobody could foresee that.
+/// The acts that ask another for something, who may say no.
+const ASKS_ANOTHER: [&str; 6] = [
+    "talk_society.marry",
+    "talk_society.challenge",
+    "talk_society.reconcile",
+    "talk_society.apologize",
+    "talk_society.request",
+    "things_exchange.borrow",
+];
+
+/// Somebody else had a say in it, and he lost or was told no: nobody could foresee that.
+fn lost_to_another(cls: &ClassId, other_named: bool, why: RefuseReason) -> bool {
+    let asks = other_named && ASKS_ANOTHER.contains(&cls.as_str());
+    why == RefuseReason::ContestLost || why == RefuseReason::OtherRefused && asks
+}
+
+/// Does an act about things and persons, and gives why it was refused, when it was not for the will of another
+/// (`lost_to_another`).
 fn refusal(h: &mut Home, cls: &ClassId, about: &[(Role, HKey)]) -> Option<RefuseReason> {
+    let other_named = (about.iter()).any(|(_, key)| *key == HKey::Actor(ActorId::Person(h.other)));
+    let why = done(h, cls, about).refusal;
+    why.filter(|why| !lost_to_another(cls, other_named, *why))
+}
+
+fn done(h: &mut Home, cls: &ClassId, about: &[(Role, HKey)]) -> FreeRun {
     let session = h.e.sessions.get_mut(&h.c).unwrap();
     let named = about.iter().map(|(role, key)| {
         let handle = Handle(session.handle(key.clone()));
@@ -181,8 +203,92 @@ fn refusal(h: &mut Home, cls: &ClassId, about: &[(Role, HKey)]) -> Option<Refuse
         topic: None,
         due_days: None,
     };
-    let run = h.e.act_through(h.c, h.who, &frame);
-    run.refusal.filter(|why| *why != RefuseReason::ContestLost)
+    h.e.act_through(h.c, h.who, &frame)
+}
+
+/// Who is unconscious does nothing: no act there is, about nothing, another person, a thing or food, also laid into the store of his
+/// home. The judge says so, and so does the doing. Nor does a sleeper lay anything in.
+#[test]
+fn nobody_acts_without_his_senses() {
+    use we_contracts::effect::{FoodAt, Party};
+    let (mut cases, mut wrong) = (0, BTreeMap::<String, Vec<String>>::new());
+    for how in ["unconscious", "asleep"] {
+        let mut h = home(SEEDS[0]);
+        let foods = ["bread", "meat", "berries"]
+            .map(|food| (food.to_string(), billion::thing(&mut h, food)));
+        let things: Vec<(String, ItemId)> = (h.things.clone().into_iter().step_by(2))
+            .chain(foods)
+            .collect();
+        let who = h.who;
+        millions::condition(&mut h, who, how);
+        // A verb of the world is asked of a sleeper too: he gets up by it. Here he only lays in.
+        let skips = |cls: &ClassId| how == "asleep" && !course::LAYS_IN.contains(&cls.as_str());
+        let other = HKey::Actor(ActorId::Person(h.other));
+        let purse = we_sim::household::purse_head(&h.e.st, h.who).unwrap_or(h.who);
+        let at = FoodAt::Of(Party::Person(purse));
+        let no = we_contracts::makeup::spec_no("bread").unwrap();
+        let store = (Role::Destination, HKey::Lot { at, no });
+        let mut about = vec![
+            ("nothing".to_string(), About::Nothing, vec![]),
+            (
+                "somebody".to_string(),
+                About::Other,
+                vec![(Role::Patient, other)],
+            ),
+        ];
+        for (spec, id) in things {
+            let it = (Role::Patient, HKey::Item(id));
+            about.push((spec.clone(), About::InHand(id), vec![it.clone()]));
+            if we_contracts::makeup::is_food(&spec) {
+                about.push((
+                    format!("{spec} into the store"),
+                    About::InHand(id),
+                    vec![it, store.clone()],
+                ));
+            }
+        }
+        let stood = h.e.st.clone();
+        for (what, one, roles) in about {
+            if let About::InHand(id) = one {
+                put(&mut h.e, id, h.who, PersonSlot::Hand);
+            }
+            let stands = h.e.st.clone();
+            for (cls, answer) in judged(&h, one) {
+                if skips(&cls) {
+                    continue;
+                }
+                cases += 1;
+                let mut note = |whose: &str| {
+                    let row = format!("{}: {whose} {how}", cls.as_str());
+                    wrong.entry(row).or_default().push(what.clone());
+                };
+                if answer.is_ok() {
+                    note("allowed to who is");
+                }
+                let run = done(&mut h, &cls, &roles);
+                if run.refusal.is_none() {
+                    note("done by who is");
+                }
+                h.e.st = stands.clone();
+            }
+            h.e.st = stood.clone();
+        }
+    }
+    assert!(cases >= CASES, "{cases} cases");
+    let rows = wrong.iter().map(|(row, on)| {
+        format!(
+            "{row}, {} times: {}",
+            on.len(),
+            on[..on.len().min(4)].join(", ")
+        )
+    });
+    let rows: Vec<String> = rows.collect();
+    assert!(
+        rows.is_empty(),
+        "{} sorts in {cases} cases:\n{}",
+        rows.len(),
+        rows.join("\n")
+    );
 }
 
 /// The same holds for the food in the store of his home, which he has not yet in his hand: every act about every sort of

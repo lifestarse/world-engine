@@ -110,7 +110,7 @@ fn foods() -> &'static [&'static str] {
 }
 
 /// A new thing of this name, his own, as the world makes it.
-fn thing(h: &mut Home, name: &str) -> ItemId {
+pub(super) fn thing(h: &mut Home, name: &str) -> ItemId {
     let row = gear::spec(name);
     let kind = match (row, name) {
         (Some(row), _) => gear::item_kind(row),
