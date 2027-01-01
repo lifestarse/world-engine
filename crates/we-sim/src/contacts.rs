@@ -662,11 +662,14 @@ pub fn quarrel(
                     .value(*x, *y, axis, pm, &bases, day_min, &or.mind.ties),
             )
         };
-        let (grudge, fear) = (tie(TieAxis::Grudge), tie(TieAxis::Fear));
+        let grudge = tie(TieAxis::Grudge);
+        if grudge < f64::from(cfg.quarrel_grudge) {
+            return false;
+        }
+        let fear = tie(TieAxis::Fear);
         let obeys = st.traits(*x).share(Trait::Obedience);
         let chance = cfg.quarrel_per_h * grudge / 100.0 * (1.0 - fear / 100.0) * (1.5 - obeys);
-        grudge >= f64::from(cfg.quarrel_grudge)
-            && det_unit(st.seed, D_QUARREL, (*x, *y, pm.div_euclid(60))) < chance
+        det_unit(st.seed, D_QUARREL, (*x, *y, pm.div_euclid(60))) < chance
     })
 }
 
