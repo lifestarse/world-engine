@@ -252,6 +252,44 @@ fn run_at(
     (out, events)
 }
 
+/// \[NEW\] `pid` is at `to` at `there`, having left `road` earlier: the walk before an act. He has walked it, whatever comes
+/// of the act.
+pub(crate) fn walk_to(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    to: PlaceId,
+    road: Span,
+    there: Instant,
+) -> Vec<SimEvent> {
+    let who = ActorId::Person(pid);
+    let mv = [
+        Effect::Time { who, spent: road },
+        Effect::Move {
+            who,
+            to: we_contracts::effect::Location {
+                place: to,
+                pos: None,
+            },
+        },
+    ];
+    let unknown = crate::agents::where_at(st, pid, there)
+        .is_some_and(|here| road_unknown(st, or, pid, here, to));
+    match apply_effects(st, or, &mv, None, there) {
+        Ok(mut ev) => {
+            // An unknown road has no minutes in the queue either, so he set out at `there`.
+            if unknown {
+                ev.extend(st.gap(ROAD_GAP, ROAD_ABOUT));
+            }
+            ev
+        }
+        Err(e) => {
+            let gap = st.gap("sim.action.commute", format!("{pid:?}:{e}"));
+            gap.into_iter().collect()
+        }
+    }
+}
+
 /// Steps 4-11 of w1 3.7.1 for an accepted request.
 pub(super) fn carry_out(
     st: &mut WorldState,
@@ -365,31 +403,7 @@ pub(super) fn carry_out(
         }
     }
     if let Some(to) = to {
-        let mv = [
-            Effect::Time {
-                who: req.actor,
-                spent: road,
-            },
-            Effect::Move {
-                who: req.actor,
-                to: we_contracts::effect::Location {
-                    place: to,
-                    pos: None,
-                },
-            },
-        ];
-        let unknown = crate::agents::where_at(st, pid, start)
-            .is_some_and(|here| road_unknown(st, or, pid, here, to));
-        match apply_effects(st, or, &mv, None, start) {
-            Ok(ev) => {
-                road_events.extend(ev);
-                // An unknown road has no minutes in the queue either, so he set out at `start`.
-                if unknown {
-                    road_events.extend(st.gap(ROAD_GAP, ROAD_ABOUT));
-                }
-            }
-            Err(e) => road_events.extend(st.gap("sim.action.commute", format!("{pid:?}:{e}"))),
-        }
+        road_events.extend(walk_to(st, or, pid, to, road, start));
     }
     // Handler. What needs no more than it is known already; the rest his feet and hands do now.
     let asked = Asked {

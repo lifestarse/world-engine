@@ -1657,7 +1657,8 @@ The owner, 2026-12-28, after live trials of entries 108 to 117: food, the dead a
 221. **Who chooses what to do reads the purse and the larder as they are at the moment of the choice [NEW].** No folded copy of them is kept across a slice: between two turns he, or another of his household, may have eaten or paid (`DailyWorld::econ`, `household::planned_econ`).
 222. **The judge asks the hand before the act begins [NEW]** (extends 8, 221).
     - What the handler of a verb would refuse (a full stomach, no fire, a locked door, no road, a healer without hands, an empty purse, no cloth) came out only after the act had its number and the road was walked. Now `action::answer` is asked first, in the same instant and with nothing changed; who is refused has begun nothing, and who begins does what the answer said. There is no second opinion.
-    - It knows the world as it stands when he sets out. What changes while he walks or works he learns on the spot.
+    - What fails is no act done. A walk before it that came to nothing stays walked: the minutes are over, and he decides anew from where he stands (`agents::spent_on`). Who goes to a healer sets out by what is so when he leaves; what became of the two on the way shows when he is there, and who faints lies where he had come to.
+    - **Left:** the judge knows the whole world as it stands when he sets out, also a door he has not seen locked and a healer he has not met. He is to go by what he sees and remembers.
     - That somebody else says no is an outcome, not a refusal of the judge. Who bears him a grudge or fears him he does not choose to talk to (`contacts::turns_away`): one test for the choice, the act and the day off screen.
     - Who asks a healer driven from outside has asked him: that is an act of a minute, and the healer is told.
     - Food is judged by the air of the room where it will be cooked, not of the one he stands in.

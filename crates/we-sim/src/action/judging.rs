@@ -763,13 +763,37 @@ pub fn with_port(
     let Some(entry) = entry(req.verb.as_str()).filter(|_| verdict.ok) else {
         return verdict;
     };
-    let Some(pid) = req.actor.person() else {
-        return verdict;
-    };
     let j = facts_of(st, or, req, Some(entry), None);
-    let asked = Asked::of(st, or, pid, req, entry, &j);
-    let said = answer(st, or, &crate::ports::LocalExecutor, &asked, None);
-    said.refusal(&req.verb).unwrap_or(verdict)
+    hand_refuses(st, or, &crate::ports::LocalExecutor, req, entry, &j).unwrap_or(verdict)
+}
+
+/// \[NEW\] Whether who sets out for `req` at `at` could do it as the world stands then: the judge and the hand.
+pub(crate) fn may_begin(
+    st: &WorldState,
+    or: &WorldOracles,
+    exec: &dyn ActExecutor,
+    req: &ActionRequest,
+    at: Instant,
+) -> Verdict {
+    let row = entry(req.verb.as_str());
+    let j = facts_of(st, or, req, row, Some(at));
+    let verdict = verdict_of(&j, row);
+    row.filter(|_| verdict.ok)
+        .and_then(|row| hand_refuses(st, or, exec, req, row, &j))
+        .unwrap_or(verdict)
+}
+
+/// The refusal of the hand of who the judge lets do it.
+fn hand_refuses(
+    st: &WorldState,
+    or: &WorldOracles,
+    exec: &dyn ActExecutor,
+    req: &ActionRequest,
+    entry: &'static CatalogEntry,
+    j: &Judged,
+) -> Option<Verdict> {
+    let asked = Asked::of(st, or, req.actor.person()?, req, entry, j);
+    answer(st, or, exec, &asked, None).refusal(&req.verb)
 }
 
 /// The verdict of a verb its handler could not do.
