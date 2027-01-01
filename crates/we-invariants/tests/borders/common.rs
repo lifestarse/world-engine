@@ -6,6 +6,7 @@ use we_core::canon::Hash128;
 use we_core::id::{ActorId, CellId, EventSeq, ItemId, PersonId, SiteId, WorldSeed};
 use we_core::record::MemStore;
 use we_core::time::Instant;
+use we_invariants::apart::{Lived, Told};
 use we_invariants::Ledger;
 use we_mind::events::{MindEvent, Transfer};
 use we_mind::person::exchange::What;
@@ -138,6 +139,22 @@ pub fn sim_rows(e: &World) -> Vec<(Instant, SimEvent)> {
     rows.iter()
         .filter_map(|(_, ev)| Some((ev.at, ev.decode::<SimEvent>().unwrap()?)))
         .collect()
+}
+
+/// The world as it stands and every row of its log. Sessions and scenes are not seen from outside (we-world): that they are not
+/// the same is told by the fingerprint alone.
+pub fn lived(e: &World) -> Lived {
+    let rows = e.god().events(EventSeq(1), EventSeq(u64::MAX)).unwrap();
+    Lived {
+        state: serde_json::json!({
+            "fingerprint": hash(e).hex(),
+            "state": we_core::canon::to_value(e.god().state()).unwrap(),
+        }),
+        rows: rows
+            .into_iter()
+            .map(|(_, ev)| Told::new(ev.at, &ev.kind, ev.body))
+            .collect(),
+    }
 }
 
 pub fn living(st: &WorldState) -> BTreeSet<PersonId> {

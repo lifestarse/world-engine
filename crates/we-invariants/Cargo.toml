@@ -6,12 +6,12 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# The helpers know nothing of the engine; only the tests do, so no crate of the engine is a normal dependency.
+# The helpers know nothing of the engine but its time and its JSON (we-core, the lowest layer); only the tests know the rest.
 [dependencies]
 serde_json = { workspace = true }
+we-core = { workspace = true }
 
 [dev-dependencies]
-we-core = { workspace = true }
 we-contracts = { workspace = true }
 we-checks = { workspace = true }
 we-laws = { workspace = true }

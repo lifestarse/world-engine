@@ -1647,3 +1647,10 @@ The owner, 2026-12-28, after live trials of entries 108 to 117: food, the dead a
     - `motion`: `walk.leg` is `{"between":{"from":[x,y],"to":[x,y],"done":0.36}}` in cells of `map`, for himself and for whom he sees walking; `no_plan` = the settlement has no plan; `off_plan` = he walks where the map has no ground, or nobody knows his road.
     - Worlds 5 and 306, 20 days: the same fingerprint as with everybody at the crossing, though in world 306 the place of a walker was asked 3361 times and was not the crossing 2795 times.
     - **Left:** the way from a street to a door is a straight line too.
+220. **Two worlds that differ say where [NEW]** (extends 212).
+    - `canon::differ` walks the keys of both sides: a field only one document has is a difference. The comparison in the tests of we-sim walks the keys of the first side only and does not see it; it goes when those tests are moved.
+    - `we_invariants::apart::first_apart` lives one world in two ways and names the first midnight, the first row of the log and up to 20 fields that differ. It looks at the end first and lives the worlds anew only if they end apart: a look on the way would cut the time itself.
+    - Six tests of `borders/world_time.rs` compare the state and every row, not the fingerprint alone. What may differ stands by name in `known.rs` (`CUT`, `SAVED`).
+    - A town on a planet is opened after a kill and after a close, at midnight, at noon, while somebody walks, while somebody is at something and after a skip of 31 days; it is its untouched twin at once and an hour later.
+    - **Found, not mended:** the instant of a row depends on how time is cut (`daily::clock_advance::stamp`): 4 of 1701 rows carry another minute, state and order are the same. `known::STAMPED` leaves those instants out in one test and goes with the fault.
+    - **Left:** sessions and scenes are compared by the fingerprint only; the tests of we-sim and we-world are not moved yet.

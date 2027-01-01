@@ -1,8 +1,9 @@
 //! Helpers of the invariant tests: a ledger that names what does not balance, the one list of known sources and
-//! sinks, a search for amounts below zero and a guard against hangs. The tests stand in `tests/borders`, one file
+//! sinks, a search for amounts below zero, the first difference of two worlds and a guard against hangs. The tests stand in `tests/borders`, one file
 //! for each border between two layers. No crate of the engine depends on this one.
 #![forbid(unsafe_code)]
 
+pub mod apart;
 pub mod known;
 
 use serde_json::Value;

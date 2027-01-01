@@ -10,6 +10,35 @@ pub struct Known {
     pub reason: &'static str,
 }
 
+/// Rows of which a world whose time is cut otherwise tells others on purpose, each with the reason (`apart::first_apart`).
+pub const CUT: &[(&str, &str)] = &[
+    (
+        "world.event advanced",
+        "one for each run that was asked for",
+    ),
+    ("world.event long_skip", "one for each skip"),
+    (
+        "world.event site_lod",
+        "a skip takes each settlement out of focus at its start and back at its end",
+    ),
+    (
+        "sim.event lod_changed",
+        "the same of everybody who lives there",
+    ),
+];
+
+/// A fault that waits, and no intention: these rows carry another instant when time is cut otherwise. Who sets out near the end
+/// of a piece begins his act after it, and `daily::clock_advance::stamp` (we-sim) cuts the instant of the row down to that end.
+/// What the rows say and their order are the same. This list goes when the rows are told at the instant somebody sets out.
+pub const STAMPED: &[(&str, &str)] = &[
+    ("sim.event action", "told at the beginning of the act"),
+    ("sim.event arrived", "told after the act he came for"),
+    ("sim.event mind", "told after the act it is of"),
+];
+
+/// The same of a world that was saved and opened.
+pub const SAVED: &[(&str, &str)] = &[("world.event resumed", "one for each time it was opened")];
+
 pub const KNOWN: &[Known] = &[
     Known {
         flow: "cash: world > person",

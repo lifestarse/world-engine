@@ -1,3 +1,4 @@
+use super::differ::differ;
 use super::patch::{apply, PatchError, PatchOp};
 use super::*;
 use serde_json::json;
@@ -195,4 +196,28 @@ fn patch_wire_format_is_strict() {
     assert!(serde_json::from_str::<PatchOp>("{\"op\":\"remove\",\"path\":\"/a\",\"value\":1}").is_err());
     assert!(serde_json::from_str::<PatchOp>("{\"op\":\"add\",\"path\":\"/a\"}").is_err());
     assert_eq!(to_canon_string(&ok).unwrap(), "{\"op\":\"add\",\"path\":\"/a\",\"value\":1}");
+}
+
+/// Most fields are left out of a document while they are empty, so the two sides often have other keys.
+#[test]
+fn a_field_only_one_side_has_is_a_difference() {
+    let (bare, full) = (json!({"x": 1}), json!({"x": 1, "foul": [3]}));
+    let told = |a, b| {
+        differ(a, b, 20)
+            .iter()
+            .map(|d| d.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(told(&bare, &full), ["/foul: nothing | [3]"]);
+    assert_eq!(told(&full, &bare), ["/foul: [3] | nothing"]);
+    assert!(told(&full, &full).is_empty());
+    let (a, b) = (
+        json!({"l": [1, {"a/b": 2}], "n": 1}),
+        json!({"l": [1, {"a/b": 3}, null], "n": 1.0}),
+    );
+    assert_eq!(
+        told(&a, &b),
+        ["/l/1/a~1b: 2 | 3", "/l/2: nothing | null", "/n: 1 | 1.0"]
+    );
+    assert_eq!(differ(&a, &b, 2).len(), 2);
 }

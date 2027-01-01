@@ -178,7 +178,9 @@ fn write_canon(v: &Value, out: &mut Vec<u8>) -> Result<(), CanonError> {
             }
             serde_json::to_writer(&mut *out, n).map_err(|e| CanonError::Json(e.to_string()))?;
         }
-        Value::String(s) => serde_json::to_writer(&mut *out, s).map_err(|e| CanonError::Json(e.to_string()))?,
+        Value::String(s) => {
+            serde_json::to_writer(&mut *out, s).map_err(|e| CanonError::Json(e.to_string()))?
+        }
         Value::Array(a) => {
             out.push(b'[');
             for (i, x) in a.iter().enumerate() {
@@ -255,7 +257,11 @@ impl Versions {
     pub fn current(data: Hash128) -> Versions {
         Versions {
             format: crate::FORMAT_VERSION,
-            engine: format!("{}+libm-{}", crate::ENGINE_VERSION, crate::math::LIBM_VERSION),
+            engine: format!(
+                "{}+libm-{}",
+                crate::ENGINE_VERSION,
+                crate::math::LIBM_VERSION
+            ),
             rng: crate::rng::RNG_VERSION,
             data,
         }
@@ -407,7 +413,9 @@ fn float_value(v: f64) -> Result<Value, CanonError> {
         return Err(CanonError::NonFinite);
     }
     let v = if v == 0.0 { 0.0 } else { v };
-    Number::from_f64(v).map(Value::Number).ok_or(CanonError::NonFinite)
+    Number::from_f64(v)
+        .map(Value::Number)
+        .ok_or(CanonError::NonFinite)
 }
 
 fn object(map: BTreeMap<String, Value>) -> Value {
@@ -495,10 +503,19 @@ impl Serializer for ValueSer {
     fn serialize_unit_struct(self, _: &'static str) -> Result<Value, CanonError> {
         Ok(Value::Null)
     }
-    fn serialize_unit_variant(self, _: &'static str, _: u32, variant: &'static str) -> Result<Value, CanonError> {
+    fn serialize_unit_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        variant: &'static str,
+    ) -> Result<Value, CanonError> {
         Ok(Value::String(variant.to_string()))
     }
-    fn serialize_newtype_struct<T: Serialize + ?Sized>(self, _: &'static str, v: &T) -> Result<Value, CanonError> {
+    fn serialize_newtype_struct<T: Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        v: &T,
+    ) -> Result<Value, CanonError> {
         v.serialize(self)
     }
     fn serialize_newtype_variant<T: Serialize + ?Sized>(
@@ -529,10 +546,16 @@ impl Serializer for ValueSer {
         Ok(VariantSeqSer(variant, Vec::with_capacity(len)))
     }
     fn serialize_map(self, _: Option<usize>) -> Result<MapSer, CanonError> {
-        Ok(MapSer { map: BTreeMap::new(), key: None })
+        Ok(MapSer {
+            map: BTreeMap::new(),
+            key: None,
+        })
     }
     fn serialize_struct(self, _: &'static str, _: usize) -> Result<MapSer, CanonError> {
-        Ok(MapSer { map: BTreeMap::new(), key: None })
+        Ok(MapSer {
+            map: BTreeMap::new(),
+            key: None,
+        })
     }
     fn serialize_struct_variant(
         self,
@@ -615,7 +638,10 @@ impl ser::SerializeMap for MapSer {
         Ok(())
     }
     fn serialize_value<T: Serialize + ?Sized>(&mut self, v: &T) -> Result<(), CanonError> {
-        let k = self.key.take().ok_or_else(|| CanonError::Json("value without key".into()))?;
+        let k = self
+            .key
+            .take()
+            .ok_or_else(|| CanonError::Json("value without key".into()))?;
         let v = v.serialize(ValueSer)?;
         self.put(k, v)
     }
@@ -626,7 +652,11 @@ impl ser::SerializeMap for MapSer {
 impl ser::SerializeStruct for MapSer {
     type Ok = Value;
     type Error = CanonError;
-    fn serialize_field<T: Serialize + ?Sized>(&mut self, key: &'static str, v: &T) -> Result<(), CanonError> {
+    fn serialize_field<T: Serialize + ?Sized>(
+        &mut self,
+        key: &'static str,
+        v: &T,
+    ) -> Result<(), CanonError> {
         let v = v.serialize(ValueSer)?;
         self.put(key.to_string(), v)
     }
@@ -640,7 +670,11 @@ struct VariantMapSer(&'static str, BTreeMap<String, Value>);
 impl ser::SerializeStructVariant for VariantMapSer {
     type Ok = Value;
     type Error = CanonError;
-    fn serialize_field<T: Serialize + ?Sized>(&mut self, key: &'static str, v: &T) -> Result<(), CanonError> {
+    fn serialize_field<T: Serialize + ?Sized>(
+        &mut self,
+        key: &'static str,
+        v: &T,
+    ) -> Result<(), CanonError> {
         self.1.insert(key.to_string(), v.serialize(ValueSer)?);
         Ok(())
     }
@@ -700,7 +734,11 @@ impl ser::SerializeTupleStruct for KeyVia<SeqSer> {
 impl ser::SerializeStruct for KeyVia<MapSer> {
     type Ok = String;
     type Error = CanonError;
-    fn serialize_field<T: Serialize + ?Sized>(&mut self, key: &'static str, v: &T) -> Result<(), CanonError> {
+    fn serialize_field<T: Serialize + ?Sized>(
+        &mut self,
+        key: &'static str,
+        v: &T,
+    ) -> Result<(), CanonError> {
         ser::SerializeStruct::serialize_field(&mut self.0, key, v)
     }
     fn end(self) -> Result<String, CanonError> {
@@ -710,7 +748,11 @@ impl ser::SerializeStruct for KeyVia<MapSer> {
 impl ser::SerializeStructVariant for KeyVia<VariantMapSer> {
     type Ok = String;
     type Error = CanonError;
-    fn serialize_field<T: Serialize + ?Sized>(&mut self, key: &'static str, v: &T) -> Result<(), CanonError> {
+    fn serialize_field<T: Serialize + ?Sized>(
+        &mut self,
+        key: &'static str,
+        v: &T,
+    ) -> Result<(), CanonError> {
         ser::SerializeStructVariant::serialize_field(&mut self.0, key, v)
     }
     fn end(self) -> Result<String, CanonError> {
@@ -789,10 +831,19 @@ impl Serializer for KeySer {
     fn serialize_unit_struct(self, _: &'static str) -> Result<String, CanonError> {
         Err(key_err("unit_struct"))
     }
-    fn serialize_unit_variant(self, _: &'static str, _: u32, variant: &'static str) -> Result<String, CanonError> {
+    fn serialize_unit_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        variant: &'static str,
+    ) -> Result<String, CanonError> {
         Ok(variant.to_string())
     }
-    fn serialize_newtype_struct<T: Serialize + ?Sized>(self, name: &'static str, v: &T) -> Result<String, CanonError> {
+    fn serialize_newtype_struct<T: Serialize + ?Sized>(
+        self,
+        name: &'static str,
+        v: &T,
+    ) -> Result<String, CanonError> {
         if let Some(tag) = name.strip_prefix(crate::id::ID_MARKER) {
             let raw: u64 = v.serialize(KeySer)?.parse().map_err(|_| key_err(name))?;
             return Ok(crate::id::id_text(tag, raw));
@@ -815,7 +866,11 @@ impl Serializer for KeySer {
     fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, CanonError> {
         Err(key_err("tuple"))
     }
-    fn serialize_tuple_struct(self, name: &'static str, len: usize) -> Result<Self::SerializeTupleStruct, CanonError> {
+    fn serialize_tuple_struct(
+        self,
+        name: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeTupleStruct, CanonError> {
         key_ok(name)?;
         Ok(KeyVia(ValueSer.serialize_tuple_struct(name, len)?))
     }
@@ -827,12 +882,18 @@ impl Serializer for KeySer {
         len: usize,
     ) -> Result<Self::SerializeTupleVariant, CanonError> {
         key_ok(name)?;
-        Ok(KeyVia(ValueSer.serialize_tuple_variant(name, i, variant, len)?))
+        Ok(KeyVia(
+            ValueSer.serialize_tuple_variant(name, i, variant, len)?,
+        ))
     }
     fn serialize_map(self, _: Option<usize>) -> Result<Self::SerializeMap, CanonError> {
         Err(key_err("map"))
     }
-    fn serialize_struct(self, name: &'static str, len: usize) -> Result<Self::SerializeStruct, CanonError> {
+    fn serialize_struct(
+        self,
+        name: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeStruct, CanonError> {
         key_ok(name)?;
         Ok(KeyVia(ValueSer.serialize_struct(name, len)?))
     }
@@ -844,7 +905,9 @@ impl Serializer for KeySer {
         len: usize,
     ) -> Result<Self::SerializeStructVariant, CanonError> {
         key_ok(name)?;
-        Ok(KeyVia(ValueSer.serialize_struct_variant(name, i, variant, len)?))
+        Ok(KeyVia(
+            ValueSer.serialize_struct_variant(name, i, variant, len)?,
+        ))
     }
 }
 
@@ -853,6 +916,8 @@ impl Serializer for KeySer {
 /// Restricted RFC 6902 patch: exactly four operations (add, remove, replace, test), applied atomically.
 /// Paths are RFC 6901 JSON pointers (`~0` = `~`, `~1` = `/`, array indices, `-` = append for add).
 pub mod patch;
+
+pub mod differ;
 
 mod check;
 pub use check::check;
