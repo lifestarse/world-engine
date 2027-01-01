@@ -212,6 +212,12 @@ fn fresh_piece(spec: &str, kelvin: f64) -> Option<Lump> {
     Lump::of_spec(spec, kg, Some(kelvin), Instant::at_minute(0))
 }
 
+/// Whether a curve can tell a lot; else the laws tell this one lot, which takes them long (`KernelMatter::keep`).
+pub(crate) fn has_curve(lot: &Lot) -> bool {
+    let known = makeup::of(lot.spec.as_str()).is_some_and(|m| m.unit_kg.is_some());
+    known && lot.lump.marks.iter().all(|m| m == COOKED)
+}
+
 fn germ_share(lump: &Lump) -> f64 {
     let kg = lump.kg();
     if kg > 0.0 {
@@ -529,11 +535,12 @@ struct Left {
 }
 
 /// A question and its answer, once there is one.
-type Asked<Q, A> = Arc<(Q, OnceLock<A>)>;
+pub(super) type Asked<Q, A> = Arc<(Q, OnceLock<A>)>;
 
 /// The last questions, the newest behind, each answered by a function of itself alone. Who asks while another works it out
 /// waits for him.
-struct Memo<Q, A>(Mutex<VecDeque<Asked<Q, A>>>);
+#[derive(Debug)]
+pub(super) struct Memo<Q, A>(Mutex<VecDeque<Asked<Q, A>>>);
 
 impl<Q, A> Default for Memo<Q, A> {
     fn default() -> Self {
@@ -542,7 +549,19 @@ impl<Q, A> Default for Memo<Q, A> {
 }
 
 impl<Q: PartialEq, A: Clone> Memo<Q, A> {
-    fn of(&self, is_it: impl Fn(&Q) -> bool, new: impl Fn() -> Q, work: impl FnOnce() -> A) -> A {
+    /// The place of a question that was asked before.
+    pub(super) fn asked(&self, is_it: impl Fn(&Q) -> bool) -> Option<Asked<Q, A>> {
+        let all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = all.iter().find(|e| is_it(&e.0)).cloned();
+        known
+    }
+
+    pub(super) fn of(
+        &self,
+        is_it: impl Fn(&Q) -> bool,
+        new: impl Fn() -> Q,
+        work: impl FnOnce() -> A,
+    ) -> A {
         let row = {
             let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             let known = all.iter().find(|e| is_it(&e.0)).cloned();
@@ -572,6 +591,8 @@ pub(crate) struct KernelMatter {
     exact: Memo<(Lot, Vec<(RoomAir, Span)>), Result<Fate, String>>,
     /// How long a lot takes over this fire until it is so hot.
     hot: Memo<(Lot, String, RoomAir, f64), Option<f64>>,
+    /// What became of a lot that was so long over this fire, s.
+    heated: Memo<(Lot, String, RoomAir, f64), Result<Fate, String>>,
     /// The last runs that somebody may go on with, the newest behind.
     begun: Mutex<VecDeque<Arc<Begun>>>,
 }
@@ -585,8 +606,25 @@ impl KernelMatter {
             burnt: Mutex::default(),
             exact: Memo::default(),
             hot: Memo::default(),
+            heated: Memo::default(),
             begun: Mutex::default(),
         }
+    }
+
+    /// A lot over a fire for so long (`heat`).
+    fn over_for(&self, lot: &Lot, way: &str, air: &RoomAir, seconds: f64) -> Result<Fate, String> {
+        let around = self.over(way, air)?;
+        let long = Span::from_seconds_f64(seconds).map_err(|e| e.to_string())?;
+        if long.is_negative() {
+            return Err(format!("{seconds} s cannot be heated"));
+        }
+        let run = self.run_on(lot, around, long);
+        let (lump, gained) = run.map_err(|e| e.to_string())?;
+        Ok(Fate {
+            lump,
+            along_h: None,
+            gained,
+        })
     }
 
     fn curve(&self, key: CurveKey) -> Result<Arc<Curve>, LawsError> {
@@ -602,9 +640,7 @@ impl KernelMatter {
     /// The curves around an air. None: no curve tells this lot.
     fn curves_for(&self, lot: &Lot, air: &RoomAir) -> Result<Option<Between<'_>>, LawsError> {
         let spec = lot.spec.as_str();
-        let known = makeup::of(spec).is_some_and(|m| m.unit_kg.is_some());
-        let plain = lot.lump.marks.iter().all(|m| m == COOKED);
-        let Some(air_key) = AirKey::of(&air.place).filter(|_| known && plain) else {
+        let Some(air_key) = AirKey::of(&air.place).filter(|_| has_curve(lot)) else {
             return Ok(None);
         };
         let x = air.kelvin / STEP_K;
@@ -962,18 +998,11 @@ impl MatterOracle for KernelMatter {
     /// The lot keeps its stamp: it is cooked at the instant to which it is worked out, and who cooks counts the time. What
     /// people call it then (`Lump::marks`) is theirs too.
     fn heat(&self, lot: &Lot, way: &str, air: &RoomAir, seconds: f64) -> Result<Fate, String> {
-        let around = self.over(way, air)?;
-        let long = Span::from_seconds_f64(seconds).map_err(|e| e.to_string())?;
-        if long.is_negative() {
-            return Err(format!("{seconds} s cannot be heated"));
-        }
-        let run = self.run_on(lot, around, long);
-        let (lump, gained) = run.map_err(|e| e.to_string())?;
-        Ok(Fate {
-            lump,
-            along_h: None,
-            gained,
-        })
+        self.heated.of(
+            |(l, w, a, s)| *s == seconds && a == air && w == way && l == lot,
+            || (lot.clone(), way.to_string(), *air, seconds),
+            || self.over_for(lot, way, air, seconds),
+        )
     }
 
     fn seconds_to(&self, lot: &Lot, way: &str, air: &RoomAir, kelvin: f64) -> Option<f64> {

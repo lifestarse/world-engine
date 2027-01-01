@@ -738,6 +738,9 @@ fn recipe(or: &WorldOracles, spec: &SpecKey, air: &RoomAir) -> Option<Recipe> {
 
 fn learn(laws: &Arc<dyn MatterOracle>, spec: &SpecKey, air: &RoomAir) -> Option<Recipe> {
     let key = air_key(spec, air);
+    if let Some(real) = laws.stands_for() {
+        return place_of(real, &key).get().cloned().flatten();
+    }
     let known = place_of(laws, &key);
     let recipe = known.get_or_init(|| work_out(laws.as_ref(), spec, &air_at(&key, air)));
     recipe.clone()
@@ -764,17 +767,23 @@ fn air_at(key: &AirKey, air: &RoomAir) -> RoomAir {
 /// \[NEW\] The recipes nobody has worked out yet that the people of a site can ask for: each food that wants
 /// cooking and lies at home or on the stall or is sold there, in the air of each home and of the room each of them is in, at
 /// these instants.
-/// It only looks; `work_out_recipe` fills them in, on any thread and in any order.
+/// It only looks; `work_out_recipe` fills them in, on any thread and in any order. The air is that of the step of the table, so
+/// the same recipe is always asked for in the same words. `who`: only what these ask for; None = all.
 pub fn recipes_wanted(
     st: &WorldState,
     or: &WorldOracles,
     site: SiteId,
+    who: Option<&BTreeSet<PersonId>>,
     at: &[Instant],
 ) -> Vec<(SpecKey, RoomAir)> {
     let (Some(laws), Some(s)) = (&or.matter, st.sites.get(site)) else {
         return Vec::new();
     };
-    let here = st.people.iter().filter(|(_, p)| p.is_at(site));
+    let meant = |id: &PersonId| who.is_none_or(|w| w.contains(id));
+    let here = st
+        .people
+        .iter()
+        .filter(|(id, p)| meant(id) && p.is_at(site));
     let here: Vec<_> = here.collect();
     let larders = here.iter().map(|(_, p)| &p.econ.larder);
     let lots = larders.chain([&s.market.larder]).flat_map(|l| l.0.iter());
@@ -794,8 +803,8 @@ pub fn recipes_wanted(
             };
             for spec in &specs {
                 let key = air_key(spec, &air);
-                if place_of(laws, &key).get().is_none() && seen.insert(key) {
-                    out.push(((*spec).clone(), air));
+                if place_of(laws, &key).get().is_none() && seen.insert(key.clone()) {
+                    out.push(((*spec).clone(), air_at(&key, &air)));
                 }
             }
         }
@@ -959,14 +968,15 @@ fn raw_of(l: &mut Larder, spec: &SpecKey, left: &mut f64) -> Vec<Lot> {
     lots
 }
 
-/// \[NEW\] Asks the laws on any thread, and before anybody waits, what they will be asked when this cooking is done at `at`, if
-/// the household is driven from outside then: they know the answers. It stores nothing; where something comes between, `cook_for`
-/// asks anew. None = nothing has to be asked.
+/// \[NEW\] Asks the laws on any thread, and before anybody waits, what they will be asked when this cooking is done at `at`: they
+/// know the answers. `exactly`: if the household is driven from outside then. It stores nothing; where something comes between,
+/// `cook_for` asks anew. None = nothing has to be asked.
 pub fn cook_ahead(
     st: &WorldState,
     or: &WorldOracles,
     cook: &Effect,
     at: Instant,
+    exactly: bool,
 ) -> Option<Box<dyn FnOnce() + Send>> {
     let Effect::Cook {
         by,
@@ -995,16 +1005,22 @@ pub fn cook_ahead(
     Some(Box::new(move || {
         let usual = learn(&laws, &spec, &air);
         let way = Some(way.as_str()).filter(|w| !w.is_empty());
-        let (Some(way), long) = how(usual.as_ref(), way, seconds, true) else {
+        let (Some(way), long) = how(usual.as_ref(), way, seconds, exactly) else {
             return;
         };
         let mut book = MatterBook::default();
         for lots in pools {
             let mut there = Larder::default();
             for (mut lot, cells) in lots {
-                if let Some(Ok(fate)) = cells.map(|c| laws.keep_exactly(&lot, &c)) {
-                    settle(&mut lot, fate, Sink::Air, &mut book);
-                }
+                // Where no law tells it, it stays as it is.
+                let _ = cells.map(|air| {
+                    if exactly {
+                        let fate = laws.keep_exactly(&lot, &air)?;
+                        settle(&mut lot, fate, Sink::Air, &mut book);
+                        return Ok(());
+                    }
+                    keep_lot(laws.as_ref(), &mut lot, &air, &mut book)
+                });
                 lot.lump.aged_to = at;
                 if lot.lump.kg() > 0.0 {
                     there.put(lot);

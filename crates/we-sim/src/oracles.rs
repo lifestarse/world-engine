@@ -687,6 +687,10 @@ pub trait MatterOracle: Send + Sync {
     fn seconds_to(&self, lot: &Lot, way: &str, air: &RoomAir, kelvin: f64) -> Option<f64>;
     /// It lay in a burning room (makeup.json fire) so long. What is no gas is left in the lump.
     fn burnt(&self, lot: &Lot, place: &PlacePhysics, long: Span) -> Result<Fate, String>;
+    /// The laws it answers for while they are not to be waited for; None: it is the laws themselves.
+    fn stands_for(&self) -> Option<&Arc<dyn MatterOracle>> {
+        None
+    }
 }
 
 /// \[NEW\] The ground of a settlement as who buries finds it.

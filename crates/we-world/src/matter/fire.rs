@@ -2,6 +2,7 @@
 //! around, and in it any number of pieces. Fuel, a body, a loaf and a hide are the same sort of piece; nothing asks what a
 //! piece was. What burns, how fast, and what is left is decided by the laws alone.
 use super::air::{burning_room, hot_words, Cell, PRESS};
+use super::port::Memo;
 use super::{
     above_traces, add_all, alight_of, burnt_down, from_kernel, glows, lay, next_mark, run_through,
     taken_from, to_kernel, HERE, ID,
@@ -83,6 +84,61 @@ impl Hearth {
             room_kg: (DRAWS * hollow * math::sqrt(side) * f.breath_s).max(LEAST_ROOM_KG),
             view: f.view,
         }
+    }
+}
+
+/// A fire before one piece of its time: all that the laws are told of it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Burning {
+    pub space: Option<Space>,
+    /// The fuel, and what lies on it.
+    pub pieces: Vec<Lump>,
+    pub from: Instant,
+    pub cell: Cell,
+}
+
+impl Burning {
+    fn run(&self, book: &Arc<Book>, fire: &Thing) -> Result<Burnt, String> {
+        let kg = self.pieces.first().map_or(0.0, Lump::kg);
+        let (h, cells) = (Hearth::of_stack(kg), std::slice::from_ref(&self.cell));
+        let space = self.space.clone();
+        burn_through(
+            book,
+            fire,
+            &h,
+            space,
+            &self.pieces,
+            self.from,
+            cells,
+            TENDED,
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
+/// The pieces of time of the fires that were run before somebody waits for them, under one book. A run is a function of what it
+/// is told, so it is no state and is not saved.
+#[derive(Debug, Default)]
+pub(crate) struct Foreseen(Memo<Burning, Result<Burnt, String>>);
+
+impl Foreseen {
+    /// What becomes of it, run unless it is known, and kept for who settles it.
+    pub fn foresee(&self, b: &Burning, book: &Arc<Book>, fire: &Thing) -> Result<Burnt, String> {
+        let run = || b.run(book, fire);
+        self.0.of(|q| q == b, || b.clone(), run)
+    }
+
+    /// What was foreseen, or a run now. Who runs it beforehand is waited for.
+    pub fn burnt(&self, b: &Burning, book: &Arc<Book>, fire: &Thing) -> Result<Burnt, String> {
+        let run = || b.run(book, fire);
+        match self.0.asked(|q| q == b) {
+            Some(row) => row.1.get_or_init(run).clone(),
+            None => run(),
+        }
+    }
+
+    pub fn knows(&self, b: &Burning) -> bool {
+        self.0.asked(|q| q == b).is_some()
     }
 }
 

@@ -389,7 +389,7 @@ fn taken_from(stuff: &Stuff) -> Stuff {
 }
 
 /// The next instant after `at` that is a whole number of so many minutes on the absolute clock.
-fn next_mark(at: Instant, minutes: i64) -> Instant {
+pub(crate) fn next_mark(at: Instant, minutes: i64) -> Instant {
     Instant::at_minute((at.minute().0.div_euclid(minutes) + 1) * minutes)
 }
 

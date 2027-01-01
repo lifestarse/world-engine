@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use we_contracts::effect::{Effect, FoodAt, Party};
 use we_contracts::env::PlacePhysics;
+use we_contracts::keys::SpecKey;
 use we_contracts::larder::{Larder, Lot};
 use we_contracts::lump::Lump;
 use we_contracts::makeup;
@@ -20,8 +21,11 @@ use we_core::record::EventStore;
 use we_core::sched::Lod;
 use we_core::time::{Instant, Span};
 use we_hazards::cataclysm::{years_of, Detail, Shelter};
+use we_sim::fires::Fires;
 use we_sim::oracles::{Fate, MatterOracle, RoomAir};
 use we_sim::state::ControlKind;
+
+mod rehearse;
 
 /// How often it looks, and how far: twice as far, so that what it finds is there before it is asked for.
 const EVERY: Span = Span(3_600_000);
@@ -64,8 +68,14 @@ pub(crate) struct Ahead {
     sniffs: Vec<Sniff>,
     /// The food that stands at home longer, one row for each food.
     stood: Vec<Sniff>,
-    /// The cookings of the driven households that go on: when each is done, and how the raw food stood.
+    /// The cookings that go on: when each is done, and how the raw food stood.
     cookings: Vec<Meal>,
+    /// The recipes asked for that are not known yet.
+    recipes: Vec<(SpecKey, RoomAir)>,
+    /// The fires as they stood when their next piece of time was asked for.
+    fires: Fires,
+    /// The end of the day that is near.
+    day: Option<rehearse::Rehearsal>,
 }
 
 /// A larder, the instant of an act, and the stamp and the pieces of each lot.
@@ -162,6 +172,11 @@ fn at_hand(larder: &Larder) -> impl Iterator<Item = &Lot> {
     specs.into_iter().filter_map(|s| larder.first(s, false))
 }
 
+fn recipe_errand(laws: &Arc<dyn MatterOracle>, (spec, air): (SpecKey, RoomAir)) -> Errand {
+    let laws = laws.clone();
+    Box::new(move || we_sim::larder::work_out_recipe(&laws, &spec, &air))
+}
+
 /// A new helping of the same food, raw or cooked.
 fn helping(lot: &Lot, cooked: bool, kelvin: f64, at: Instant) -> Option<Lot> {
     let kg = makeup::of(lot.spec.as_str())?.unit_kg?;
@@ -196,12 +211,19 @@ impl<S: EventStore> Engine<S> {
     /// drives the world live.
     pub fn look_ahead(&mut self) {
         if let Some(mut ahead) = self.ahead.take() {
-            let mut errands = self.sniffs_ahead(&mut ahead.sniffs);
+            // First what is asked for soonest: a fire at its next mark, a recipe at any look.
+            let mut errands = self.fires_ahead(&mut ahead.fires);
+            errands.extend(self.recipes_near(&mut ahead.recipes));
+            errands.extend(self.sniffs_ahead(&mut ahead.sniffs));
             errands.extend(self.meals_ahead(&mut ahead.meals));
             errands.extend(self.stood_ahead(&mut ahead.stood));
             errands.extend(self.cookings_ahead(&mut ahead.cookings));
-            self.ahead = Some(ahead);
             send(errands, MEAL_HANDS, || ());
+            // A dish whose recipe is on the way would not be cooked there.
+            if ahead.recipes.is_empty() {
+                self.rehearse(&mut ahead.day);
+            }
+            self.ahead = Some(ahead);
         }
         let now = self.st.now;
         let Some(mut ahead) = self.ahead.take_if(|a| a.is_due(now)) else {
@@ -284,11 +306,11 @@ impl<S: EventStore> Engine<S> {
         asked.into_iter().map(one).collect()
     }
 
-    /// What is over the fire in the household of a session is laid into its larder when the cook is done: that minute is known
+    /// What is over a fire is laid into the larder when the cook is done: that minute is known
     /// from the start (`WorldState::doings`), and so is the dish. `done`: as in `meals_ahead`.
     fn cookings_ahead(&self, done: &mut Vec<Meal>) -> Vec<Errand> {
         let st = &self.st;
-        let heads = self.looked_at();
+        let looked_at = self.looked_at();
         let mut cookings = Vec::new();
         let mut out = Vec::new();
         for (end, cook) in st.doings.cookings() {
@@ -300,13 +322,20 @@ impl<S: EventStore> Engine<S> {
                 _ => continue,
             };
             let head = we_sim::household::purse_head(st, by).unwrap_or(by);
-            let Some(p) = st.people.get(head).filter(|_| heads.contains(&head)) else {
+            let Some(p) = st.people.get(head) else {
                 continue;
             };
             let lots = p.econ.larder.0.iter();
             let row = (by, end, lots.map(|l| (l.lump.aged_to, l.pieces)).collect());
             if !done.contains(&row) {
-                out.extend(we_sim::larder::cook_ahead(st, &self.or, cook, end));
+                // Nobody knows who drives the household of a session when the cook is done.
+                let ways: &[bool] = if looked_at.contains(&head) {
+                    &[true, false]
+                } else {
+                    &[false]
+                };
+                let ask = |x: &bool| we_sim::larder::cook_ahead(st, &self.or, cook, end, *x);
+                out.extend(ways.iter().filter_map(ask));
             }
             cookings.push(row);
         }
@@ -444,20 +473,46 @@ impl<S: EventStore> Engine<S> {
         lived.map(|(id, _)| id).collect()
     }
 
+    /// The recipes of those who drive a person, in the air as it is and as it will be in the next while: it changes when somebody
+    /// lights a fire or comes in, and a menu tells how long each food cooks. Near the end of the day those of all people then, for
+    /// all sit down. `asked`: those on the way.
+    fn recipes_near(&self, asked: &mut Vec<(SpecKey, RoomAir)>) -> Vec<Errand> {
+        let Some(laws) = &self.or.matter else {
+            return Vec::new();
+        };
+        let (st, now) = (&self.st, self.st.now);
+        let who: BTreeSet<PersonId> = self.sessions.values().map(|s| s.person).collect();
+        let sites = who.iter().filter_map(|id| st.people.get(*id));
+        let sites: BTreeSet<SiteId> = sites.map(|p| p.core.site).collect();
+        let soon = [now, now + STAND_STEP, now + SNIFF_FAR];
+        let wanted =
+            |site, who, at: &[Instant]| we_sim::larder::recipes_wanted(st, &self.or, site, who, at);
+        let near = sites.into_iter().flat_map(|s| wanted(s, Some(&who), &soon));
+        let mut all: Vec<(SpecKey, RoomAir)> = near.collect();
+        if let Some(end) = self.day_ends() {
+            all.extend(
+                self.lived_in()
+                    .into_iter()
+                    .flat_map(|s| wanted(s, None, &[end])),
+            );
+        }
+        let was = std::mem::replace(asked, all);
+        let new = asked.iter().enumerate();
+        let new = new.filter(|(i, r)| !was.contains(r) && !asked[..*i].contains(r));
+        let new = new.map(|(_, r)| r.clone());
+        new.map(|r| recipe_errand(laws, r)).collect()
+    }
+
     /// How the food of each settlement is cooked in the air of the next hours.
     fn recipes_ahead(&self, now: Instant) -> Vec<Errand> {
         let Some(laws) = &self.or.matter else {
             return Vec::new();
         };
         let looks: Vec<Instant> = looks(now).collect();
-        let one = |(spec, air)| -> Errand {
-            let laws = laws.clone();
-            Box::new(move || we_sim::larder::work_out_recipe(&laws, &spec, &air))
-        };
         let sites = self.lived_in().into_iter();
         let wanted =
-            sites.flat_map(|s| we_sim::larder::recipes_wanted(&self.st, &self.or, s, &looks));
-        wanted.map(one).collect()
+            sites.flat_map(|s| we_sim::larder::recipes_wanted(&self.st, &self.or, s, None, &looks));
+        wanted.map(|r| recipe_errand(laws, r)).collect()
     }
 
     /// All food in larders and on stalls ages up to now and up to each look ahead, and so does a new helping of it, raw and
@@ -780,7 +835,7 @@ mod tests {
             way: "boil".into(),
             seconds: 0,
         };
-        we_sim::larder::cook_ahead(&e.st, &e.or, &cook, end).unwrap()();
+        we_sim::larder::cook_ahead(&e.st, &e.or, &cook, end, true).unwrap()();
         let before = heard.take();
         let (by, way) = (Party::Person(who), Some("boil"));
         we_sim::larder::cook_for(&mut e.st, &e.or, by, &spec, 0.8, way, None, end).unwrap();
@@ -873,7 +928,7 @@ mod tests {
             let e = home(live);
             let looks: Vec<Instant> = looks(e.st.now).collect();
             let site = *e.lived_in().first().unwrap();
-            we_sim::larder::recipes_wanted(&e.st, &e.or, site, &looks).len()
+            we_sim::larder::recipes_wanted(&e.st, &e.or, site, None, &looks).len()
         };
         assert!(wanted(false) > 0);
         assert_eq!(wanted(true), 0);

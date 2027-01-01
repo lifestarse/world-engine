@@ -2,8 +2,9 @@
 
 use super::*;
 use crate::matter::air::Cell;
-use crate::matter::fire::{burn_through, Burnt, Hearth, TENDED};
-use crate::matter::Spot;
+use crate::matter::fire::{Burning, Burnt};
+use crate::matter::{next_mark, Spot};
+use std::collections::VecDeque;
 use we_contracts::makeup;
 use we_contracts::scales::{ItemKind, ItemSize};
 use we_core::time::Span;
@@ -14,8 +15,30 @@ use we_sim::vessel;
 const FIRE_MIN: i64 = 5;
 /// The air around a fire is asked for so long at once.
 const AIR_AHEAD: Span = Span(3_600_000);
+/// How often a fire is run on beforehand, minutes: half of what was run.
+const AGAIN_MIN: i64 = 30;
 /// The ports that lay fuel.
 const LAYS_FUEL: [&str; 3] = ["fire.kindle", "fire.set", "fire.feed"];
+
+/// The rain of a stretch of time, mm/h, falls on a fire: the water it took.
+fn rained(fire: &mut Fire, mm_h: f64, cell: &Cell) -> Stuff {
+    let long_s = cell.until.since(fire.fuel.aged_to).as_seconds_f64();
+    let kg = rain_kg(mm_h, bed_m2(fire), long_s);
+    fire.pour(kg, cell.around.kelvin.max(ZERO_CELSIUS_K))
+}
+
+/// A fire after a piece of its time. What is given back is what lay on it.
+fn burnt_to(fire: &mut Fire, burnt: Burnt, until: Instant) -> impl Iterator<Item = Lump> {
+    fire.space = burnt.space;
+    fire.watts = burnt.watts.max(0.0);
+    let mut pieces = burnt.pieces.into_iter();
+    if let Some(fuel) = pieces.next() {
+        fire.fuel = fuel;
+        fire.restack();
+    }
+    fire.fuel.aged_to = until;
+    pieces
+}
 
 impl WorldPorts {
     pub(super) fn serve(&mut self, c: &PortCall) -> Done {
@@ -191,11 +214,10 @@ impl<S: EventStore> Engine<S> {
             return;
         };
         let mut rain_unknown = false;
-        let mut air: std::collections::VecDeque<Cell> = Default::default();
+        let mut air: VecDeque<Cell> = Default::default();
         while fire.burning() && fire.fuel.aged_to < end {
             let from = fire.fuel.aged_to;
-            let mark = (from.minute().0.div_euclid(FIRE_MIN) + 1) * FIRE_MIN;
-            let until = Instant::at_minute(mark);
+            let until = next_mark(from, FIRE_MIN);
             while air.front().is_some_and(|c| c.until <= from) {
                 air.pop_front();
             }
@@ -208,13 +230,12 @@ impl<S: EventStore> Engine<S> {
                 self.gap("world.matter.air", format!("{}: unknown", spot.site));
                 return;
             };
+            let cell = Cell { until, around };
             if !spot.indoors {
                 let rain = self.rain_at(spot.site, from.minute().0);
                 rain_unknown |= rain.is_none();
                 let rain = rain.unwrap_or(0.0);
-                let long_s = until.since(from).as_seconds_f64();
-                let kg = rain_kg(rain, bed_m2(fire), long_s);
-                let came = fire.pour(kg, around.kelvin.max(ZERO_CELSIUS_K));
+                let came = rained(fire, rain, &cell);
                 self.st.matter_out.came(Sink::Air, &came);
                 // Rain that puts out an open flame in a scene does so here.
                 if rain >= RAIN_OUT_MM_H {
@@ -224,7 +245,7 @@ impl<S: EventStore> Engine<S> {
                 }
             }
             let was = fire.space.as_ref().map(|s| s.stuff.clone());
-            match self.fire_piece(fire, from, Cell { until, around }) {
+            match self.fire_piece(fire, from, cell) {
                 Ok((items, burnt)) => {
                     self.keep_burnt(fire, was, items, burnt, from, until);
                 }
@@ -247,20 +268,73 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Runs the fuel and what lies on it through one row of air, without changing anything. The things come in the order
-    /// of the pieces after the first, which is the fuel.
-    fn fire_piece(
-        &self,
-        fire: &Fire,
-        from: Instant,
-        cell: Cell,
-    ) -> Result<(Vec<ItemId>, Burnt), (&'static str, String)> {
-        let laws = self.described.as_ref();
-        let laws = laws.and_then(|d| Some((&d.book, d.fire.as_ref()?)));
-        let (book, thing) = laws.ok_or((
-            "world.matter.no_book",
-            "no laws of fire are described".to_string(),
-        ))?;
+    /// The next hour of each fire, run before it is over: a piece of its time is settled at its end, at once (`burn_fires`).
+    /// While all goes as was foreseen it is run on only every `AGAIN_MIN`. `done`: the fires as they stood at the last look.
+    pub(crate) fn fires_ahead(&self, done: &mut Fires) -> Vec<crate::ahead::Errand> {
+        let burning = self.st.fires.iter().filter(|(_, f)| f.burning());
+        let burning: Fires = burning.map(|(p, f)| (*p, f.clone())).collect();
+        let was = std::mem::replace(done, burning);
+        let new = done.iter().filter(|(p, f)| was.get(p) != Some(f));
+        new.filter_map(|(place, fire)| self.fire_errand(*place, fire))
+            .collect()
+    }
+
+    fn fire_errand(&self, place: PlaceId, fire: &Fire) -> Option<crate::ahead::Errand> {
+        let d = self.described.as_ref()?;
+        let (book, thing, foreseen) = (d.book.clone(), d.fire.clone()?, d.foreseen.clone());
+        let mut fire = fire.clone();
+        let mut hour = self.next_hour(&self.fire_spot(place)?, fire.fuel.aged_to);
+        let (cell, rain) = hour.pop_front()?;
+        rained(&mut fire, rain, &cell);
+        let (items, mut next) = self.to_burn(&fire, fire.fuel.aged_to, cell);
+        let again = next.from.minute().0.rem_euclid(AGAIN_MIN) == 0;
+        if !again && foreseen.knows(&next) {
+            return None;
+        }
+        Some(Box::new(move || loop {
+            let Ok(burnt) = foreseen.foresee(&next, &book, &thing) else {
+                return;
+            };
+            drop(burnt_to(&mut fire, burnt, next.cell.until));
+            // What lies on it is taken off before long: who knows when.
+            let Some((cell, rain)) = hour.pop_front().filter(|_| items.is_empty()) else {
+                return;
+            };
+            if !fire.burning() || rain >= RAIN_OUT_MM_H {
+                return;
+            }
+            rained(&mut fire, rain, &cell);
+            next = Burning {
+                space: fire.space.clone(),
+                pieces: vec![fire.fuel.clone()],
+                from: fire.fuel.aged_to,
+                cell,
+            };
+        }))
+    }
+
+    /// The pieces of time of a fire in the next hour: the air around it and the rain on it, mm/h.
+    fn next_hour(&self, spot: &Spot, from: Instant) -> VecDeque<(Cell, f64)> {
+        let air = match self.around(spot, from, from + AIR_AHEAD) {
+            Ok(cells) | Err((cells, _)) => cells,
+        };
+        let mut out = VecDeque::new();
+        let mut from = from;
+        while let Some(cell) = air.iter().find(|c| c.until > from) {
+            let rain = self.rain_at(spot.site, from.minute().0);
+            let until = next_mark(from, FIRE_MIN);
+            let around = cell.around.clone();
+            out.push_back((
+                Cell { until, around },
+                rain.filter(|_| !spot.indoors).unwrap_or(0.0),
+            ));
+            from = until;
+        }
+        out
+    }
+
+    /// A fire as the laws are told of it, and the things on it in the order of the pieces after the first, which is the fuel.
+    fn to_burn(&self, fire: &Fire, from: Instant, cell: Cell) -> (Vec<ItemId>, Burning) {
         let mut pieces = vec![fire.fuel.clone()];
         let mut items = Vec::with_capacity(fire.laid_on.len());
         for id in &fire.laid_on {
@@ -270,11 +344,34 @@ impl<S: EventStore> Engine<S> {
                 pieces.push(lump.clone());
             }
         }
-        let hearth = Hearth::of_stack(fire.fuel.kg());
         let space = fire.space.clone();
-        burn_through(book, thing, &hearth, space, &pieces, from, &[cell], TENDED)
+        let burning = Burning {
+            space,
+            pieces,
+            from,
+            cell,
+        };
+        (items, burning)
+    }
+
+    /// Runs the fuel and what lies on it through one row of air, without changing anything.
+    fn fire_piece(
+        &self,
+        fire: &Fire,
+        from: Instant,
+        cell: Cell,
+    ) -> Result<(Vec<ItemId>, Burnt), (&'static str, String)> {
+        let laws = self.described.as_ref();
+        let laws = laws.and_then(|d| Some((d, d.fire.as_ref()?)));
+        let (d, thing) = laws.ok_or((
+            "world.matter.no_book",
+            "no laws of fire are described".to_string(),
+        ))?;
+        let (items, next) = self.to_burn(fire, from, cell);
+        let burnt = d.foreseen.burnt(&next, &d.book, thing);
+        burnt
             .map(|burnt| (items, burnt))
-            .map_err(|e| ("world.matter.halted", e.to_string()))
+            .map_err(|e| ("world.matter.halted", e))
     }
 
     /// Stores what one piece of time made of a fire and of what lies on it. The gas in its space is counted as air: what
@@ -296,14 +393,7 @@ impl<S: EventStore> Engine<S> {
         if let Some(was) = &was {
             book.came(Sink::Air, was);
         }
-        fire.space = burnt.space;
-        fire.watts = burnt.watts.max(0.0);
-        let mut pieces = burnt.pieces.into_iter();
-        if let Some(fuel) = pieces.next() {
-            fire.fuel = fuel;
-            fire.restack();
-        }
-        fire.fuel.aged_to = until;
+        let pieces = burnt_to(fire, burnt, until);
         for (id, mut lump) in items.into_iter().zip(pieces) {
             // Where older air is unknown the stamp stays, and that time is made up later.
             if lump.aged_to >= from {

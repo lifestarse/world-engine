@@ -52,6 +52,8 @@ pub struct Described {
     pub things: BTreeMap<String, Thing>,
     /// The thing `fire`, as which everything that burns is laid down (`crate::matter::fire`). None: the files have no such thing.
     pub fire: Option<Thing>,
+    /// The pieces of the fires run beforehand under this book (`crate::ahead`).
+    pub(crate) foreseen: Arc<crate::matter::fire::Foreseen>,
     /// One law world for each home or placed thing, by its settlement and its name there: the kernel cannot take a thing out again, and a
     /// fault then stops one of them only.
     pub worlds: BTreeMap<(SiteId, String), LawWorld>,
@@ -318,6 +320,7 @@ impl Described {
             book: Arc::new(book),
             fire: checked.things.get(FIRE).cloned(),
             things: checked.things,
+            foreseen: Arc::default(),
             worlds: BTreeMap::new(),
         })
     }

@@ -41,7 +41,7 @@ const LEAST_VAPOUR_C: f64 = -200.0;
 pub(super) const PRESS: &str = "press";
 
 /// One row of what lies around, up to `until`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Cell {
     pub until: Instant,
     pub around: Around,
