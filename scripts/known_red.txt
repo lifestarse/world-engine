@@ -18,4 +18,3 @@ we-world::all residents::newcomers_of_an_unwatched_settlement_wait_for_an_observ
 we-world::all stage_env::scene_goldens | not known; red on 2027-01-01 | assertion `left == right` failed: one pursuit follows the flight left: 0 right: 1
 we-world::all stage_env::scenes_on_a_planet_have_an_environment | not known; red on 2027-01-01 | assertion `left == right` failed left: 3.36189554249707 right: 1.7802910709532667
 we-world::all workspace::crates_depend_only_downwards | 34ab04d 2026-12-30 | we-cosmos (wave 2) depends on we-body (wave 2): layering is strictly downwards
-we-world::all workspace::event_kinds_are_unique_across_crates | not known; red on 2027-01-01 | assertion `left == right` failed: one list per crate (we-cli and we-laws have none) left: 21 right: 22
