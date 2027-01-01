@@ -422,6 +422,7 @@ fn life_run(seed: u64, days: i64) -> LifeRun {
     use we_sim::vital::{partner_of, FERTILE_FROM_Y, FERTILE_TO_Y, NURSING_DAYS};
     let mut e = bare(seed, LIFE_PERSONS);
     let before = alive(&e);
+    let first: BTreeSet<_> = e.god().state().people.iter().map(|(id, _)| id).collect();
     let (t0, t1) = {
         let now = e.now().minute().0;
         (now, now + days * we_core::time::STD_DAY_MINUTES)
@@ -506,8 +507,38 @@ fn life_run(seed: u64, days: i64) -> LifeRun {
         })
         .collect();
     let died = deaths.len();
+    // Who finds no partner among the followed weds somebody of the other townspeople (`vital::wed_from_town`): from then on he
+    // is followed too. He was counted in the settlement before.
+    let now: BTreeSet<_> = e.god().state().people.iter().map(|(id, _)| id).collect();
+    let children = ev.iter().filter_map(|x| match x {
+        SimEvent::PersonBorn { who, .. } => Some(*who),
+        _ => None,
+    });
+    let children: BTreeSet<_> = children.collect();
+    let came: BTreeSet<_> = now.difference(&first).copied().collect();
+    let came: BTreeSet<_> = came.difference(&children).copied().collect();
+    let wed = |who| {
+        let with = |x: &SimEvent| matches!(x, SimEvent::Wed { a, b, .. } if *a == who || *b == who);
+        ev.iter().any(with)
+    };
+    for who in &came {
+        let natural = &e.god().person(*who).unwrap().core.natural;
+        let rows = ev
+            .iter()
+            .filter(|x| matches!(x, SimEvent::Materialised { who: w, .. } if w == who));
+        assert!(
+            natural.starts_with("town.") && wed(*who) && rows.count() == 1,
+            "seed {seed}: {natural} came from nowhere"
+        );
+    }
+    let people = e.god().site(e.info().home_site).unwrap().population;
+    assert!(
+        people >= alive(&e) as u64,
+        "seed {seed}: more followed than there are"
+    );
+    let came = came.len();
     println!(
-        "seed {seed}: born {born} (expected {births_lo:.2}..{births_hi:.2}), died {died} (due {}), birthdays {birthdays}, alive {before} -> {}",
+        "seed {seed}: born {born} (expected {births_lo:.2}..{births_hi:.2}), died {died} (due {}), wed from the town {came}, birthdays {birthdays}, alive {before} -> {}",
         due.len(),
         alive(&e)
     );
@@ -515,7 +546,7 @@ fn life_run(seed: u64, days: i64) -> LifeRun {
         (birthdays * 800) as i64 >= before as i64 * days,
         "seed {seed}: people do not age: {birthdays} birthdays of {before} people in {days} days"
     );
-    assert_eq!(alive(&e), before + born - died, "seed {seed}");
+    assert_eq!(alive(&e), before + born + came - died, "seed {seed}");
     // Life goes on: the settlement is not dying out.
     assert!(
         alive(&e) * 10 >= before * 8,
@@ -589,7 +620,10 @@ fn life_run(seed: u64, days: i64) -> LifeRun {
 #[test]
 fn a_birth_and_a_death_come_at_their_instants() {
     let run = life_run(148, 31);
-    assert!(run.births_lo >= 1.0 && run.due_deaths >= 1, "pin another seed");
+    assert!(
+        run.births_lo >= 1.0 && run.due_deaths >= 1,
+        "pin another seed"
+    );
     assert!(run.born >= 1 && run.died >= run.due_deaths);
 }
 
