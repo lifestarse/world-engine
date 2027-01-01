@@ -368,13 +368,18 @@ fn ground_around(kelvin: f64, place: &PlacePhysics) -> Around {
     }
 }
 
+/// Where water boils under the air of a place.
+pub(super) fn water_boils_k(place: &PlacePhysics) -> f64 {
+    we_sky::weather::physics::saturation_temp_k(place.pressure_bar * 1000.0)
+}
+
 /// What lies around a thing that is cooked, smoked or warmed. `rh_kpa` is the pressure of the vapour in the air of the
 /// place. Water without a temperature of its own boils at the pressure of the place. A temperature that nobody knows is
 /// no number; who runs it asks for that first.
 pub(crate) fn medium(place: &PlacePhysics, m: &Medium, rh_kpa: f64) -> Around {
     if m.around == "water" {
-        let boils = || we_sky::weather::physics::saturation_temp_k(place.pressure_bar * 1000.0);
-        return water_around(m.kelvin.unwrap_or_else(boils), place);
+        let kelvin = m.kelvin.unwrap_or_else(|| water_boils_k(place));
+        return water_around(kelvin, place);
     }
     let kelvin = m.kelvin.unwrap_or(f64::NAN);
     air_around(kelvin, rh_kpa, INDOOR_WIND_M_S, place, false)

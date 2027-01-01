@@ -5,7 +5,7 @@
 //! temperatures and dampnesses, and lots are read off between them. **A curve is a function of the book, the make-up table and
 //! its key and of nothing else**, and its points stand at fixed hours. So it is no state, is not saved, and gives the same
 //! numbers whoever asks first.
-use super::air::{air_around, full_kpa, medium, Cell};
+use super::air::{air_around, full_kpa, medium, water_boils_k, Cell};
 use super::{above_traces, add_all, fire, glows, run_through, Laid, COOKED, HOT_K};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -386,6 +386,13 @@ fn pieces_of(lot: &Lot, share: f64) -> Lump {
     }
     lump.shape = lump.shape.many(lot.pieces * share);
     lump
+}
+
+/// Is a lump water and nothing else but the life in it? Such a one gets no hotter than water boils: then it goes off as
+/// steam, and nothing stays that could get hotter.
+fn boils_away(lump: &Lump) -> bool {
+    let mut kinds = lump.stuff.keys().map(|kind| kind.as_str());
+    kinds.all(|kind| [WATER, FROZEN, GERMS, GERM_REMAINS].contains(&kind))
 }
 
 /// Runs all pieces of a lot from `from` through these rows. The lump keeps its stamp and the form of one piece.
@@ -826,11 +833,15 @@ impl KernelMatter {
     /// How long a lot takes over a fire until each piece is so hot (`seconds_to`).
     fn time_to(&self, lot: &Lot, way: &str, air: &RoomAir, kelvin: f64) -> Option<f64> {
         let around = self.over(way, air).ok()?;
-        if !(around.kelvin > kelvin && lot.pieces > 0.0) {
+        let hottest = match boils_away(&lot.lump) {
+            true => around.kelvin.min(water_boils_k(&air.place)),
+            false => around.kelvin,
+        };
+        if !(hottest > kelvin && lot.pieces > 0.0) {
             return None;
         }
-        // Where the water boils hardly hotter than asked, nothing in it gets much over that.
-        let aim = (kelvin + OVER_K).min(0.5 * (kelvin + around.kelvin));
+        // Where it gets hardly hotter than asked, it does not get much over that.
+        let aim = (kelvin + OVER_K).min(0.5 * (kelvin + hottest));
         if lot.lump.kelvin.is_some_and(|k| k >= aim) {
             return Some(0.0);
         }
@@ -1071,3 +1082,6 @@ impl MatterOracle for KernelMatter {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;
