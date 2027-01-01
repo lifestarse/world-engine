@@ -11,6 +11,7 @@ use crate::household::{pay_from_purse, purse_head};
 use crate::many::side_by_side;
 use crate::oracles::{Fate, MatterOracle, RoomAir, WorldOracles};
 use crate::state::{ControlKind, Person, WorldState};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use we_body::book::Meal;
@@ -1212,6 +1213,80 @@ pub(crate) fn burn_for(st: &mut WorldState, from: FoodAt, kcal: f64, at: Instant
             home::to_ash(st, ashes, &lump.stuff);
         }
     }
+}
+
+/// \[NEW\] The food of a meal before somebody who eats it: out of the larder, so nobody else takes it, and not eaten yet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Plate {
+    from: FoodAt,
+    lots: Vec<Lot>,
+}
+
+impl Plate {
+    fn all_kg(lots: &[Lot]) -> f64 {
+        lots.iter().map(|l| l.lump.kg()).sum()
+    }
+    #[cfg(test)]
+    pub(crate) fn kg(&self) -> f64 {
+        Plate::all_kg(&self.lots)
+    }
+}
+
+/// \[NEW\] Takes the food of a meal (Effect::Food into a stomach) out of the larder. None = there is none.
+pub(crate) fn dish_up(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    e: &Effect,
+    at: Instant,
+) -> Option<Plate> {
+    let Effect::Food {
+        from,
+        to,
+        spec,
+        grams,
+    } = e
+    else {
+        return None;
+    };
+    let exactly = driven(st, *from);
+    let _ = age(st, or, *from, at, exactly);
+    let kg = f64::from(*grams) / G_PER_KG;
+    let lots = taken(st, or, *from, *to, spec, kg, at);
+    (!lots.is_empty()).then_some(Plate { from: *from, lots })
+}
+
+/// \[NEW\] He eats this share of his plate, 0..=1, as it was at `at`; the rest goes back into the larder. What he ate, and
+/// whether it makes him ill.
+pub(crate) fn eat_up(
+    st: &mut WorldState,
+    eater: PersonId,
+    plate: Plate,
+    share: f64,
+    at: Instant,
+) -> (Option<Effect>, Option<FoodPoisoning>) {
+    let Plate { from, lots } = plate;
+    let (eaten, rest) = if share >= 1.0 {
+        (lots, Vec::new())
+    } else {
+        let kg = Plate::all_kg(&lots) * share.max(0.0);
+        let mut left = Larder(lots);
+        let eaten = draw(&mut left, &|_| true, &|_| true, kg, By::Kg);
+        (eaten, left.drain())
+    };
+    let ill = sickens(st, eater, &eaten, at);
+    let grams = grams_u32(math::round_half_even(Plate::all_kg(&eaten) * G_PER_KG));
+    let ate = eaten.first().map(|l| Effect::Food {
+        from,
+        to: FoodAt::Out(Sink::Eaten),
+        spec: l.spec.clone(),
+        grams,
+    });
+    gone(st, from, &eaten, Sink::Eaten);
+    if !rest.is_empty() {
+        let back = store(st, from).unwrap_or(from);
+        lay(st, back, rest);
+    }
+    (ate, ill)
 }
 
 /// Lots of an aged larder or stall that go somewhere.

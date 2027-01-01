@@ -76,6 +76,8 @@ pub struct PlanCtx<'a> {
     pub stall: Option<&'a Stall>,
     /// \[NEW\] What he eats at a meal, kcal.
     pub meal_kcal: f64,
+    /// \[NEW\] Somebody of his household cooks now or has gone to buy food: he waits for it.
+    pub coming: bool,
 }
 
 /// A concrete step: verb and arguments.
@@ -182,6 +184,9 @@ fn meals(ctx: &PlanCtx<'_>, shop: bool, cafe: bool) -> Vec<Step> {
     let mut out = Vec::new();
     if cooked >= meal {
         out.push(eat());
+    }
+    if ctx.coming {
+        return out;
     }
     if raw > 0.0 && raw + cooked >= meal {
         out.push(cook());
@@ -355,6 +360,7 @@ mod tests {
             sleep_min: 480,
             stall: None,
             meal_kcal: plate_kcal(),
+            coming: false,
         }
     }
 
@@ -430,6 +436,29 @@ mod tests {
             .iter()
             .all(|s| s.args.where_ != Some(EatWhere::Out)));
         assert!(steps(0).is_empty());
+    }
+
+    /// One pot and one errand feed a household: who is hungry meanwhile eats what is ready or waits.
+    #[test]
+    fn nobody_cooks_or_buys_beside_who_does_it_already() {
+        let steps = |ready: &str, coming: bool| {
+            let e = Econ {
+                wallet: Wallet { cash: Money(1000) },
+                larder: larder(&[(ready, 2100.0)]),
+                ..Econ::default()
+            };
+            let c = PlanCtx {
+                coming,
+                ..ctx(&e, 600)
+            };
+            expand(Role::Eat, &c, &BTreeSet::new())
+                .into_iter()
+                .map(|s| s.verb.as_str().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert!(steps("groceries", false).contains(&"cook".to_string()));
+        assert!(steps("groceries", true).is_empty());
+        assert_eq!(steps("portion", true), ["eat"]);
     }
 
     /// What lies in the larder is a meal for a small eater and none for a large one.

@@ -170,6 +170,7 @@ impl DailyWorld for Toy {
             sleep_min: 480,
             stall: None,
             meal_kcal: plate_kcal(),
+            coming: false,
         }
     }
     fn run(&mut self, pid: PersonId, req: &ActionRequest, at: i64) -> Result<u32, String> {

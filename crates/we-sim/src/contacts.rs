@@ -2,7 +2,7 @@
 //! rules of the active path. When somebody talks and to whom is the choice of the NPC queue
 //! (`agents::agent_view`, we-mind `best_roles` and `talk_target`), and what a talk does is the talk
 //! rule of ties (s07 ties, w1 3.13).
-use crate::action::RefusalCode;
+use crate::action::{Lived, RefusalCode};
 use crate::events::SimEvent;
 use crate::oracles::WorldOracles;
 use crate::state::{ControlKind, Person, WorldState};
@@ -362,8 +362,46 @@ pub fn talk_ties(
     b: PersonId,
     m: i64,
 ) -> Vec<SimEvent> {
+    ties_of_talk(st, or, (a, b), m, Lived::WHOLE)
+}
+
+/// `talk_ties` of a talk of which only this share was lived: whole points of a tie alone.
+fn ties_of_talk(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    (a, b): (PersonId, PersonId),
+    m: i64,
+    lived: Lived,
+) -> Vec<SimEvent> {
     let bases = crate::kin::pair_bases(st, a, b);
-    let changes = st.ties.talk(a, b, m, &bases, &or.mind.ties);
+    let both = [(a, b), (b, a)];
+    let was = both.map(|(x, y)| st.ties.get(x, y).cloned());
+    let mut changes = st.ties.talk(a, b, m, &bases, &or.mind.ties);
+    if !lived.is_whole() {
+        let of = |n: i32| lived.of(i64::from(n)) as i32;
+        for ((x, y), was) in both.into_iter().zip(was) {
+            let full = |axis| {
+                let mine = changes.iter().find(|c| (c.a, c.b, c.axis) == (x, y, axis));
+                mine.map_or(0, |c| c.delta)
+            };
+            let (close, trust) = (full(TieAxis::Close), full(TieAxis::Trust));
+            let row = st.ties.0.entry(x).or_default();
+            if (of(close), of(trust)) == (0, 0) {
+                // Too short to change anything between them.
+                match was {
+                    Some(t) => row.insert(y, t),
+                    None => row.remove(&y),
+                };
+            } else if let Some(t) = row.get_mut(&y) {
+                t.shift(of(close) - close, of(trust) - trust, m);
+            }
+        }
+        st.ties.0.retain(|_, row| !row.is_empty());
+        for c in &mut changes {
+            c.delta = of(c.delta);
+        }
+        changes.retain(|c| c.delta != 0);
+    }
     st.acquainted.met_again(a, b, m);
     changes
         .into_iter()
@@ -385,11 +423,25 @@ pub fn talk(
     b: PersonId,
     m: i64,
 ) -> Vec<SimEvent> {
-    let mut out = talk_ties(st, or, a, b, m);
+    talked(st, or, (a, b), m, Lived::WHOLE)
+}
+
+/// \[NEW\] `talk` of which only this share was lived: so much nearer they come, and so much of the news is told.
+pub(crate) fn talked(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    (a, b): (PersonId, PersonId),
+    m: i64,
+    lived: Lived,
+) -> Vec<SimEvent> {
+    if lived.nothing() {
+        return Vec::new();
+    }
+    let mut out = ties_of_talk(st, or, (a, b), m, lived);
     st.acquainted.acquaint(a, b, m);
     st.acquainted.acquaint(b, a, m);
     for (teller, hearer) in [(a, b), (b, a)] {
-        out.extend(tell_news(st, or, teller, hearer, m));
+        out.extend(tell_news(st, or, teller, hearer, m, lived));
     }
     out
 }
@@ -402,6 +454,7 @@ fn tell_news(
     teller: PersonId,
     hearer: PersonId,
     m: i64,
+    lived: Lived,
 ) -> Option<SimEvent> {
     let day_min = st
         .people
@@ -431,12 +484,17 @@ fn tell_news(
         hearer_salience: None,
     };
     let rng = rumor_stream(st.seed, "talk", m);
+    // Each piece of news takes its part of the talk.
+    let mut cfg = std::borrow::Cow::Borrowed(&or.cfg.rumor);
+    if !lived.is_whole() {
+        cfg.to_mut().per_meeting = lived.of(cfg.per_meeting as i64) as usize;
+    }
     match meet(
         &mut st.knowledge,
         &meeting,
         Instant::at_minute(m),
         rng,
-        &or.cfg.rumor,
+        &cfg,
     ) {
         Ok(_) | Err(KnowledgeError::Dead) => None,
         Err(e) => st.gap("sim.talk.news", format!("{teller:?}:{hearer:?}:{e}")),

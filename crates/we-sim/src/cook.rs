@@ -178,6 +178,33 @@ mod tests {
         assert!(wrong[0] <= 20 && wrong[1] > wrong[0], "{wrong:?} of 200");
     }
 
+    /// The food is over the fire as long as he is there, and the wood burns no longer: he lights it after the handwork.
+    #[test]
+    fn a_pot_left_early_is_taken_off_the_fire() {
+        use crate::action::{doing, run_after_road};
+        let (mut st, or, [(who, home), _]) = kitchen();
+        stock(&mut st, FoodAt::Of(Party::Person(who)), &[("grain", 0.2)]);
+        let (now, had) = (st.now, fuel_kg(&st, home));
+        let left_after = |min: i64| {
+            let mut st = st.clone();
+            let cook = req(who, verb::COOK);
+            let (o, _) = run_after_road(&mut st, &or, &mut NoExecutor, &cook, Some(now), 0, true);
+            assert!(o.done, "{:?}", o.verdict);
+            let whole = i64::from(o.cost.minutes);
+            let at = now.saturating_add(Span::minutes(whole - min));
+            st.break_off(who, at);
+            doing::settle(&mut st, &or, now.saturating_add(Span::minutes(whole)));
+            let lots = &st.people.get(who).expect("he").econ.larder.0;
+            assert!((lots.iter().map(|l| l.lump.kg()).sum::<f64>() - 0.2).abs() < 1e-9);
+            (lots[0].lump.kelvin, had - fuel_kg(&st, home))
+        };
+        let (whole, half, before) = (left_after(0), left_after(5), left_after(15));
+        let hot = |k: Option<f64>| k.expect("it was over the fire") - COLD_K;
+        assert!(hot(half.0) < 0.6 * hot(whole.0) && hot(half.0) > 0.4 * hot(whole.0));
+        assert!(half.1 < 0.6 * whole.1 && half.1 > 0.4 * whole.1);
+        assert_eq!(before.1, 0.0, "no fire yet");
+    }
+
     /// The pot of a household nobody watches is looked after by the same eye.
     #[test]
     fn the_table_errs_as_the_act_does() {

@@ -2,6 +2,7 @@
 //! store that owns it; every mutation ends in events. Mind-owned effects (money, goods, mood,
 //! skill marks, ties, obligations) are applied atomically by we-mind; money and goods are
 //! double-entry there.
+use crate::action::Lived;
 use crate::error::{SimError, SimResult};
 use crate::events::SimEvent;
 use crate::law::{in_custody, note_wound, record_offence, surrender, Captor, RawCase};
@@ -1010,7 +1011,30 @@ pub fn apply_effects(
     src: Option<&EffectSource>,
     at: Instant,
 ) -> SimResult<Vec<SimEvent>> {
-    st.at_moment(at, |st| apply_batch(st, or, effects, src, at))
+    apply_lived(st, or, effects, src, at, Lived::WHOLE)
+}
+
+/// \[NEW\] `apply_effects` of an act of which only this share was lived: the needs it meets are met by so much. The amounts
+/// of the other effects are those of the share already (`action::doing`).
+pub(crate) fn apply_lived(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    effects: &[Effect],
+    src: Option<&EffectSource>,
+    at: Instant,
+    lived: Lived,
+) -> SimResult<Vec<SimEvent>> {
+    st.at_moment(at, |st| apply_batch(st, or, effects, src, at, lived))
+}
+
+/// \[NEW\] Whether the stores take this batch as they are now; nothing changes.
+pub(crate) fn can_apply(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
+    for e in effects {
+        if let Some(err) = e.errors().into_iter().next() {
+            return Err(SimError::Effects(err.to_string()));
+        }
+    }
+    precheck(st, effects, at)
 }
 
 /// `apply_effects` at its moment.
@@ -1020,16 +1044,12 @@ fn apply_batch(
     effects: &[Effect],
     src: Option<&EffectSource>,
     at: Instant,
+    lived: Lived,
 ) -> SimResult<Vec<SimEvent>> {
-    for e in effects {
-        if let Some(err) = e.errors().into_iter().next() {
-            return Err(SimError::Effects(err.to_string()));
-        }
-    }
     // Every fallible store precondition is checked before anything is written (atomic batch):
     // the batch is simulated in order over the item, place-state and whereabouts tables, so a
     // later effect that depends on an earlier one of the same batch is judged against it.
-    precheck(st, effects, at)?;
+    can_apply(st, effects, at)?;
     let mut out = Vec::new();
     let now = at.minute().0;
     // [NEW] A lie the listener saw through leaves a grudge (listener -> speaker, +1): the mind
@@ -1171,7 +1191,7 @@ fn apply_batch(
                             if let Some(b) = p.body.as_mut() {
                                 b.eat_meal(we_body::book::Meal::cooked(kcal));
                             }
-                            p.ext.last_meal = now;
+                            p.ext.last_meal = lived.toward(p.ext.last_meal, now);
                         }
                     }
                     // Water lost is no drink.
@@ -1179,14 +1199,15 @@ fn apply_batch(
                         if let Some(b) = p.body.as_mut() {
                             // The verb's water is the least a drink takes; a thirsty person drinks
                             // to satiety (we-body `drink_to_satiety_ml`, requests/we-sim.md 9).
-                            let ml = b
+                            let full = b
                                 .needs
                                 .reserves
                                 .drink_to_satiety_ml(f64::from(*delta))
                                 .round();
+                            let ml = (full * lived.share()).floor();
                             caught = b.drink_on(ml, false, foul, ctx.day_min, &or.body);
                         }
-                        p.ext.last_drink = now;
+                        p.ext.last_drink = lived.toward(p.ext.last_drink, now);
                     }
                     NeedKey::Hunger | NeedKey::Thirst => {}
                     NeedKey::Sleep => {
@@ -1207,8 +1228,12 @@ fn apply_batch(
                         });
                         p.ext.met_cover_min += cover.unwrap_or(0).max(0);
                     }
-                    NeedKey::Hygiene => p.ext.last_wash = now,
-                    NeedKey::Social => p.ext.last_talk = now,
+                    NeedKey::Hygiene => {
+                        p.ext.last_wash = lived.toward(p.ext.last_wash, now);
+                    }
+                    NeedKey::Social => {
+                        p.ext.last_talk = lived.toward(p.ext.last_talk, now);
+                    }
                     NeedKey::Warmth | NeedKey::Bladder => out.push(SimEvent::Routed {
                         owner: "body".to_string(),
                         effect: Box::new(e.clone()),
@@ -1338,6 +1363,9 @@ fn apply_batch(
             Effect::Move { who, to } => {
                 // The precheck refused one in transit.
                 let left = st.whereabouts.bound_for(*who) != Some(to.place);
+                if let (true, ActorId::Person(pid)) = (left, who) {
+                    st.left_alone(*pid, act_start(effects, *pid, at));
+                }
                 stand_up(st, *who);
                 match who {
                     // He sets out when his act began and arrives now.

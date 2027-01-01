@@ -742,7 +742,12 @@ pub(crate) fn agent_view(
         stress: p.map(|p| p.mind.stress_at(pm, &cfg.mood)).unwrap_or(0),
         sleep_pressure_min: p.and_then(|p| sleep_pressure(p, at)),
         wash_min: p.and_then(|p| since(p.ext.last_wash)),
-        talk_min: p.and_then(|p| since(p.ext.last_talk)),
+        // Who is talked to has company already.
+        talk_min: if st.talked_with(pid) {
+            Some(0)
+        } else {
+            p.and_then(|p| since(p.ext.last_talk))
+        },
         rent_overdue_min: rent_overdue,
         // The stored anchor decays with FEAR_HALF_MIN (s07 8.5).
         fear: p.map(|p| p.mind.fear.at(pm, &cfg.morale)).unwrap_or(0.0),
@@ -920,6 +925,7 @@ impl DailyWorld for Daily<'_> {
                     in_store(&e.larder, false, false) + in_store(&e.larder, true, false) < meal_kcal
                 })
                 .and_then(|_| stall_for(self.st, pid)),
+            coming: self.st.food_is_coming(pid),
         }
     }
     /// A body is stepped once a day: who is hurt, ill, cold or down decides by the body he has at his own minute, so the
@@ -930,8 +936,14 @@ impl DailyWorld for Daily<'_> {
     fn hold(&mut self, pid: PersonId, pm: i64) -> Option<u32> {
         let at = Instant::at_minute(pm);
         self.st.worked = Some(at);
+        let driven = self.st.people.get(pid)?.control != ControlKind::Npc;
+        if !driven {
+            // Whoever is asked anew has left off what he was at.
+            self.st.break_off(pid, at);
+        }
+        self.settle(at);
         let agency = &self.or.mind.agency;
-        if self.st.people.get(pid)?.control != ControlKind::Npc {
+        if driven {
             self.seen_in_need(pid, at);
             let needs = self.st.people.get(pid).is_some_and(care::needs_help);
             return Some(if needs {
@@ -967,6 +979,7 @@ impl DailyWorld for Daily<'_> {
                 agency.min_minutes
             };
             let small = crate::life::tended(or, &p.core, at);
+            self.st.left_alone(pid, at);
             if agency.body_needs {
                 self.seen_in_need(pid, at);
             }
@@ -1112,7 +1125,8 @@ fn go_and_act(
             ));
         }
     }
-    let (out, ev) = action::run_after_road(st, or, exec, req, Some(Instant::at_minute(at)), road);
+    let start = Some(Instant::at_minute(at));
+    let (out, ev) = action::run_after_road(st, or, exec, req, start, road, true);
     events.extend(ev);
     (out, events)
 }
@@ -1133,7 +1147,7 @@ pub fn set_out_and_act(
         .and_then(|pid| Some((pid, request_road(st, or, pid, req, now)?)))
         .filter(|_| action::judge(st, or, req).ok);
     let Some((pid, (from, to))) = ends else {
-        let (out, ev) = action::run(st, or, exec, req, Some(now));
+        let (out, ev) = action::run_after_road(st, or, exec, req, Some(now), 0, true);
         return (out, ev, 0);
     };
     let (road, ground) = road_and_ground(st, or, pid, from, to, now);
@@ -1163,6 +1177,14 @@ fn to_next(pm: i64, every: u32) -> u32 {
 }
 
 impl Daily<'_> {
+    /// Ends the acts that are over by `at` (`action::doing`).
+    fn settle(&mut self, at: Instant) {
+        for s in action::doing::settle(self.st, self.or, at) {
+            self.events.extend(s.events);
+            self.repool(s.who);
+            self.lead.set(None);
+        }
+    }
     /// Who cannot cry for himself, or is driven from outside, is seen by those beside him at `at`, and they come.
     fn seen_in_need(&mut self, pid: PersonId, at: Instant) {
         let Some(p) = self.st.people.get_mut(pid) else {
@@ -1302,6 +1324,7 @@ pub fn run_npcs(
     // Who lies unconscious lives these minutes in his turns, beside those who help him.
     let start = st.now.minute().0;
     st.fallen.clear();
+    action::doing::heed(st);
     for (id, plan) in &mut plans {
         if breaks_in(st, or, *id, plan.busy_until) {
             plan.busy_until = plan.busy_until.min(start);
@@ -1351,6 +1374,10 @@ pub fn run_npcs(
     let (turns, events) = st.at_moment(st.moment(), |st| {
         let mut w = Daily::new(st, or, exec, ids);
         let rep = we_mind::step_people(&mut w, &mut plans, clock.minute().0, limit, &or.mind);
+        // Whoever still has a turn before the clock may be broken off in it.
+        if rep.turns < limit {
+            w.settle(clock);
+        }
         (rep.turns, w.events)
     });
     for (id, plan) in plans {

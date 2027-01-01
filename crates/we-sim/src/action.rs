@@ -8,7 +8,7 @@ use crate::error::{bad, SimError, SimResult};
 use crate::events::SimEvent;
 use crate::oracles::{RoadTime, TripUnavailable, WalkPace, WorldOracles};
 use crate::state::{ControlKind, Journey, WorldState};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use we_body::locomotion::{speed_ms, Gait, MoveEnv, MoverView};
 use we_body::params::BodyParams;
 use we_body::timing::{ActionKind, TimingView};
@@ -771,7 +771,7 @@ struct LieArgs {
 
 /// A state change of a handler that is not an effect of the router: it is made only after the
 /// action's effects were applied, so a refused batch leaves no trace of it (integration v2, S11).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 enum Post {
     /// The verb rule of ties (w1 3.13): both sides of a talk shift, rate-limited per gap.
     Talk(PersonId),
@@ -784,8 +784,11 @@ enum Post {
     InHand(FoodAt, SpecKey, u32),
     /// \[NEW\] So many pieces of a ware, paid already, leave the store. The flag: he has them with him, not at home.
     Bought(GoodId, u32, bool),
-    /// Growth on the sleep that starts at this minute (s07 3.2, w1 3.11): the success marks are rolled and cleared.
-    Sleep(i64),
+    /// \[NEW\] The healer's cloth holds from now on (`care::dress`).
+    Dress(PersonId),
+    /// Growth on the sleep that starts at this minute (s07 3.2, w1 3.11): of the hours of the day so much as he slept of a
+    /// full night.
+    Sleep { start_min: i64, minutes: u32 },
     /// The meal was bad: its course begins in his body.
     Ill(we_body::illness::FoodPoisoning),
 }
@@ -824,6 +827,8 @@ struct Accepted {
     verdict: Verdict,
     /// Minutes he walked before `judged.start` to where the act is done (`run_after_road`).
     road: Span,
+    /// What lasts is only begun (`run_after_road`).
+    begins: bool,
     /// The gap of a species the biosphere does not list, met while judging.
     species_gap: Option<SimEvent>,
 }
@@ -849,6 +854,9 @@ pub use judging::*;
 
 mod carry_out;
 pub use carry_out::*;
+
+pub(crate) mod doing;
+pub use doing::{Doing, Doings, Lived};
 
 mod walking;
 pub use walking::*;

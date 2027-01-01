@@ -823,8 +823,8 @@ pub struct WorldState {
     /// advance is cut (`moment`).
     #[serde(skip)]
     pub(crate) worked: Option<Instant>,
-    /// Who fell senseless or began to bleed while his body was lived up to an instant, until the queue breaks into what he
-    /// does (`agents::run_npcs`): at that instant, and not at the start of the next slice.
+    /// Who fell senseless, began to bleed or was left alone by whom he talked with while others lived up to an instant, until
+    /// the queue breaks into what he does (`agents::run_npcs`): at that instant, and not at the start of the next slice.
     #[serde(skip)]
     pub(crate) fallen: Vec<(PersonId, Instant)>,
     /// The villages the followed people live in. They follow from the seed and the planet (`homes::lay_villages`), so they are
@@ -859,6 +859,9 @@ pub struct WorldState {
     pub gaps: GapLog,
     pub lod: Table<PersonId, Lod>,
     pub act: ActState,
+    /// \[NEW\] What people are at now (`action::doing`).
+    #[serde(default, skip_serializing_if = "crate::action::Doings::is_empty")]
+    pub doings: crate::action::Doings,
     /// Named states of places set by acts (`Effect::PlaceState`, e.g. "fire.lit") \[NEW\].
     #[serde(default)]
     pub place_states: BTreeMap<we_core::id::PlaceId, we_contracts::keys::StateKey>,
@@ -1058,6 +1061,7 @@ impl WorldState {
             gaps: GapLog::default(),
             lod: Table::new(),
             act: ActState::default(),
+            doings: Default::default(),
             place_states: BTreeMap::new(),
             entity_states: BTreeMap::new(),
             attached: Default::default(),
@@ -1197,6 +1201,9 @@ impl WorldState {
     /// \[NEW\] He went elsewhere at `at`, or the scene let him go: nobody holds him, he holds nobody and presses nobody's
     /// wound, and hiding was hiding at that place.
     pub fn end_contacts(&mut self, who: ActorId, at: Instant) {
+        if let Some(p) = who.person() {
+            self.left_alone(p, at);
+        }
         self.marks.end_contacts(who);
         self.hands_off(who, at);
         let by: Vec<ActorId> = self
@@ -1324,6 +1331,7 @@ impl WorldState {
         let old = p.plan.busy_until;
         p.plan.busy_until = old.min(now);
         p.ext.woke = p.ext.woke.min(now);
+        self.break_off(who, Instant::at_minute(now));
         self.schedule_wake(who, Some(old));
     }
 

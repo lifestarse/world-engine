@@ -977,7 +977,7 @@ pub(super) fn nobody_talks_to_a_sleeper_or_across_the_town() {
     assert!(out.done, "he is up again: {:?}", out.verdict);
 }
 
-/// Watched work teaches as work off screen does: its hours go to the skills of the trade, and the next sleep makes them last.
+/// Watched work teaches as work off screen does: its hours go to the skills of the trade, and the next night makes them last.
 #[test]
 pub(super) fn watched_work_teaches() {
     use we_core::time::Span;
@@ -1025,7 +1025,8 @@ pub(super) fn watched_work_teaches() {
     let tired = Some(Instant::at_minute(
         st.people.get(me).expect("me").plan.busy_until,
     ));
-    let (out, _) = action::run(&mut st, &or, &mut NoExecutor, &hour("sleep"), tired);
+    // A whole night: an hour of sleep would keep an eighth of it.
+    let (out, _) = action::run(&mut st, &or, &mut NoExecutor, &req(me, "sleep"), tired);
     assert!(out.done, "{:?}", out.verdict);
     assert!(
         (kept(&st) - before - one).abs() < 0.1,

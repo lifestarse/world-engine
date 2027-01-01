@@ -229,6 +229,16 @@ pub enum SimEvent {
         begin: Instant,
         at: Instant,
     },
+    /// \[NEW\] `who` left off at `at` what he was at since `start`; what it did to him and to others follows. `whole`: he had
+    /// done all of it. Not `done`: in the end nothing came of it, the coin was spent or the thing gone.
+    LeftOff {
+        who: PersonId,
+        verb: VerbKey,
+        start: Instant,
+        at: Instant,
+        whole: bool,
+        done: bool,
+    },
     /// \[NEW\] Hands of `by` on a wound of `whom` at `at` (`care`): pressed, dressed, a tourniquet loosened.
     Care {
         by: PersonId,
@@ -359,6 +369,7 @@ impl SimEvent {
             SimEvent::CreatureDied { .. } => "sim.creature_died",
             SimEvent::Remains { .. } => "sim.remains",
             SimEvent::Buried { .. } => "sim.buried",
+            SimEvent::LeftOff { .. } => "sim.left_off",
             SimEvent::Care { .. } => "sim.care",
             SimEvent::Called { .. } => "sim.called",
             SimEvent::Labour { .. } => "sim.labour",
@@ -403,6 +414,7 @@ impl SimEvent {
             | SimEvent::LodChanged { who, .. }
             | SimEvent::PersonBorn { who, .. }
             | SimEvent::Care { by: who, .. }
+            | SimEvent::LeftOff { who, .. }
             | SimEvent::Called { who, .. }
             | SimEvent::Labour { who, .. }
             | SimEvent::CaptivityEnded { who, .. }

@@ -419,6 +419,7 @@ pub(super) fn stamp(ev: &SimEvent, from: Instant, to: Instant, carry: Instant) -
         | SimEvent::Body { at, .. }
         | SimEvent::Remains { at, .. }
         | SimEvent::Care { at, .. }
+        | SimEvent::LeftOff { at, .. }
         | SimEvent::Called { at, .. }
         | SimEvent::Labour { at, .. }
         | SimEvent::PersonBorn { at, .. }
@@ -467,7 +468,12 @@ pub fn fold_timed(
         return Vec::new();
     }
     let sites: Vec<(SiteId, Instant)> = st.sites.keys().map(|id| (id, horizon)).collect();
-    let mut out = fold_sites(st, or, &sites);
+    crate::action::doing::heed(st);
+    let mut out = Vec::new();
+    for s in crate::action::doing::settle(st, or, horizon) {
+        out.extend(s.events.into_iter().map(|e| (s.at, e)));
+    }
+    out.extend(fold_sites(st, or, &sites));
     // The last hours of the fold, from the midnights of the sites to the horizon. Bodies age at the midnights alone, and
     // who dies at his death (`life::settle_deaths`): a growth that ends by a horizon would depend on the skip.
     let mut living = Living::of(st);
@@ -754,6 +760,7 @@ pub(super) fn own_instants(rows: Vec<SimEvent>, at: Instant) -> Vec<(Instant, Si
             | SimEvent::OutOfFire { at, .. }
             | SimEvent::Remains { at, .. }
             | SimEvent::Care { at, .. }
+            | SimEvent::LeftOff { at, .. }
             | SimEvent::Called { at, .. }
             | SimEvent::Labour { at, .. }
             | SimEvent::PersonBorn { at, .. }

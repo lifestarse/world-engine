@@ -57,6 +57,25 @@ pub const BUY_MAX: u32 = 20;
 /// \[NEW\] \[unverified\] Minutes of handwork of cooking. The laws tell how long it takes to heat through; the world adds that.
 pub const COOK_MIN: u32 = 20;
 
+/// \[A\] So long somebody rests until rest gives him no more, minutes: an hour gives the whole mood of it.
+const REST_MIN: u32 = 60;
+/// \[A\] So long work wakes him up, minutes: the half shift the default of the verb lasts.
+const ROUSE_MIN: u32 = 240;
+
+/// \[NEW\] The minutes a verb gives its mood in; None = all the while it lasts.
+pub fn mood_minutes(verb: &str) -> Option<u32> {
+    match verb {
+        verb::REST => Some(REST_MIN),
+        verb::WORK => Some(ROUSE_MIN),
+        _ => None,
+    }
+}
+
+/// \[NEW\] What so many minutes of a verb give of a mood that takes `whole` minutes.
+fn mood_in(mood: i16, minutes: u32, whole: u32) -> i16 {
+    (i64::from(mood) * i64::from(minutes.min(whole)) / i64::from(whole.max(1))) as i16
+}
+
 /// Opening rule of a verb.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -470,12 +489,15 @@ fn plan_for(
         verb::WORK => {
             p.minutes = minutes_arg(args, 240, 30, 720)?;
             p.met10 = 15;
-            p.mood = (0, 10);
+            p.mood = (0, mood_in(10, p.minutes, ROUSE_MIN));
             p.open = Some(OpenKind::Shift);
         }
         verb::REST => {
             p.minutes = minutes_arg(args, 60, 10, 480)?;
-            p.mood = (30, -20);
+            p.mood = (
+                mood_in(30, p.minutes, REST_MIN),
+                mood_in(-20, p.minutes, REST_MIN),
+            );
         }
         verb::TALK => {
             p.minutes = 30;

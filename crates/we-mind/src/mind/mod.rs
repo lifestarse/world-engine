@@ -374,12 +374,36 @@ impl MindState {
 
     /// The hours of the day are made to last. Returns the levels gained.
     pub fn sleep(&mut self, now: i64) -> Vec<(SkillId, u8)> {
-        for (trade, hours) in std::mem::take(&mut self.trades_today) {
+        self.sleep_part(now, 1.0)
+    }
+
+    /// \[NEW\] `sleep` for this share of a full night, 0..=1: so much of the hours of the day is made to last, the rest waits
+    /// for the next sleep.
+    pub fn sleep_part(&mut self, now: i64, share: f64) -> Vec<(SkillId, u8)> {
+        let share = if share.is_finite() {
+            share.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if share <= 0.0 {
+            return Vec::new();
+        }
+        let left = 1.0 - share;
+        let (trades, skills) = (
+            std::mem::take(&mut self.trades_today),
+            std::mem::take(&mut self.today),
+        );
+        if left > 0.0 {
+            self.trades_today = trades.iter().map(|(t, h)| (t.clone(), h * left)).collect();
+            self.today = skills.iter().map(|(s, h)| (*s, h * left)).collect();
+        }
+        for (trade, hours) in trades {
             let stock = self.trades.entry(trade).or_default();
-            stock.add(&self.nature, now, hours);
+            stock.add(&self.nature, now, hours * share);
         }
         let mut gains = Vec::new();
-        for (s, hours) in std::mem::take(&mut self.today) {
+        for (s, hours) in skills {
+            let hours = hours * share;
             let Ok(before) = self.level(s, now) else {
                 continue;
             };

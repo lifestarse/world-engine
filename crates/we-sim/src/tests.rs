@@ -982,11 +982,11 @@ fn creature_bodies_are_ticked_daily() {
             name: String::new(),
         },
     );
-    advance_minutes(&mut st, &or, &mut NoExecutor, 1440 * 3).expect("advance");
+    let mut ev = advance_minutes(&mut st, &or, &mut NoExecutor, 1440 * 3).expect("advance");
     let c = st.creatures.get(cid).expect("creature");
     assert!(c.cursor.is_some_and(|t| t > Instant::at_minute(10_000)));
-    // Unfed and unwatered: after enough days it dies, once.
-    let ev = advance_minutes(&mut st, &or, &mut NoExecutor, 1440 * 40).expect("advance");
+    // Naked in the open, unfed and unwatered: it dies, once; of the cold in the first days already.
+    ev.extend(advance_minutes(&mut st, &or, &mut NoExecutor, 1440 * 40).expect("advance"));
     let died = ev
         .iter()
         .filter(|e| matches!(e, SimEvent::CreatureDied { id, .. } if *id == cid))

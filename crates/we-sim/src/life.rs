@@ -653,6 +653,14 @@ pub fn apply_deaths_at(
     for same in rows.chunk_by(|a, b| a.2 == b.2) {
         let at = same[0].2;
         st.worked = Some(at);
+        for (who, _, _) in same {
+            if st.people.get(*who).is_some_and(|p| p.core.alive) {
+                // What he was at ends with him: what he lived of it was his, the rest of his plate is his heirs'.
+                let ev = crate::action::doing::leave(st, or, *who, at);
+                out.extend(ev.into_iter().map(|e| (at, e)));
+                st.left_alone(*who, at);
+            }
+        }
         let mut dead: Vec<(PersonId, &String)> = Vec::new();
         for (who, cause, _) in same {
             if let Some(p) = st.people.get_mut(*who).filter(|p| p.core.alive) {

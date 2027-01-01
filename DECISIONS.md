@@ -1594,3 +1594,15 @@ The owner, 2026-12-28, after live trials of entries 108 to 117: food, the dead a
     - Op `map` (9.4): ground, streets, places and houses, and what nobody knows.
     - Worlds saved before keep their addresses; what is no lot has no cell, and `map` says so. Fingerprints of all worlds change, MODEL_VERSION is raised after the roads.
     - **Left:** the ways people walk are still 10, 40, 60 and 120 m. The ceiling goes by the stature of the first inhabitant by id, who may be a baby (`home_goods::build_of`): a house of world 306 has walls of 0.59 m.
+212. **What an act gives and costs comes with the minutes lived [NEW]** (extends 196, 201).
+    - Who left a talk after one minute had the mood, the closeness and the news of all thirty: `carry_out` settled the whole act at its first minute and a cut only moved `busy_until`. So it was with rest, wash, work, meals, drink, cooking, sleep, purchase, rent, dressings and the effort of them all.
+    - What somebody is at now stands in `WorldState::doings` (`action/doing.rs`) and is settled at its end, or at the minute he is called away, by lived / whole. Closeness comes in whole points; a begun coin is a coin; a quarter of the night keeps a quarter of the day. A purchase, a rent and a dressing are done with the last minute or not at all.
+    - Whom he talked with is left alone at the same minute with the same share, and is asked anew what he does.
+    - Who pays: food goes onto the plate at the start and what was not eaten goes back; wood burns only while the cook is at the fire; effort and sleep not lived are given back.
+    - While somebody of a household cooks or buys food, no other begins to.
+    - The mood of rest grows up to an hour (`REST_MIN` 60), that of work up to four (`ROUSE_MIN` 240) [A].
+    - A driven person begins an act like anybody: need, coin and food are as before until its last minute, so a client has to advance first.
+    - `action::run` called directly still lives the whole act at once.
+    - Worlds 5 and 15, 20 days: 126 of 1889 and 241 of 3573 talks were broken off and nothing else; 0.4 and 1.2 % less was eaten; the same deaths. Fingerprints change.
+    - Expectations changed: `watched_work_teaches` sleeps a night, not an hour; `creature_bodies_are_ticked_daily` counts the first three days too, for the naked body now freezes in them (by 206).
+    - **Left:** SNAPSHOT_FORMAT has to go to 31 for the new field; it is raised together with MODEL_VERSION, until then a program from before this entry would drop what people are at without a word. The healer's own time is not charged; walking and flight cost no effort; `burial::spend` books the whole digging at once; TEND lays the legs up at its first moment; long acts of we-world have their own way of breaking off, not looked at.

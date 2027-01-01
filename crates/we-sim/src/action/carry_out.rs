@@ -154,12 +154,13 @@ pub fn run(
     req: &ActionRequest,
     at: Option<Instant>,
 ) -> (Outcome, Vec<SimEvent>) {
-    run_after_road(st, or, exec, req, at, 0)
+    run_after_road(st, or, exec, req, at, 0, false)
 }
 
 /// \[NEW\] `run` for somebody who walked `road_min` minutes to where the act is done and arrives at its start:
 /// he left where he was at `start - road_min`. Here every act gets its moment (`WorldState::moment`): its own start,
-/// wherever the clock of the world stands.
+/// wherever the clock of the world stands. `begins`: he goes on living, so what lasts is only begun, and what it gives
+/// and costs comes with the time he is at it (`doing`); else the whole act is lived at once.
 pub fn run_after_road(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -167,9 +168,12 @@ pub fn run_after_road(
     req: &ActionRequest,
     at: Option<Instant>,
     road_min: u32,
+    begins: bool,
 ) -> (Outcome, Vec<SimEvent>) {
     let start = at.unwrap_or_else(|| start_of(st, req));
-    st.at_moment(start, |st| run_at(st, or, exec, req, start, road_min))
+    st.at_moment(start, |st| {
+        run_at(st, or, exec, req, start, road_min, begins)
+    })
 }
 
 /// `run_after_road` at its moment.
@@ -180,6 +184,7 @@ fn run_at(
     req: &ActionRequest,
     start: Instant,
     road_min: u32,
+    begins: bool,
 ) -> (Outcome, Vec<SimEvent>) {
     if !req.key.is_empty() {
         if let Some(n) = st.act.keys.get(&req.key) {
@@ -228,6 +233,7 @@ fn run_at(
             judged: j,
             verdict,
             road: Span::minutes(i64::from(road_min)),
+            begins,
             species_gap,
         },
     );
@@ -250,8 +256,10 @@ pub(super) fn carry_out(
         judged: j,
         verdict,
         road,
+        begins,
         species_gap,
     } = accepted;
+    let begins = begins && doing::lasts(entry);
     st.act.n += 1;
     let n = st.act.n;
     if !req.key.is_empty() {
@@ -495,8 +503,15 @@ pub(super) fn carry_out(
         // The healer does what he does for anybody whose wound he dresses: his hand, his cloth, his time.
         Handler::SeekCare => {
             let h = target_person.ok_or(crate::care::NoCare::NoHealer.code());
-            match h.and_then(|h| crate::care::seek(st, or, pid, h, start, &mut road_events)) {
-                Ok(time) => Done::ok(Vec::new(), time),
+            let asked = h.and_then(|h| {
+                crate::care::seek(st, or, pid, h, start, begins, &mut road_events)
+                    .map(|time| (h, time))
+            });
+            match asked {
+                Ok((h, time)) => Done {
+                    post: begins.then_some(Post::Dress(h)).into_iter().collect(),
+                    ..Done::ok(Vec::new(), time)
+                },
                 Err(code) => Done::fail(code),
             }
         }
@@ -584,7 +599,13 @@ pub(super) fn carry_out(
             actor: pid,
             target: target_person,
         };
-        match apply_effects(st, or, &effects, Some(&src), end) {
+        let did = if begins {
+            let posts = std::mem::take(&mut posts);
+            doing::begin(st, or, &src, &effects, posts, (start, end))
+        } else {
+            apply_effects(st, or, &effects, Some(&src), end)
+        };
+        match did {
             Ok(ev) => events.extend(ev),
             Err(e) => {
                 ok = false;
@@ -608,14 +629,18 @@ pub(super) fn carry_out(
     // State changes of the handler that are not router effects, made only once the batch applied
     // (integration v2, stubs:S11: a refused batch used to keep the talk's tie shift).
     if ok {
-        events.extend(apply_posts(st, or, pid, &posts, end));
-        // What he does shows who hid, and lets go whom he held.
-        st.acted(
-            req.actor,
-            req.verb.as_str(),
-            start,
-            done.time.as_seconds_f64(),
-        );
+        events.extend(apply_posts(st, or, pid, &posts, end, Lived::WHOLE));
+        // What he does shows who hid, and lets go whom he held. The hand that winds a cloth lies on the wound.
+        let dresses = begins && entry.verb == BANDAGE;
+        let seconds = if dresses {
+            0.0
+        } else {
+            done.time.as_seconds_f64()
+        };
+        st.acted(req.actor, req.verb.as_str(), start, seconds);
+        if let (true, Some(on)) = (dresses, target_person.filter(|p| *p != pid)) {
+            crate::care::hand_on(st, or, pid, on, start, done.time, &mut events);
+        }
     }
     // Effort of the action (integration v2, life:WB-01): the MET minutes it reported, as kcal of
     // the actor's body (we-body `effort_kcal`).
@@ -871,7 +896,10 @@ pub(super) fn household(
         post.push(Post::RentPaid(day));
     }
     if req.verb.as_str() == verbs::verb::SLEEP && out.started {
-        post.push(Post::Sleep(start.minute().0));
+        post.push(Post::Sleep {
+            start_min: start.minute().0,
+            minutes: out.minutes,
+        });
     }
     if req.verb.as_str() == verbs::verb::WORK && out.started {
         post.push(Post::Worked(f64::from(out.minutes) * 60.0));
@@ -920,12 +948,20 @@ pub(super) fn apply_posts(
     pid: PersonId,
     posts: &[Post],
     at: Instant,
+    lived: Lived,
 ) -> Vec<SimEvent> {
     use we_mind::events::{MindEvent, SkillGained};
     let mut out = Vec::new();
     for p in posts {
         match p {
-            Post::Talk(t) => out.extend(crate::contacts::talk(st, or, pid, *t, at.minute().0)),
+            Post::Talk(t) => {
+                let now = at.minute().0;
+                out.extend(crate::contacts::talked(st, or, (pid, *t), now, lived));
+            }
+            Post::Dress(by) => {
+                // Refused: the wound wants none any more, or the cloth is gone.
+                let _ = crate::care::dress(st, or, *by, pid, at, &mut out);
+            }
             Post::RentPaid(day) => {
                 if let Some(h) = st.people.get_mut(pid).and_then(|p| p.econ.home.as_mut()) {
                     h.paid_to = we_core::time::LocalDay(
@@ -979,11 +1015,16 @@ pub(super) fn apply_posts(
                 }
             }
             Post::Ill(course) => crate::larder::fall_ill(st, pid, course.clone()),
-            Post::Sleep(start_min) => {
+            Post::Sleep { start_min, minutes } => {
+                let day_min = st.clock_of(pid).day_minutes();
                 let Some(person) = st.people.get_mut(pid) else {
                     continue;
                 };
-                for (skill, gain) in person.mind.sleep(*start_min) {
+                let began = Instant::at_minute(*start_min);
+                let age = crate::life::human_age(or, &person.core, began);
+                let night = we_mind::agency::schedule::sleep_len(day_min, age).max(1);
+                let share = f64::from(*minutes) / f64::from(night);
+                for (skill, gain) in person.mind.sleep_part(*start_min, share) {
                     out.push(SimEvent::Mind(MindEvent::SkillGained(SkillGained {
                         pid,
                         skill,

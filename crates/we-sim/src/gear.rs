@@ -964,7 +964,6 @@ mod tests {
     use super::*;
     use crate::effects::apply_effects;
     use crate::tests::{oracles, world};
-    use we_core::units::Money;
 
     fn good(k: &str) -> GoodId {
         GoodId::new(k).expect("good")

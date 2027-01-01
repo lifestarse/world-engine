@@ -421,25 +421,12 @@ fn dress_beside(
     at: Instant,
     out: &mut Vec<SimEvent>,
 ) -> Result<Dressed, &'static str> {
-    bring(st, or, by, at, out);
-    bring(st, or, on, at, out);
-    if !body_of(st, by)
-        .is_some_and(|b| b.vit.conscious() && !b.asleep() && b.hands_work().contains(&true))
-    {
-        return Err("body.needs");
-    }
-    let (me, patient) = (ActorId::Person(by), ActorId::Person(on));
-    let wound = body_of(st, on)
-        .filter(|b| b.vit.alive)
-        .ok_or("aid.no_patient")?
-        .aid_target(AidKind::Bandage, None)
-        .ok_or(NoCare::NoWound.code())?;
-    let cloth =
-        crate::ports::bandage_item_in_reach(st, me, patient, at).ok_or(NoCare::NoBandage.code())?;
-    let Ok(Some(sheet)) = crate::action::sheet_of(st, or, by, at) else {
-        return Err("actor.sheet");
-    };
-    let time = crate::action::bandage_time(st, or, by, at).ok_or("body.impossible")?;
+    let Ready {
+        wound,
+        cloth,
+        sheet,
+        time,
+    } = ready_to_dress(st, or, by, on, at, out)?;
     let ctx = st.step_ctx(on, at);
     let Some(b) = st.people.get_mut(on).and_then(|p| p.body.as_mut()) else {
         return Err("aid.no_patient");
@@ -475,15 +462,61 @@ fn dress_beside(
     })
 }
 
+/// \[NEW\] What a dressing needs: the wound, the cloth, the hand that lays it and how long that takes.
+struct Ready {
+    wound: WoundId,
+    cloth: we_core::id::ItemId,
+    sheet: we_checks::Actor,
+    time: Span,
+}
+
+/// Whether `by` can dress a wound of `on` at `at`; both bodies are lived up to it.
+fn ready_to_dress(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    by: PersonId,
+    on: PersonId,
+    at: Instant,
+    out: &mut Vec<SimEvent>,
+) -> Result<Ready, &'static str> {
+    bring(st, or, by, at, out);
+    bring(st, or, on, at, out);
+    if !body_of(st, by)
+        .is_some_and(|b| b.vit.conscious() && !b.asleep() && b.hands_work().contains(&true))
+    {
+        return Err("body.needs");
+    }
+    let (me, patient) = (ActorId::Person(by), ActorId::Person(on));
+    let wound = body_of(st, on)
+        .filter(|b| b.vit.alive)
+        .ok_or("aid.no_patient")?
+        .aid_target(AidKind::Bandage, None)
+        .ok_or(NoCare::NoWound.code())?;
+    let cloth =
+        crate::ports::bandage_item_in_reach(st, me, patient, at).ok_or(NoCare::NoBandage.code())?;
+    let Ok(Some(sheet)) = crate::action::sheet_of(st, or, by, at) else {
+        return Err("actor.sheet");
+    };
+    let time = crate::action::bandage_time(st, or, by, at).ok_or("body.impossible")?;
+    Ok(Ready {
+        wound,
+        cloth,
+        sheet,
+        time,
+    })
+}
+
 /// `patient` stands before the healer `h` at `at` and asks for care: a sleeper is woken, then the healer dresses the worst
 /// wound. A healer who is driven from outside is only asked: he knows of it now, and whether he does it is his own
-/// choice. Err = the code of the refusal.
+/// choice. `begins`: he only lays his hand on the wound now, and the cloth holds when the time is over (`action::doing`).
+/// Err = the code of the refusal.
 pub(crate) fn seek(
     st: &mut WorldState,
     or: &WorldOracles,
     patient: PersonId,
     h: PersonId,
     at: Instant,
+    begins: bool,
     out: &mut Vec<SimEvent>,
 ) -> Result<Span, &'static str> {
     let found = healer(st, h, patient, at).map_err(NoCare::code)?;
@@ -497,7 +530,25 @@ pub(crate) fn seek(
     if found.asleep && !rouse(st, or, h, at, out) {
         return Err(NoCare::NoHealer.code());
     }
+    if begins {
+        let time = ready_to_dress(st, or, h, patient, at, out)?.time;
+        hand_on(st, or, h, patient, at, time, out);
+        return Ok(time);
+    }
     dress(st, or, h, patient, at, out).map(|d| d.time)
+}
+
+/// \[NEW\] While `by` winds the cloth his hand lies on the wound of `on`, if it bleeds.
+pub(crate) fn hand_on(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    by: PersonId,
+    on: PersonId,
+    at: Instant,
+    time: Span,
+    out: &mut Vec<SimEvent>,
+) {
+    let _ = press(st, or, by, on, None, at, time.as_seconds_f64(), out);
 }
 
 /// `who` knows from `at` on that `of` needs him, and where (None = beside him). Who is driven from outside is told of it.

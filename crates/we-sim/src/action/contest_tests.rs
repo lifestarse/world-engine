@@ -520,6 +520,7 @@ fn an_action_that_cannot_be_rolled_is_not_done() {
                 judged,
                 verdict,
                 road: Span::ZERO,
+                begins: false,
                 species_gap: None,
             },
         );
