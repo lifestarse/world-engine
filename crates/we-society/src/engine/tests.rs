@@ -2456,21 +2456,35 @@ fn the_name_seed_is_the_seed_of_the_names_on_the_map() {
     let c = conditions(&h);
     let b = biosphere(&c, false);
     let e = engine();
+    let tech = TechConfig::default();
     let (m, lore) = e
-        .political_map(
-            &port(&h, &c, &b, &TechConfig::default()),
-            CosmicYear(Y),
-            &[],
-        )
+        .political_map(&port(&h, &c, &b, &tech), CosmicYear(Y), &[])
         .unwrap();
-    let s = &m.settlements[0];
     let speech = Speech::of(name_seed(&c, &b).0, &lore.told.tongues);
-    let lang = lore.prov_lang[s.province_id.0 as usize];
-    let name = e.name(
-        &speech,
-        lang,
-        NameKind::Place,
-        NameKey::site(s.settlement_id),
+    // A place keeps the name that those gave it who spoke there when the languages were told; the map tells what is spoken
+    // there now.
+    let mode = SocietyEngine::mode(&tech, &[]).unwrap();
+    let w = e.world(&tech, &h, &c, &b, mode).unwrap();
+    let told = e.reading(&w, CosmicYear(Y), Y as Year, None).unwrap();
+    let mut spoken_over = 0;
+    for s in &m.settlements {
+        let p = s.province_id.0 as usize;
+        let (then, now) = (told.geo.provs[p].lang, lore.prov_lang[p]);
+        assert_eq!(now, told.hist.prov[p].speech);
+        let in_speech = |lang: u32| {
+            e.name(
+                &speech,
+                lang,
+                NameKind::Place,
+                NameKey::site(s.settlement_id),
+            )
+        };
+        assert_eq!(in_speech(then).as_deref(), Some(s.name.as_str()));
+        spoken_over += usize::from(in_speech(now).as_deref() != Some(s.name.as_str()));
+    }
+    assert!(
+        (1..m.settlements.len()).contains(&spoken_over),
+        "{spoken_over} of {} places speak otherwise than those who named them",
+        m.settlements.len()
     );
-    assert_eq!(name.as_deref(), Some(s.name.as_str()));
 }
