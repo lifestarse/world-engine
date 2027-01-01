@@ -11,6 +11,8 @@ mod social_way;
 #[cfg(test)]
 mod tests_elements;
 #[cfg(test)]
+mod tests_every_act;
+#[cfg(test)]
 mod tests_typed;
 mod typed;
 
