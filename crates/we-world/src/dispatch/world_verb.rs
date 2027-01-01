@@ -24,6 +24,15 @@ impl<'a> VerbAsk<'a> {
             ..VerbAsk::default()
         }
     }
+
+    /// So many pieces of a ware of the shop.
+    pub(crate) fn shop(good: &str, n: u32) -> VerbAsk<'a> {
+        VerbAsk {
+            verb: "buy",
+            args: Some(serde_json::json!({ "good": good, "count": n })),
+            ..VerbAsk::default()
+        }
+    }
 }
 
 /// What a verb of the world left.
@@ -113,6 +122,7 @@ impl<S: EventStore> Engine<S> {
         let nothing_found = !out.done && out.n > 0 && ask.verb == "search";
         let refusal = self
             .why(&out.verdict)
+            .filter(|_| !nothing_found)
             .or(lost.then_some(RefuseReason::ContestLost));
         VerbRun {
             done: out.done,
@@ -125,14 +135,56 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// The same judge without doing it: the minutes it would take, the road included, or why not.
+    /// The same judge without doing it: the time it would take, the road included, or why not. Who does the verb is asked as
+    /// well as the law of the verb.
     pub(crate) fn judge_world_verb(
         &self,
         person: PersonId,
         ask: &VerbAsk<'_>,
-    ) -> Result<u32, RefuseReason> {
+    ) -> Result<May, RefuseReason> {
+        self.judge_request(person, ask, false)
+    }
+
+    /// Whether he can do a verb to the door of a place. In a scene the law of the door alone speaks: what the leaf takes him
+    /// belongs to the moment.
+    pub(crate) fn judge_door(
+        &self,
+        person: PersonId,
+        verb: &str,
+        place: PlaceId,
+    ) -> Result<May, RefuseReason> {
+        let door = we_sim::marks::door_of(place);
+        let held = self
+            .st
+            .people
+            .get(person)
+            .is_some_and(|p| p.scene_held.is_some());
+        if !held {
+            let ask = VerbAsk::of(verb, Some(TargetRef::Door(door)));
+            return self.judge_world_verb(person, &ask);
+        }
+        let (me, now) = (ActorId::Person(person), self.st.now);
+        match we_sim::ports::door_result(&self.st, &self.or, me, door, verb, now) {
+            Ok(_) => Ok(May::of(0.0)),
+            Err(_) => Err(RefuseReason::PlaceLocked),
+        }
+    }
+
+    /// The judge of a verb. `frees`: he puts out of his hands what they hold, when the verb fails for want of a hand.
+    pub(super) fn judge_request(
+        &self,
+        person: PersonId,
+        ask: &VerbAsk<'_>,
+        frees: bool,
+    ) -> Result<May, RefuseReason> {
         let req = request(person, ask).ok_or(RefuseReason::NoOutcome)?;
-        let verdict = we_sim::action::judge(&self.st, &self.or, &req);
+        let mut verdict = we_sim::action::judge(&self.st, &self.or, &req);
+        let no_hand = we_sim::action::RefusalCode::BodyNeeds.code();
+        if frees && verdict.code.as_ref().is_some_and(|c| c.as_str() == no_hand) {
+            verdict.ok = true;
+            (verdict.code, verdict.reason) = (None, None);
+        }
+        let verdict = we_sim::action::with_port(&self.st, &self.or, &req, verdict);
         match we_sim::action::refuse_reason(&verdict) {
             Ok(None) => {}
             Ok(Some(why)) => return Err(why),
@@ -140,6 +192,7 @@ impl<S: EventStore> Engine<S> {
         }
         let road = we_sim::action::road_first(&self.st, &self.or, &req, self.st.now);
         let act = verdict.cost.as_ref().map_or(0, |c| c.minutes);
-        Ok(act.saturating_add(road.map_or(0, |(_, m)| m)))
+        let minutes = act.saturating_add(road.map_or(0, |(_, m)| m));
+        Ok(May::of(f64::from(minutes) * 60.0))
     }
 }

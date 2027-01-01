@@ -2,6 +2,7 @@
 //! thousand cases, made out of the catalogue and the world and not written down one by one. A new class and a new thing are
 //! in here by themselves.
 use super::tests::{tell_laws, with_matter};
+use super::tests_typed::put_fire;
 use super::*;
 use crate::control::ControlMode;
 use std::collections::BTreeMap;
@@ -91,7 +92,7 @@ fn put(e: &mut Engine<MemStore>, id: ItemId, who: PersonId, slot: PersonSlot) {
 fn judged(h: &Home, about: About) -> Vec<(ClassId, Result<f64, RefuseReason>)> {
     let (people, things) = match about {
         About::Nothing => (vec![], vec![]),
-        About::Other => (vec![h.other], vec![]),
+        About::Other => (vec![ActorId::Person(h.other)], vec![]),
         About::InHand(i) => (vec![], vec![i]),
     };
     let look = h.e.look_about(h.who, &people, &things, None).unwrap();
@@ -111,7 +112,8 @@ fn judged(h: &Home, about: About) -> Vec<(ClassId, Result<f64, RefuseReason>)> {
                 unbound: Vec::new(),
                 source: FrameSource::Menu,
             };
-            (cls.clone(), h.e.judge_free(h.who, &look, &af))
+            let answer = h.e.judge_free(h.who, &look, &af);
+            (cls.clone(), answer.map(|may| may.seconds()))
         })
         .collect()
 }
@@ -158,6 +160,79 @@ fn the_judge_of_every_act_says_the_same_twice_and_changes_nothing() {
     );
 }
 
+/// Does an act about things and persons, and gives why it was refused. Somebody else may have a say in it, and he loses:
+/// nobody could foresee that.
+fn refusal(h: &mut Home, cls: &ClassId, about: &[(Role, HKey)]) -> Option<RefuseReason> {
+    let session = h.e.sessions.get_mut(&h.c).unwrap();
+    let named = about.iter().map(|(role, key)| {
+        let handle = Handle(session.handle(key.clone()));
+        let target = match key {
+            HKey::Actor(_) => EntityRef::Stranger(handle),
+            _ => EntityRef::Thing(handle),
+        };
+        (*role, target)
+    });
+    let frame = Frame {
+        class: cls.clone(),
+        roles: named.collect(),
+        amount: None,
+        topic: None,
+        due_days: None,
+    };
+    let run = h.e.act_through(h.c, h.who, &frame);
+    run.refusal.filter(|why| *why != RefuseReason::ContestLost)
+}
+
+/// The same holds for the food in the store of his home, which he has not yet in his hand: every act about every sort of
+/// it, beside a cold hearth and beside a fire. Judging it leaves the world as it was. He can cook what is there: the pot
+/// stands beside him.
+#[test]
+fn what_the_judge_allows_with_food_out_of_the_store_is_not_refused() {
+    use we_contracts::effect::{FoodAt, Party};
+    let (mut allowed, mut cooked, mut wrong) = (0, 0, Vec::new());
+    for (seed, fire) in SEEDS.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+        let mut h = home(seed);
+        let here = h.e.here_now(h.who).unwrap();
+        if fire {
+            put_fire(&mut h.e, h.who, here, true);
+        }
+        let purse = we_sim::household::purse_head(&h.e.st, h.who).unwrap_or(h.who);
+        let at = FoodAt::Of(Party::Person(purse));
+        assert_eq!(h.e.store_out_of_reach(h.who, at), None);
+        let larder = &h.e.st.people.get(purse).unwrap().econ.larder;
+        let foods: BTreeSet<_> = larder.0.iter().map(|lot| lot.spec.clone()).collect();
+        assert!(!foods.is_empty());
+        let classes = h.e.acts.catalog.class_ids().clone();
+        for food in foods {
+            let before = h.e.fingerprint().unwrap();
+            let judged: Vec<ClassId> = (classes.iter())
+                .filter(|cls| h.e.judge_stored(h.who, cls, at, &food).is_ok())
+                .cloned()
+                .collect();
+            if h.e.fingerprint().unwrap() != before {
+                wrong.push(format!("the world changed by judging {}", food.as_str()));
+            }
+            let no = we_contracts::makeup::spec_no(food.as_str()).unwrap();
+            let stood = h.e.st.clone();
+            for cls in judged {
+                allowed += 1;
+                cooked += usize::from(cls.as_str() == "food.cook");
+                if let Some(why) = refusal(&mut h, &cls, &[(Role::Patient, HKey::Lot { at, no })]) {
+                    wrong.push(format!("{} on {}: {why:?}", cls.as_str(), food.as_str()));
+                }
+                h.e.st = stood.clone();
+            }
+        }
+    }
+    assert!(cooked > 0, "nobody could cook");
+    assert!(
+        wrong.is_empty(),
+        "{} of {allowed}:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
 /// What the judge of the menu lets him do is not refused when he does it in the same instant. It may fail by a roll: that is no
 /// refusal.
 #[test]
@@ -178,24 +253,8 @@ fn what_the_judge_allows_is_not_refused_when_it_is_done() {
                 About::Other => Some(HKey::Actor(ActorId::Person(h.other))),
                 About::InHand(i) => Some(HKey::Item(i)),
             };
-            let target = key.map(|k| {
-                let handle = Handle(h.e.sessions.get_mut(&h.c).unwrap().handle(k));
-                match about {
-                    About::Other => EntityRef::Stranger(handle),
-                    _ => EntityRef::Thing(handle),
-                }
-            });
-            let frame = Frame {
-                class: cls.clone(),
-                roles: target.map(|t| (Role::Patient, t)).into_iter().collect(),
-                amount: None,
-                topic: None,
-                due_days: None,
-            };
-            let run = h.e.act_through(h.c, h.who, &frame);
-            // Somebody else had a say in it, and he lost: nobody could foresee that.
-            let lost = Some(RefuseReason::ContestLost);
-            if let Some(why) = run.refusal.filter(|_| run.refusal != lost) {
+            let about: Vec<_> = key.map(|k| (Role::Patient, k)).into_iter().collect();
+            if let Some(why) = refusal(h, &cls, &about) {
                 let key = (cls.as_str().to_string(), format!("{why:?}"));
                 refused.entry(key).or_default().push(what.to_string());
             }
@@ -215,4 +274,46 @@ fn what_the_judge_allows_is_not_refused_when_it_is_done() {
         rows.len(),
         rows.join("\n")
     );
+}
+
+/// Who looks what he could cook knows it as everybody does: the laws are asked how long this very piece takes only when he
+/// puts it over the fire.
+#[test]
+fn a_look_at_the_kitchen_does_not_ask_the_laws_about_the_very_piece() {
+    let mut h = home(SEEDS[0]);
+    let heard = Arc::new(crate::ahead::tests::Heard(
+        h.e.or.matter.clone().unwrap(),
+        Default::default(),
+    ));
+    h.e.or.matter = Some(heard.clone());
+    let here = h.e.here_now(h.who).unwrap();
+    put_fire(&mut h.e, h.who, here, true);
+    let (cook, food) = ("food.cook", "groceries");
+    let (cook, food) = (
+        ClassId::new(cook).unwrap(),
+        we_contracts::keys::SpecKey::new(food).unwrap(),
+    );
+    let purse = we_sim::household::purse_head(&h.e.st, h.who).unwrap_or(h.who);
+    let at = we_contracts::effect::FoodAt::Of(we_contracts::effect::Party::Person(purse));
+    let no = we_contracts::makeup::spec_no(food.as_str()).unwrap();
+    let over_fire = || {
+        let asked = heard.take();
+        let hot = |q: &String| q.starts_with("hot") || q.starts_with("heat");
+        asked.into_iter().filter(hot).count()
+    };
+    let may = h.e.judge_stored(h.who, &cook, at, &food).unwrap();
+    assert!(may.seconds() > 60.0, "{may:?}");
+    over_fire();
+    // A little warmer it is another piece for the laws and the same food for him.
+    for k in 1..4 {
+        let p = h.e.st.people.get_mut(purse).unwrap();
+        for lot in &mut p.econ.larder.0 {
+            lot.lump.kelvin = Some(285.0 + 0.1 * f64::from(k));
+        }
+        assert_eq!(h.e.judge_stored(h.who, &cook, at, &food), Ok(may));
+        assert_eq!(over_fire(), 0);
+    }
+    let why = refusal(&mut h, &cook, &[(Role::Patient, HKey::Lot { at, no })]);
+    assert_eq!(why, None);
+    assert!(over_fire() > 0);
 }

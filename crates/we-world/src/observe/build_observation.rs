@@ -1,9 +1,14 @@
 //! Builds the full observation of a session and records the gap when a person decides in an unknown light.
 
+use super::draft::{act_on, Draft, Step};
+use super::menu::Kitchen;
 use super::*;
-use crate::dispatch::{care_class, is_fight_move, Ask, PURSUE};
-use we_contracts::control::{Frame, NewsKind, StoreOf};
+use crate::dispatch::{care_class, is_fight_move, Ask, VerbAsk, PURSUE};
+use crate::scene::Met;
+use we_contracts::acts::{ActFrame, RoleFill};
+use we_contracts::control::{NewsKind, StoreOf};
 use we_contracts::keys::ClassId;
+use we_contracts::scales::{FrameSource, Role};
 
 /// The menu's word for the act of calling out, and its class.
 const CALL_FOR_HELP: &str = "call_for_help";
@@ -17,14 +22,6 @@ fn of_use_in_a_fight(sc: &we_links::Scene, t: &Target) -> bool {
             || x.kind == we_contracts::scales::ItemKind::Shield
             || we_sim::ports::BANDAGE_SPECS.contains(&x.spec.as_str())
             || we_sim::ports::TOURNIQUET_SPECS.contains(&x.spec.as_str())
-    })
-}
-
-/// Whether a verb of the catalogue does anything outside a scene when it names no target.
-fn done_in_daily(verb: &str) -> bool {
-    we_sim::action::entry(verb).is_none_or(|e| match e.handler {
-        we_sim::action::Handler::Port(port, fixed) => we_sim::ports::carries_out(port, fixed),
-        _ => true,
     })
 }
 
@@ -64,95 +61,62 @@ impl<S: EventStore> Engine<S> {
         verb: &str,
         target: Option<(ActorId, EntityRef)>,
     ) -> Option<Draft> {
-        let mut req = ActionRequest::new(ActorId::Person(me), VerbKey::new(verb).ok()?);
-        req.target = target.map(|(a, _)| TargetRef::Actor(a));
-        let verdict = we_sim::action::judge(&self.st, &self.or, &req);
-        let no_hand = we_sim::action::RefusalCode::BodyNeeds.code();
-        let full_hands = verdict.code.as_ref().is_some_and(|c| c.as_str() == no_hand);
-        if !verdict.ok && !(full_hands && self.hands_can_be_freed(me)) {
-            return None;
-        }
-        let who = target.map_or(EntityRef::Me, |(_, r)| r);
-        Some(Draft {
-            verb: verb.to_string(),
-            class: MoveClass::Urgent,
-            target: Some(who),
-            target_kind: match target {
-                Some(_) => TargetKind::Person,
-                None => TargetKind::None,
-            },
-            cost: CostClass::Minutes,
-            urgent: true,
-            kind: MenuKind::Free {
-                frame: Frame {
-                    class: care_class(verb)?,
-                    roles: BTreeMap::from([(we_contracts::scales::Role::Patient, who)]),
-                    amount: None,
-                    topic: None,
-                    due_days: None,
-                },
-            },
-        })
+        let patient = target.and_then(|(a, _)| a.person());
+        let may = self.judge_care(me, verb, patient).ok()?;
+        let (who, kind) = match target {
+            Some((_, r)) => (r, TargetKind::Person),
+            None => (EntityRef::Me, TargetKind::None),
+        };
+        let frame = act_on(care_class(verb)?, Some(who), None);
+        let mut d = Draft::act(verb, frame, may).at(who, kind);
+        (d.class, d.cost, d.urgent) = (MoveClass::Urgent, CostClass::Minutes, true);
+        Some(d)
     }
 
     /// The row to lay away a dead person whose body lies here, when the ground, his tool and his strength allow it.
-    fn bury_draft(&self, me: PersonId, item: ItemId, who: EntityRef) -> Option<Draft> {
+    fn bury_draft(&self, me: PersonId, dead: PersonId, who: EntityRef) -> Option<Draft> {
         let class = ClassId::new("play_art_faith.bury").ok()?;
-        self.acts.catalog.class(&class)?;
-        let minutes = self.burial_minutes(me, item)?;
-        Some(Draft {
-            verb: "bury".into(),
-            class: MoveClass::Action,
-            target: Some(who),
-            target_kind: TargetKind::Person,
-            cost: stage::cost_class(minutes),
-            urgent: false,
-            kind: MenuKind::Free {
-                frame: Frame {
-                    class,
-                    roles: BTreeMap::from([(we_contracts::scales::Role::Patient, who)]),
-                    amount: None,
-                    topic: None,
-                    due_days: None,
-                },
-            },
-        })
+        let dead = ActorId::Person(dead);
+        let look = self.look_about(me, &[dead], &[], None)?;
+        let af = ActFrame {
+            cls: class.clone(),
+            lemma: None,
+            roles: BTreeMap::from([(Role::Patient, RoleFill::Entity(TargetRef::Actor(dead)))]),
+            unbound: Vec::new(),
+            source: FrameSource::Menu,
+        };
+        let may = self.judge_free(me, &look, &af).ok()?;
+        let mut d = Draft::act("bury", act_on(class, Some(who), None), may);
+        d.class = MoveClass::Action;
+        Some(d.at(who, TargetKind::Person))
     }
 
     /// \[NEW\] The row to go for an animal.
-    fn attack_draft(&self, beast: EntityRef) -> Option<Draft> {
+    fn attack_draft(
+        &self,
+        me: PersonId,
+        beast: ActorId,
+        who: EntityRef,
+        near: &[Met],
+    ) -> Option<Draft> {
         let class = ClassId::new("violence.attack").ok()?;
-        self.acts.catalog.class(&class)?;
-        Some(Draft {
-            verb: "attack".into(),
-            class: MoveClass::Action,
-            target: Some(beast),
-            target_kind: TargetKind::Person,
-            cost: CostClass::Moments,
-            urgent: false,
-            kind: MenuKind::Free {
-                frame: Frame {
-                    class,
-                    roles: BTreeMap::from([(we_contracts::scales::Role::Patient, beast)]),
-                    amount: None,
-                    topic: None,
-                    due_days: None,
-                },
-            },
-        })
+        let may = self.judge_fight(me, &class, beast, near).ok()?;
+        let mut d = Draft::act("attack", act_on(class, Some(who), None), may);
+        (d.class, d.cost) = (MoveClass::Action, CostClass::Moments);
+        Some(d.at(who, TargetKind::Person))
     }
 
     /// \[NEW\] The animals about a place of the daily mode that he notices (`beasts_at`), each with the row to go for it.
     fn beasts_seen(
         &self,
         s: &mut Session,
-        site: SiteId,
-        here: PlaceId,
+        (site, here): (SiteId, PlaceId),
         view: &we_sim::senses::View<'_>,
         lux: Option<f64>,
     ) -> Vec<(SeenEntity, Option<Draft>)> {
         let mut out = Vec::new();
-        for m in self.beasts_at(site, here) {
+        let near = self.beasts_at(site, here);
+        for m in &near {
             let how = we_sim::senses::notice_body(&self.st, &self.or, view, lux, &m.seen_as());
             if !how.any() {
                 continue;
@@ -174,7 +138,7 @@ impl<S: EventStore> Engine<S> {
                 side_sign: None,
                 gesture: None,
             };
-            out.push((seen, self.attack_draft(who)));
+            out.push((seen, self.attack_draft(s.person, m.actor(), who, &near)));
             if out.len() >= SEEN_MAX {
                 break;
             }
@@ -188,33 +152,26 @@ impl<S: EventStore> Engine<S> {
         body.is_some_and(|b| b.wounds.iter().any(we_body::bleeding::bleeding_active))
     }
 
-    /// The row to call for help. Who has no voice left may try, and is told that no sound came.
-    fn help_draft(&self) -> Option<Draft> {
+    /// The row to call for help, when he has a voice left.
+    fn help_draft(&self, me: PersonId, run: Option<&crate::scene::SceneRun>) -> Option<Draft> {
         let class = ClassId::new(CALL_CLASS).ok()?;
-        self.acts.catalog.class(&class)?;
-        Some(Draft {
-            verb: CALL_FOR_HELP.into(),
-            class: MoveClass::Speech,
-            target: None,
-            target_kind: TargetKind::None,
-            cost: CostClass::Moments,
-            urgent: false,
-            kind: MenuKind::Free {
-                frame: Frame {
-                    class,
-                    roles: BTreeMap::new(),
-                    amount: None,
-                    topic: None,
-                    due_days: None,
-                },
-            },
-        })
+        let look = self.look_about(me, &[], &[], run)?;
+        let af = ActFrame {
+            cls: class.clone(),
+            lemma: None,
+            roles: BTreeMap::new(),
+            unbound: Vec::new(),
+            source: FrameSource::Menu,
+        };
+        let may = self.judge_free(me, &look, &af).ok()?;
+        let mut d = Draft::act(CALL_FOR_HELP, act_on(class, None, None), may);
+        (d.class, d.cost) = (MoveClass::Speech, CostClass::Moments);
+        Some(d)
     }
 
     /// What a wounded person can do for himself in the daily mode: dress the wound with what is at hand, press it with
     /// his hand while it bleeds, go to the healer of his settlement, call for help.
     fn care_drafts(&self, s: &mut Session, pid: PersonId) -> Vec<Draft> {
-        let me = ActorId::Person(pid);
         let Some(b) = self.st.people.get(pid).and_then(|p| p.body.as_ref()) else {
             return Vec::new();
         };
@@ -229,36 +186,16 @@ impl<S: EventStore> Engine<S> {
         let mut out = Vec::new();
         let healer = |h: PersonId, who: EntityRef| {
             let verb = we_sim::action::SEEK_CARE;
-            let mut req = ActionRequest::new(me, VerbKey::new(verb).ok()?);
-            req.target = Some(TargetRef::Actor(ActorId::Person(h)));
-            let verdict = we_sim::action::judge(&self.st, &self.or, &req);
-            verdict.ok.then(|| Draft {
-                verb: verb.to_string(),
-                class: MoveClass::Urgent,
-                target: Some(who),
-                target_kind: TargetKind::Person,
-                cost: CostClass::Minutes,
-                urgent: true,
-                kind: MenuKind::World {
-                    verb: verb.to_string(),
-                    target: Some(TargetRef::Actor(ActorId::Person(h))),
-                },
-            })
+            let target = Some(TargetRef::Actor(ActorId::Person(h)));
+            let ask = VerbAsk::of(verb, target.clone());
+            let may = self.judge_world_verb(pid, &ask).ok()?;
+            let mut d = Draft::world(verb, target, may).at(who, TargetKind::Person);
+            (d.class, d.cost, d.urgent) = (MoveClass::Urgent, CostClass::Minutes, true);
+            Some(d)
         };
-        if we_sim::ports::has_bandage_in_reach(&self.st, me, self.st.now) {
-            out.extend(self.care_draft(pid, "bandage", None));
-        }
+        out.extend(self.care_draft(pid, "bandage", None));
         if bleeds {
-            let ties = |x: &we_contracts::items::Item| {
-                x.state != we_contracts::scales::ItemState::Broken
-                    && we_sim::ports::TOURNIQUET_SPECS.contains(&x.spec.as_str())
-            };
-            let place = self.here_now(pid);
-            if self.st.items.on(me).iter().any(|x| ties(x))
-                || place.is_some_and(|p| self.st.items.at_place(p).iter().any(|x| ties(x)))
-            {
-                out.extend(self.care_draft(pid, "tourniquet", None));
-            }
+            out.extend(self.care_draft(pid, "tourniquet", None));
             out.extend(self.care_draft(pid, we_sim::action::PRESS, None));
         }
         // The same healer a person without a controller goes to.
@@ -266,7 +203,7 @@ impl<S: EventStore> Engine<S> {
             let who = self.person_ref(s, pid, h).0;
             out.extend(healer(h, who));
         }
-        out.extend(self.help_draft());
+        out.extend(self.help_draft(pid, None));
         out
     }
 
@@ -618,7 +555,20 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Builds the observation of a session and stores its menu in the session.
-    pub(crate) fn build_observation(&self, s: &mut Session) -> Result<Observation, ControlError> {
+    pub(crate) fn build_observation(
+        &mut self,
+        s: &mut Session,
+    ) -> Result<Observation, ControlError> {
+        let kitchen = self.judge_kitchen(s.person);
+        self.observe_with(s, &kitchen)
+    }
+
+    /// The observation of a session, once it is known what he can do with the food he has at home.
+    fn observe_with(
+        &self,
+        s: &mut Session,
+        kitchen: &Kitchen,
+    ) -> Result<Observation, ControlError> {
         let pid = s.person;
         let me = ActorId::Person(pid);
         let p = self
@@ -895,18 +845,12 @@ impl<S: EventStore> Engine<S> {
                             }
                             _ => (None, TargetKind::None),
                         };
-                        drafts.push(Draft {
-                            verb: key.clone(),
-                            class: move_class(false, Some(&key), None),
-                            target,
-                            target_kind,
-                            cost: CostClass::Moments,
-                            urgent: care && foe.is_none(),
-                            kind: MenuKind::Fight {
-                                key: key.clone(),
-                                target: foe.filter(|f| *f != me),
-                            },
-                        });
+                        let at = foe.filter(|f| *f != me);
+                        let mut d = Draft::step(&key, Step::Fight(key.clone(), at));
+                        d.class = move_class(false, Some(&key), None);
+                        (d.target, d.target_kind) = (target, target_kind);
+                        d.urgent = care && foe.is_none();
+                        drafts.push(d);
                     }
                 }
                 for o in self.links.offers(sc, me) {
@@ -948,21 +892,13 @@ impl<S: EventStore> Engine<S> {
                     };
                     let own_wound = o.action == we_links::ActionId::PressWound
                         && matches!(&o.target, Target::Myself);
-                    drafts.push(Draft {
-                        verb,
-                        class,
-                        target,
-                        target_kind,
-                        cost: CostClass::Moments,
-                        urgent: own_wound,
-                        kind: MenuKind::Link {
-                            action: o.action,
-                            target: o.target.clone(),
-                        },
-                    });
+                    let mut d = Draft::step(&verb, Step::Link(o.action, o.target.clone()));
+                    (d.class, d.urgent) = (class, own_wound);
+                    (d.target, d.target_kind) = (target, target_kind);
+                    drafts.push(d);
                 }
                 if fight || self.bleeds(pid) {
-                    drafts.extend(self.help_draft());
+                    drafts.extend(self.help_draft(pid, Some(run)));
                 }
                 if !fight {
                     drafts.extend(self.dress_drafts(s, pid, run));
@@ -974,15 +910,10 @@ impl<S: EventStore> Engine<S> {
                     for to in ways {
                         let after = run.after == Some(to);
                         let verb = if after { PURSUE } else { "leave" };
-                        drafts.push(Draft {
-                            verb: verb.into(),
-                            class: MoveClass::Leave,
-                            target: Some(EntityRef::Place(Handle(s.handle(HKey::Place(to))))),
-                            target_kind: TargetKind::Place,
-                            cost: CostClass::Moments,
-                            urgent: false,
-                            kind: MenuKind::Leave { to },
-                        });
+                        let shown = EntityRef::Place(Handle(s.handle(HKey::Place(to))));
+                        let mut d = Draft::step(verb, Step::Leave(to));
+                        d.class = MoveClass::Leave;
+                        drafts.push(d.at(shown, TargetKind::Place));
                     }
                     drafts.extend(self.door_drafts(s, pid, g, run.spec.place));
                 }
@@ -1043,7 +974,7 @@ impl<S: EventStore> Engine<S> {
                     let signs = match laid {
                         Some(item) => {
                             bodies.push(item);
-                            drafts.extend(self.bury_draft(pid, item, who));
+                            drafts.extend(self.bury_draft(pid, o, who));
                             self.remains_signs(pid, item, here, site, level)
                         }
                         None => self.signs_seen(ActorId::Person(o), level, None),
@@ -1079,7 +1010,7 @@ impl<S: EventStore> Engine<S> {
                     });
                 }
                 if let Some(view) = &view {
-                    for (beast, row) in self.beasts_seen(s, site, here, view, lux) {
+                    for (beast, row) in self.beasts_seen(s, (site, here), view, lux) {
                         seen.push(beast);
                         drafts.extend(row);
                     }
@@ -1093,18 +1024,10 @@ impl<S: EventStore> Engine<S> {
                 let mine = self.self_view(s, pid, None, 60.0)?;
                 drafts.extend(self.care_drafts(s, pid));
                 let mut wares: Vec<Draft> = Vec::new();
-                let me_a = we_core::id::ActorId::Person(pid);
-                for (verb, verdict) in we_sim::action::menu(&self.st, &self.or, pid) {
-                    // Food is named by its handle. What he has in the hand he can eat whatever his larder holds, and
-                    // which wares he can pay is asked ware by ware.
+                for verb in we_sim::action::CATALOG.iter().map(|c| c.verb) {
+                    // Food is named by its handle, and which wares he can pay is asked ware by ware.
                     if matches!(verb, "eat" | "cook" | "buy") {
-                        let open = verdict.ok || verb == "buy";
-                        let shelves: &[StoreView] = if open { &stores } else { &[] };
-                        let cost = verdict.cost.as_ref().map_or(CostClass::Minutes, |c| {
-                            stage::cost_class(f64::from(c.minutes))
-                        });
-                        let mut rows =
-                            self.food_drafts(s, pid, here, verb, cost, shelves, &mine.held);
+                        let mut rows = self.food_drafts(s, pid, verb, kitchen, &stores, &mine.held);
                         if !rows.is_empty() {
                             // The other wares stand last of their kind: a menu is short.
                             wares.extend(rows.drain(1..));
@@ -1123,36 +1046,17 @@ impl<S: EventStore> Engine<S> {
                         }
                     }
                     // Moving between places is offered per exit below, with its target. The care of his wounds has rows
-                    // of its own, and alcohol needs its real thing at hand.
-                    // To wait has its own row.
-                    if !verdict.ok
-                        || verb == "wait"
-                        || !done_in_daily(verb)
-                        || matches!(verb, "bandage" | "tourniquet" | we_sim::action::PRESS)
-                        || move_class(false, None, Some(verb)) == MoveClass::Leave
-                        || (verb == "drink_alcohol"
-                            && !we_sim::ports::has_alcoholic_drink(
-                                &self.st,
-                                &self.or,
-                                me_a,
-                                self.st.now,
-                            ))
+                    // of its own. To wait has its own row.
+                    if matches!(
+                        verb,
+                        "wait" | "bandage" | "tourniquet" | we_sim::action::PRESS
+                    ) || move_class(false, None, Some(verb)) == MoveClass::Leave
                     {
                         continue;
                     }
-                    let minutes = verdict.cost.as_ref().map_or(0.0, |c| f64::from(c.minutes));
-                    drafts.push(Draft {
-                        verb: verb.to_string(),
-                        class: move_class(false, None, Some(verb)),
-                        target: None,
-                        target_kind: TargetKind::None,
-                        cost: stage::cost_class(minutes),
-                        urgent: false,
-                        kind: MenuKind::World {
-                            verb: verb.to_string(),
-                            target: None,
-                        },
-                    });
+                    if let Ok(may) = self.judge_world_verb(pid, &VerbAsk::of(verb, None)) {
+                        drafts.push(Draft::world(verb, None, may));
+                    }
                 }
                 // What he can do to somebody he sees: go up to him and speak, care for him when he bleeds or lies still,
                 // hide from him, wrestle with him, let him go. A lie has no row: it is told by words.
@@ -1184,21 +1088,15 @@ impl<S: EventStore> Engine<S> {
                             continue;
                         }
                         let care = matches!(verb, "bandage" | "press" | "tend");
-                        if care && !in_need.contains(&o)
-                            || verb == "bandage"
-                                && !we_sim::ports::has_bandage_in_reach(&self.st, me, self.st.now)
-                        {
-                            continue;
-                        }
                         if care {
                             let class = move_class(false, None, Some(verb));
-                            drafts.extend(self.care_draft(pid, verb, Some((other, who))).map(
-                                |d| Draft {
-                                    class,
-                                    urgent: false,
-                                    ..d
-                                },
-                            ));
+                            let row = in_need
+                                .contains(&o)
+                                .then(|| self.care_draft(pid, verb, Some((other, who))));
+                            if let Some(mut d) = row.flatten() {
+                                (d.class, d.urgent) = (class, false);
+                                drafts.push(d);
+                            }
                             continue;
                         }
                         let to = (who, TargetRef::Actor(other));
@@ -1232,15 +1130,10 @@ impl<S: EventStore> Engine<S> {
                             if self.or.barred(&self.st, pid, here, to) {
                                 continue;
                             }
-                            drafts.push(Draft {
-                                verb: "go".into(),
-                                class: MoveClass::Leave,
-                                target: Some(EntityRef::Place(Handle(s.handle(HKey::Place(to))))),
-                                target_kind: TargetKind::Place,
-                                cost: CostClass::Minutes,
-                                urgent: false,
-                                kind: MenuKind::Go { to },
-                            });
+                            let shown = EntityRef::Place(Handle(s.handle(HKey::Place(to))));
+                            let mut d = Draft::step("go", Step::Go(to));
+                            (d.class, d.cost) = (MoveClass::Leave, CostClass::Minutes);
+                            drafts.push(d.at(shown, TargetKind::Place));
                         }
                     }
                     drafts.extend(self.door_drafts(s, pid, g, here));
@@ -1250,16 +1143,10 @@ impl<S: EventStore> Engine<S> {
                     if let Some(n) = self.st.sites.get(to).and_then(|x| x.name.clone()) {
                         names.insert(h, n);
                     }
-                    drafts.push(Draft {
-                        verb: "travel".into(),
-                        class: MoveClass::Leave,
-                        // `EntityRef::Place` is a place or a settlement.
-                        target: Some(EntityRef::Place(h)),
-                        target_kind: TargetKind::Place,
-                        cost: stage::cost_class(f64::from(minutes)),
-                        urgent: false,
-                        kind: MenuKind::Travel { to },
-                    });
+                    let mut d = Draft::step("travel", Step::Travel(to));
+                    (d.class, d.cost) = (MoveClass::Leave, stage::cost_class(f64::from(minutes)));
+                    // `EntityRef::Place` is a place or a settlement.
+                    drafts.push(d.at(EntityRef::Place(h), TargetKind::Place));
                 }
                 drafts.extend(wares);
                 drafts.extend(self.shop_drafts(pid));

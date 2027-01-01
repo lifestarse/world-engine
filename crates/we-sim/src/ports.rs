@@ -120,6 +120,8 @@ pub fn door_result(
     let to = match verb {
         "open" if now == DoorState::Locked => return Err("door.locked"),
         "open" | "break" => DoorState::Open,
+        // Bolted it is shut already.
+        "close" if now == DoorState::Locked => return Err("door.already"),
         "close" => DoorState::Closed,
         "lock" | "unlock" if !has_key(st, or, me, d, at) => return Err("door.no_key"),
         "lock" if now == DoorState::Open => return Err("door.open"),
@@ -229,24 +231,34 @@ pub fn thing_verbs(
     out
 }
 
-/// \[NEW\] Whether `local_port` does anything for a port: a verb of any other could outside a scene only be refused, so no
-/// menu shows it. A test holds the two together.
-pub fn carries_out(port: &str, fixed: &str) -> bool {
-    match port {
-        "arena.posture" => matches!(fixed, "kneel" | "sit" | "stand" | "lie"),
-        "door_act" => matches!(fixed, "open" | "close" | "lock" | "unlock" | "break"),
-        "signal" | "aid" | "intox.drink" | "text.read" | "text.write" | "fight.resolve"
-        | "obligations.add" | "obligations.pay" | "item_act" => true,
-        _ => false,
-    }
-}
-
-/// The built-in handler of a port, or None when the port belongs to an upper crate.
+/// The built-in handler of a port, or None when the port belongs to an upper crate. What it says is `port_plan`; a search
+/// looks besides, and who finds nothing has looked all the same.
 pub fn local_port(
     st: &mut WorldState,
     or: &WorldOracles,
     call: &PortCall<'_>,
 ) -> Option<HookResult> {
+    let plan = port_plan(st, or, call)?;
+    if !plan.ok || call.port != "item_act" || call.fixed != "search" {
+        return Some(plan);
+    }
+    let me = call.req.actor;
+    let here = crate::agents::actor_at(st, me, call.start)?;
+    let site = (me.person().and_then(|p| st.people.get(p))).map(|p| p.core.site);
+    let lux = site
+        .and_then(|s| crate::sky::light_in(st, or, s, Some(here), call.start))
+        .unwrap_or(0.0);
+    let found = crate::search::search_place(st, or, me, here, lux, call.start);
+    Some(if found.items.is_empty() {
+        fail("search.nothing")
+    } else {
+        plan
+    })
+}
+
+/// \[NEW\] What the built-in handler of a port will do, or why not, with nothing changed: who wants to know whether a verb can
+/// be done asks it as well as who does it. `degree` None = as if it came off. What a search finds nobody knows before.
+pub fn port_plan(st: &WorldState, or: &WorldOracles, call: &PortCall<'_>) -> Option<HookResult> {
     let me = call.req.actor;
     let pid: Option<PersonId> = me.person();
     let r = match call.port {
@@ -597,18 +609,10 @@ pub fn local_port(
             });
             ok(fx)
         }
-        // He goes through the place he stands at. Who finds nothing has looked all the same.
+        // He goes through the place he stands at.
         "item_act" if call.fixed == "search" => {
-            let Some(here) = crate::agents::actor_at(st, me, call.start) else {
+            if crate::agents::actor_at(st, me, call.start).is_none() {
                 return Some(fail("place.unknown"));
-            };
-            let site = pid.and_then(|p| st.people.get(p)).map(|p| p.core.site);
-            let lux = site
-                .and_then(|s| crate::sky::light_in(st, or, s, Some(here), call.start))
-                .unwrap_or(0.0);
-            let found = crate::search::search_place(st, or, me, here, lux, call.start);
-            if found.items.is_empty() {
-                return Some(fail("search.nothing"));
             }
             ok(Vec::new())
         }
@@ -858,7 +862,7 @@ mod tests {
     use super::*;
     use crate::action;
     use crate::state::{PersonInit, SiteState};
-    use we_contracts::actions::ActionRequest;
+    use we_contracts::actions::{ActionRequest, Verdict};
     use we_contracts::keys::{SpecKey, VerbKey, WoundId};
     use we_contracts::scales::ItemKind;
     use we_core::id::{CellId, SiteId, WorldSeed};
@@ -881,6 +885,7 @@ mod tests {
             init.age = Some(30.0);
             ActorId::Person(st.add_person(&or, init).expect("person").0)
         });
+        let mut none = Vec::new();
         for entry in action::CATALOG {
             let action::Handler::Port(port, fixed) = entry.handler else {
                 continue;
@@ -898,11 +903,47 @@ mod tests {
                 degree: None,
                 start: now,
             };
+            // The door of the menu (`action::with_port`) says what the handler then does.
+            let open = action::with_port(&st, &or, &req, Verdict::accept(None, None));
             let done = local_port(&mut st.clone(), &or, &call);
-            let engine =
-                done.is_some_and(|r| r.reason.as_ref().is_none_or(|c| c.as_str() != NO_ENGINE));
-            assert_eq!(carries_out(port, fixed), engine, "{}", entry.verb);
+            let engine = (done.as_ref())
+                .is_some_and(|r| r.reason.as_ref().is_none_or(|c| c.as_str() != NO_ENGINE));
+            assert!(engine || !open.ok, "{} has no engine", entry.verb);
+            none.extend((!engine).then_some(entry.verb));
+            let looked = fixed == "search";
+            assert!(
+                looked || open.ok == done.is_some_and(|r| r.ok),
+                "{}",
+                entry.verb
+            );
         }
+        assert_eq!(
+            none,
+            [
+                "go",
+                "approach",
+                "step_away",
+                "sidestep",
+                "turn",
+                "strike",
+                "carry",
+                "run",
+                "swim",
+                "dive",
+                "take_cover",
+                "pursue",
+                "climb_over",
+                "knock",
+                "ring",
+                "look_out",
+                "board",
+                "leave_transport",
+                "wait_transport",
+                "buy_ticket",
+                "act",
+                "act_skilled"
+            ]
+        );
     }
 
     /// s09 3.18 'give': the thing goes into the other's hand; it becomes his only when it was the giver's.

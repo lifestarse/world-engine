@@ -263,6 +263,16 @@ impl<S: EventStore> Engine<S> {
 
     /// \[NEW\] The animal with this number at a place: one with a row, or one in sight there.
     pub(crate) fn beast_here(&self, site: SiteId, place: PlaceId, id: CreatureId) -> Option<Met> {
+        self.beast_among(None, (site, place), id)
+    }
+
+    /// `beast_here` for who looked already which animals are in sight there (`beasts_at`).
+    pub(crate) fn beast_among(
+        &self,
+        seen: Option<&[Met]>,
+        (site, place): (SiteId, PlaceId),
+        id: CreatureId,
+    ) -> Option<Met> {
         if let Some(c) = self.st.creatures.get(id) {
             let here = self
                 .st
@@ -273,7 +283,10 @@ impl<S: EventStore> Engine<S> {
                 .then(|| self.beast_of(site, &c.name, id))
                 .flatten();
         }
-        self.beasts_at(site, place).into_iter().find(|m| m.id == id)
+        match seen {
+            Some(seen) => seen.iter().find(|m| m.id == id).cloned(),
+            None => self.beasts_at(site, place).into_iter().find(|m| m.id == id),
+        }
     }
 
     /// Brings an animal into the world: its row and its place. A second time changes nothing.

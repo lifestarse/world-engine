@@ -685,15 +685,11 @@ pub(super) fn carry_out(
         money: done.money,
         seconds: done.time.as_seconds_f64(),
     };
-    let fail_verdict = || Verdict {
-        ok: false,
-        code: CodeKey::new(format!("handler.{}", req.verb.as_str())).ok(),
-        law: None,
-        reason: reason.clone().or_else(|| CodeKey::new("failed").ok()),
-        cost: None,
-        check: None,
+    let out_verdict = if ok {
+        verdict
+    } else {
+        handler_refusal(&req.verb, reason)
     };
-    let out_verdict = if ok { verdict } else { fail_verdict() };
     // The action comes first, then what happened on the way and what it did. An event without a time of
     // its own (a gap, a tie) is logged at the instant of the event before it (`daily::advance_timed`), so
     // it gets the time of this action, not of an unrelated earlier event; and an arrival at the end of the

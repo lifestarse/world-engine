@@ -319,12 +319,8 @@ impl<S: EventStore> Engine<S> {
             return;
         }
         if !self.finds(rep.actor, run, at) {
+            // He looked: that there is nothing is no refusal.
             rep.feel = Feel::Partial;
-            rep.refused = Some(we_contracts::acts::Refusal {
-                reason: we_contracts::scales::RefuseReason::ThingNone,
-                role: None,
-                detail: None,
-            });
         }
     }
 

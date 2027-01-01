@@ -16,7 +16,7 @@ pub(crate) fn care_class(verb: &str) -> Option<ClassId> {
 
 impl<S: EventStore> Engine<S> {
     /// Whether a verb of care that fails for want of a hand could be done once he puts away or lays down what he holds.
-    pub(crate) fn hands_can_be_freed(&self, person: PersonId) -> bool {
+    fn hands_can_be_freed(&self, person: PersonId) -> bool {
         let works = self
             .st
             .people
@@ -31,6 +31,38 @@ impl<S: EventStore> Engine<S> {
                 .on(me)
                 .into_iter()
                 .any(|i| i.at.in_hand_of(me) && !self.st.attached.contains(&i.id))
+    }
+
+    /// The verb a row of care is done by; None = it is no such row.
+    fn care_verb(&self, asked: &str, person: PersonId, patient: PersonId) -> Option<&'static str> {
+        match asked {
+            BANDAGE => Some(BANDAGE),
+            TOURNIQUET => Some(TOURNIQUET),
+            PRESS => Some(PRESS),
+            // To care for somebody is to do what his state asks for, as anybody beside him does.
+            TEND => Some(we_sim::care::help_verb(
+                &self.st,
+                person,
+                patient,
+                self.st.now,
+            )),
+            _ => None,
+        }
+    }
+
+    /// Whether a row of care can be done to himself (`who` None) or to somebody, now or once he has put away what his hands
+    /// hold.
+    pub(crate) fn judge_care(
+        &self,
+        person: PersonId,
+        verb: &str,
+        who: Option<PersonId>,
+    ) -> Result<May, RefuseReason> {
+        let verb = self.care_verb(verb, person, who.unwrap_or(person));
+        let verb = verb.ok_or(RefuseReason::NoOutcome)?;
+        let target = who.map(|p| TargetRef::Actor(ActorId::Person(p)));
+        let ask = VerbAsk::of(verb, target);
+        self.judge_request(person, &ask, self.hands_can_be_freed(person))
     }
 
     /// The act of a row of care; None = the frame is none.
@@ -54,14 +86,7 @@ impl<S: EventStore> Engine<S> {
         // His state now, not that of the last time somebody looked.
         let now = self.st.now;
         self.catch_up(patient, now);
-        let verb = match asked {
-            BANDAGE => BANDAGE,
-            TOURNIQUET => TOURNIQUET,
-            PRESS => PRESS,
-            // To care for somebody is to do what his state asks for, as anybody beside him does.
-            TEND => we_sim::care::help_verb(&self.st, person, patient, now),
-            _ => return None,
-        };
+        let verb = self.care_verb(asked, person, patient)?;
         let hands = match verb {
             TEND => 0,
             PRESS => self

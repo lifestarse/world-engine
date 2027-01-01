@@ -685,9 +685,13 @@ type AirKey = (String, [i64; 7], bool);
 /// Who asks while another works it out waits for him.
 type Known = Arc<OnceLock<Option<Recipe>>>;
 
+/// The seconds over the fire until the inside is so hot, in millikelvin, by a way the recipe does not take.
+type Over = Arc<OnceLock<Option<f64>>>;
+
 struct Recipes {
     laws: Arc<dyn MatterOracle>,
     by_air: BTreeMap<AirKey, Known>,
+    by_way: BTreeMap<(AirKey, String, i64), Over>,
 }
 
 /// The recipes worked out so far, of one set of laws. Each is a function of its key alone, so neither order nor the cut
@@ -718,8 +722,8 @@ fn air_key(spec: &SpecKey, air: &RoomAir) -> AirKey {
     )
 }
 
-/// The place of a recipe in the table of these laws, filled or not yet.
-fn place_of(laws: &Arc<dyn MatterOracle>, key: &AirKey) -> Known {
+/// What stands in the table of these laws.
+fn in_table<R>(laws: &Arc<dyn MatterOracle>, find: impl FnOnce(&mut Recipes) -> R) -> R {
     let mut table = RECIPES.lock().unwrap_or_else(|e| e.into_inner());
     if !(table.as_ref()).is_some_and(|t| Arc::ptr_eq(&t.laws, laws)) {
         *table = None;
@@ -727,8 +731,41 @@ fn place_of(laws: &Arc<dyn MatterOracle>, key: &AirKey) -> Known {
     let table = table.get_or_insert_with(|| Recipes {
         laws: laws.clone(),
         by_air: BTreeMap::new(),
+        by_way: BTreeMap::new(),
     });
-    table.by_air.entry(key.clone()).or_default().clone()
+    find(table)
+}
+
+/// The place of a recipe in the table of these laws, filled or not yet.
+fn place_of(laws: &Arc<dyn MatterOracle>, key: &AirKey) -> Known {
+    in_table(laws, |t| t.by_air.entry(key.clone()).or_default().clone())
+}
+
+/// \[NEW\] Whether a new helping of a food gets hot through over a fire in this way in about this air, and in how many
+/// seconds: what somebody knows of it before he cooks. None = it never gets so hot, or nobody knows. Of the way people
+/// cook it by this is the recipe. How long this very piece takes the laws tell who does it.
+pub fn known_time(
+    or: &WorldOracles,
+    spec: &SpecKey,
+    way: &str,
+    air: &RoomAir,
+    kelvin: f64,
+) -> Option<f64> {
+    let laws = or.matter.as_ref()?;
+    let usual = recipe(or, spec, air).filter(|r| r.way == way && kelvin <= DONE_K);
+    if let Some(r) = usual {
+        return Some(r.seconds);
+    }
+    let key = air_key(spec, air);
+    let there = air_at(&key, air);
+    let real = laws.stands_for().unwrap_or(laws);
+    let row = (key, way.to_string(), (kelvin * 1000.0).round() as i64);
+    let over = in_table(real, |t| t.by_way.entry(row).or_default().clone());
+    if laws.stands_for().is_some() {
+        return over.get().copied().flatten();
+    }
+    let ask = || real.seconds_to(&helping(spec, &there)?, way, &there, kelvin);
+    (*over.get_or_init(ask)).filter(|s| s.is_finite() && *s >= 0.0)
 }
 
 /// How a spec is cooked in about this air. None = no way gets it hot through, or no laws.
@@ -818,11 +855,17 @@ pub fn work_out_recipe(laws: &Arc<dyn MatterOracle>, spec: &SpecKey, air: &RoomA
     let _ = learn(laws, spec, air);
 }
 
-fn work_out(laws: &dyn MatterOracle, spec: &SpecKey, air: &RoomAir) -> Option<Recipe> {
+/// A new piece of a food as warm as the air, cut as for a meal.
+fn helping(spec: &SpecKey, air: &RoomAir) -> Option<Lot> {
     let kg = makeup::of(spec.as_str())?.unit_kg.unwrap_or(1.0);
     let mut lot = fresh(spec, kg, Instant::at_minute(0))?;
     lot.lump.kelvin = Some(air.kelvin);
     dish(&mut lot);
+    Some(lot)
+}
+
+fn work_out(laws: &dyn MatterOracle, spec: &SpecKey, air: &RoomAir) -> Option<Recipe> {
+    let lot = helping(spec, air)?;
     let (way, seconds) = way_for(laws, &lot, air)?;
     let fate = laws.heat(&lot, &way, air, seconds).ok()?;
     Some(Recipe::of(&lot.lump, &fate, &way, seconds))

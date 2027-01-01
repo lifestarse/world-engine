@@ -740,6 +740,48 @@ pub fn judge(st: &WorldState, or: &WorldOracles, req: &ActionRequest) -> Verdict
     verdict_of(&facts_of(st, or, req, entry, None), entry)
 }
 
+/// \[NEW\] What is left of the verdict of `judge` once the handler of the verb is asked too (`ports::port_plan`), without a roll
+/// and without doing it: what is still accepted is not refused when it is done in the same instant.
+pub fn with_port(
+    st: &WorldState,
+    or: &WorldOracles,
+    req: &ActionRequest,
+    verdict: Verdict,
+) -> Verdict {
+    let Some(entry) = entry(req.verb.as_str()).filter(|_| verdict.ok) else {
+        return verdict;
+    };
+    let Handler::Port(port, fixed) = entry.handler else {
+        return verdict;
+    };
+    let call = PortCall {
+        req,
+        entry,
+        port,
+        fixed,
+        degree: None,
+        start: start_of(st, req),
+    };
+    let plan = crate::ports::port_plan(st, or, &call).unwrap_or_else(HookResult::no_engine);
+    if plan.ok {
+        verdict
+    } else {
+        handler_refusal(&req.verb, plan.reason)
+    }
+}
+
+/// The verdict of a verb its handler could not do.
+pub(super) fn handler_refusal(verb: &VerbKey, reason: Option<CodeKey>) -> Verdict {
+    Verdict {
+        ok: false,
+        code: CodeKey::new(format!("handler.{}", verb.as_str())).ok(),
+        law: None,
+        reason: reason.or_else(|| CodeKey::new("failed").ok()),
+        cost: None,
+        check: None,
+    }
+}
+
 /// The judged catalogue for one actor (w1 4.1 `menu`): every verb with its verdict.
 pub fn menu(st: &WorldState, or: &WorldOracles, actor: PersonId) -> Vec<(&'static str, Verdict)> {
     CATALOG

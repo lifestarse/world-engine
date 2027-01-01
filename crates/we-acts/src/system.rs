@@ -283,6 +283,10 @@ pub enum Rolled {
 /// Port to the skill check (implemented over we-checks by 'SheetRoller'; the world may wrap it).
 pub trait SkillPort {
     fn roll(&self, spec: &RollSpec) -> Rolled;
+    /// \[NEW\] Why he could not even try the check, without rolling; None = he can, or nobody knows better.
+    fn bars(&self, _spec: &RollSpec) -> Option<RefuseReason> {
+        None
+    }
     /// \[NEW\] Chance of success without rolling (prices, NPC utility); None when unknown.
     fn expect(&self, _spec: &RollSpec) -> Option<f64> {
         None
@@ -304,6 +308,14 @@ fn cannot_reason(r: we_checks::resolve::ImpossibleReason) -> RefuseReason {
         I::Body(_) | I::NoSenses => RefuseReason::SpeciesCannot,
         I::NoTool => RefuseReason::ThingNoTool,
     }
+}
+
+/// Who has no sheet can try nothing that is rolled for.
+const NO_SHEET: RefuseReason = RefuseReason::BodyDown;
+
+/// The refusal of a check that cannot be tried: the first of its reasons.
+fn barred(reasons: &[we_checks::resolve::ImpossibleReason]) -> RefuseReason {
+    (reasons.first().copied()).map_or(RefuseReason::BodyDown, cannot_reason)
 }
 
 /// The setting of a check of an act. Surgery is never done without a tool (we-checks): the needs of the act have
@@ -332,14 +344,16 @@ impl SkillPort for SheetRoller<'_> {
             .check(sheet, spec.skill, &self.dice, &spec.key(), &check_ctx(spec))
         {
             Ok(res) if res.possible() => Rolled::Degree(res.degree()),
-            Ok(res) => Rolled::Cannot(
-                res.plan
-                    .reasons
-                    .first()
-                    .copied()
-                    .map_or(RefuseReason::BodyDown, cannot_reason),
-            ),
+            Ok(res) => Rolled::Cannot(barred(&res.plan.reasons)),
             Err(_) => Rolled::NoSheet,
+        }
+    }
+    fn bars(&self, spec: &RollSpec) -> Option<RefuseReason> {
+        let sheet = self.sheets.get(&spec.actor);
+        let plan = sheet.map(|s| self.judge.compute_target(s, spec.skill, &check_ctx(spec)));
+        match plan {
+            Some(Ok(plan)) => (!plan.reasons.is_empty()).then(|| barred(&plan.reasons)),
+            _ => Some(NO_SHEET),
         }
     }
     fn expect(&self, spec: &RollSpec) -> Option<f64> {
@@ -579,13 +593,16 @@ impl ActsStore {
     /// Expected seconds of a frame for this actor, without rolling or committing; None when the frame
     /// is refused.
     pub fn price(ctx: &AttemptCtx<'_>, facts: &Facts, frame: &ActFrame) -> Option<f64> {
-        ActsStore::foresee(ctx.cat, ctx.families, facts, frame).ok()
+        let roll = facts.myself().map(|me| (ctx.roller, me));
+        ActsStore::foresee(ctx.cat, ctx.families, roll, facts, frame).ok()
     }
 
     /// \[NEW\] The judgement of an attempt without the attempt: the seconds it would take, or why it would be refused.
+    /// `roll`: who would roll for it and by what; None = nobody asks whether he could try.
     pub fn foresee(
         cat: &ActsCatalog,
         families: &Families<'_>,
+        roll: Option<(&dyn SkillPort, ActorId)>,
         facts: &Facts,
         frame: &ActFrame,
     ) -> Result<f64, RefuseReason> {
@@ -599,6 +616,20 @@ impl ActsStore {
         let ruling = ruling_of(cat, fam, &plan, facts, alone, true);
         if !ruling.ok {
             return Err(ruling.reason.unwrap_or(RefuseReason::Unclear));
+        }
+        // What is rolled for, he must be able to try.
+        if let (Some(skill), Some((roller, actor))) = (ruling.skill, roll) {
+            let spec = RollSpec {
+                actor,
+                skill,
+                difficulty: ruling.difficulty,
+                family: fam.map_or_else(FamilyId::core, |f| f.id()),
+                n: 0,
+                tool: surgery_tool(facts, frame, skill),
+            };
+            if let Some(why) = roller.bars(&spec) {
+                return Err(why);
+            }
         }
         let base = plan_seconds(cat, &plan, facts);
         Ok(fam.map_or(base, |f| f.cost_extra(&plan, facts, base)))
@@ -908,7 +939,7 @@ impl ActsStore {
                             frame,
                             family,
                             Refusal {
-                                reason: RefuseReason::BodyDown,
+                                reason: NO_SHEET,
                                 role: None,
                                 detail: None,
                             },

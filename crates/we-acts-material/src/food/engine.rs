@@ -410,7 +410,7 @@ impl FoodFrame {
         self.roles.insert(role, Bind::Entity(id));
         self
     }
-    fn get(&self, r: Role) -> Option<&EntityId> {
+    pub fn get(&self, r: Role) -> Option<&EntityId> {
         self.roles.get(&r).and_then(Bind::entity)
     }
 }

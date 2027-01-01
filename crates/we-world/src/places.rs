@@ -186,6 +186,14 @@ pub fn open_keys() -> impl Iterator<Item = String> {
         .chain(works)
 }
 
+/// Who lives at a place of `site` by its map (`SiteGraph::home_of`) as the state is now, without the rest of the map.
+pub(crate) fn dwellers(st: &WorldState, site: SiteId, place: PlaceId) -> Vec<PersonId> {
+    let home = |p: &we_sim::state::Person| home_place_id(st.seed, site, &dwelling_key(p));
+    let mut all = st.residents(site);
+    all.retain(|id| st.people.get(*id).is_some_and(|p| home(p) == place));
+    all
+}
+
 /// Builds the graph of `site` from the state. `water` adds a water place (river bank or shore): whether the ground
 /// of the site has open water (`SiteState.ground`).
 pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
@@ -777,6 +785,11 @@ mod tests {
             }
             let key = format!("home.{}", dwelling_key(p));
             assert_eq!(g.keys[&key], g.home_of[&pid], "{pid:?}");
+        }
+        for home in g.home_of.values() {
+            let there = g.home_of.iter().filter(|(_, h)| *h == home);
+            let there: Vec<PersonId> = there.map(|(who, _)| *who).collect();
+            assert_eq!(dwellers(&st, site, *home), there);
         }
         // Everybody lost another home the day before, and `ext.home` still names it.
         let ss = st.sites.get(site).unwrap();

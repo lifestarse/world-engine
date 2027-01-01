@@ -659,7 +659,7 @@ pub(crate) fn cores() -> usize {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::control::ControlMode;
     use crate::dispatch::tests::tell_laws;
@@ -778,13 +778,16 @@ mod tests {
     }
 
     /// Passes on what is asked of the laws and notes it.
-    struct Heard(Arc<dyn MatterOracle>, Mutex<BTreeSet<String>>);
+    pub(crate) struct Heard(
+        pub(crate) Arc<dyn MatterOracle>,
+        pub(crate) Mutex<BTreeSet<String>>,
+    );
 
     impl Heard {
         fn note(&self, of: String) {
             self.1.lock().unwrap().insert(of);
         }
-        fn take(&self) -> BTreeSet<String> {
+        pub(crate) fn take(&self) -> BTreeSet<String> {
             std::mem::take(&mut *self.1.lock().unwrap())
         }
     }

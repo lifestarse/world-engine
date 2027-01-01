@@ -1,13 +1,12 @@
 //! Runs a free act through its family: the way it leads, whom it walks up to, when it ends, what it costs the body and
 //! the gap of a missing sheet.
 
-use super::social_way::{alias, ActWay};
+use super::course::{piece_g, wants_raw, Course, Named, BUY, LOOKS};
+use super::social_way::ActWay;
 use super::*;
-use we_acts_social::names::AboutKind;
 use we_contracts::control::{AmountUnit, Handle, Quantity};
 use we_contracts::effect::{Effect, FoodAt, Party};
 use we_contracts::keys::SpecKey;
-use we_contracts::makeup;
 use we_contracts::scales::{Manner, NeedKey, PlaceKind, Role};
 use we_sim::larder::{self, FoodNo};
 
@@ -16,7 +15,7 @@ const REST_MET: f64 = 1.0;
 /// The step of the clock of the daily mode, s.
 const MINUTE_S: f64 = 60.0;
 /// \[NEW\] \[unverified\] Putting a thing into the bag or down, s.
-const STOW_S: i64 = 3;
+pub(super) const STOW_S: i64 = 3;
 
 /// The classes that say how much of a food they take; for any other the amount only says how much leaves the store.
 const TAKES_MASS: [&str; 5] = [
@@ -26,26 +25,6 @@ const TAKES_MASS: [&str; 5] = [
     "food.give_drink",
     "food.pour",
 ];
-/// What people may do with the ware of a stall before they pay.
-const LOOKS: [&str; 6] = [
-    "food.sniff",
-    "food.taste",
-    "smell",
-    "taste",
-    "look",
-    "things_exchange.weigh",
-];
-/// The classes that lay a thing into something: with a store of food as the end of the way they lay it in there.
-const LAYS_IN: [&str; 3] = ["food.store", "put_in", "things_exchange.put_in"];
-
-/// Food that an act names in a store.
-#[derive(Clone, Debug, PartialEq)]
-struct Named {
-    role: Role,
-    at: FoodAt,
-    spec: SpecKey,
-}
-
 /// Food taken out of a store into the hand for an act.
 struct InHand {
     item: ItemId,
@@ -94,78 +73,17 @@ impl<S: EventStore> Engine<S> {
                 return run;
             }
         }
-        // Who has no voice left (a wound in the throat, no breath) opens his mouth, and nothing is heard.
-        if frame.class.as_str() == crate::observe::CALL_CLASS {
-            let me = ActorId::Person(person);
-            let seconds = scene.map_or(60.0, |r| r.spec.step_seconds());
-            let bodied = self.st.people.get(person).is_some_and(|p| p.body.is_some());
-            if bodied
-                && self
-                    .voice(me, seconds, we_contracts::scales::Volume::Shout)
-                    .0
-                    == 0
-            {
-                return self.no_food_act(person, frame, RefuseReason::SpeechNoBreath);
-            }
-        }
-        let mut frame = frame.clone();
-        let class = alias(&frame.class, &self.about(c, person, &frame));
-        if class != frame.class {
-            frame.class = class;
-            // The other word may call the thing it is about its material: the clothes somebody dresses himself in.
-            let himself = matches!(frame.roles.get(&Role::Patient), None | Some(EntityRef::Me));
-            if let Some(thing) = frame
-                .roles
-                .get(&Role::Material)
-                .copied()
-                .filter(|_| himself)
-            {
-                frame.roles.remove(&Role::Material);
-                frame.roles.insert(Role::Patient, thing);
-            }
-        }
-        let named = match scene {
-            None => self.named_food(c, &frame),
-            Some(_) => Vec::new(),
+        let mut frame = self.real_frame(c, person, frame);
+        let roles = self.keys_of(c, person, &frame);
+        let named = match self.course(person, &frame.class, &roles, ware_named(&frame), scene) {
+            Ok(Course::Act) => return self.free_act(c, person, &frame, scene, manner, None),
+            Ok(Course::Buy(good, n)) => return self.buy_thing(person, &frame, &good, n),
+            Ok(Course::LayIn(into)) => return self.lay_in(c, person, &frame, into),
+            Ok(Course::Ware(ware)) => return self.buy_ware(c, person, frame, &ware, manner),
+            Ok(Course::Taken(named)) => named,
+            Err(why) => return self.no_food_act(person, &frame, why),
         };
-        if let Some((good, n)) = ware_named(&frame).filter(|_| scene.is_none()) {
-            return self.buy_thing(person, &frame, &good, n);
-        }
-        if named.is_empty() {
-            // Who lays food in at home and names no store means that of his household.
-            let homely = scene.is_none()
-                && LAYS_IN.contains(&frame.class.as_str())
-                && !frame.roles.keys().any(|r| *r != Role::Patient)
-                && self.about(c, person, &frame).contains(&AboutKind::Food);
-            if homely {
-                let purse = we_sim::household::purse_head(&self.st, person).unwrap_or(person);
-                let home = FoodAt::Of(Party::Person(purse));
-                if self.store_out_of_reach(person, home).is_none() {
-                    return self.lay_in(c, person, &frame, home);
-                }
-            }
-            return self.free_act(c, person, &frame, scene, manner, None);
-        }
         let class = frame.class.as_str().to_string();
-        if let Some(why) = named
-            .iter()
-            .find_map(|n| self.store_out_of_reach(person, n.at))
-        {
-            return self.no_food_act(person, &frame, why);
-        }
-        let into = named.iter().find(|n| n.role != Role::Patient);
-        if let Some(into) = into.filter(|_| LAYS_IN.contains(&class.as_str())) {
-            return self.lay_in(c, person, &frame, into.at);
-        }
-        let ware = named.iter().find(|n| matches!(n.at, FoodAt::Market(_)));
-        if let Some(ware) = ware {
-            if class == "things_exchange.buy" {
-                return self.buy_ware(c, person, frame, ware, manner);
-            }
-            if !LOOKS.contains(&class.as_str()) {
-                return self.no_food_act(person, &frame, RefuseReason::CostMoney);
-            }
-        }
         let mut held: Vec<InHand> = Vec::new();
         for n in &named {
             let amount = frame.amount.as_ref().filter(|_| n.role == Role::Patient);
@@ -173,7 +91,7 @@ impl<S: EventStore> Engine<S> {
                 .grams_of(n, amount)
                 .ok_or(RefuseReason::Unclear)
                 .and_then(|grams| {
-                    let raw = class == "food.cook";
+                    let raw = wants_raw(&frame.class);
                     Ok((grams, self.take_in_hand(person, n, grams, raw)?))
                 });
             let (grams, item) = match taken {
@@ -206,54 +124,20 @@ impl<S: EventStore> Engine<S> {
         run
     }
 
-    /// What the act of a frame is about, as far as its class hangs on it (`alias`).
-    fn about(&self, c: ControllerId, person: PersonId, frame: &Frame) -> Vec<AboutKind> {
-        let session = self.sessions.get(&c);
-        let key = |target: &EntityRef| match target {
-            EntityRef::Thing(h) | EntityRef::Place(h) => session.and_then(|s| s.resolve(h.0)),
-            _ => None,
+    /// A frame with the class and the roles it is done with (`real_class`).
+    fn real_frame(&self, c: ControllerId, person: PersonId, frame: &Frame) -> Frame {
+        let roles = self.keys_of(c, person, frame);
+        let (class, other_word) =
+            self.real_class(person, &frame.class, &roles, frame.topic.as_deref());
+        let mut frame = Frame {
+            class,
+            ..frame.clone()
         };
-        let food = match frame.roles.get(&Role::Patient).and_then(key) {
-            Some(HKey::Lot { .. }) => true,
-            Some(HKey::Item(i)) => {
-                (self.st.items.get(i)).is_some_and(|it| self.food_of(it).is_some())
-            }
-            _ => false,
-        };
-        let ditch = |t: &String| t.to_lowercase().contains("ditch");
-        let water = frame.topic.as_ref().is_some_and(ditch)
-            || frame.roles.values().any(|r| match key(r) {
-                Some(HKey::Place(p)) => self.place_is_water(person, Some(p)),
-                Some(HKey::Item(i)) => {
-                    (self.st.items.get(i)).is_some_and(|it| it.spec.as_str() == "water")
-                }
-                _ => false,
-            });
-        [(food, AboutKind::Food), (water, AboutKind::Water)]
-            .into_iter()
-            .filter_map(|(is, kind)| is.then_some(kind))
-            .collect()
-    }
-
-    /// The food in stores that a frame names, by role.
-    fn named_food(&self, c: ControllerId, frame: &Frame) -> Vec<Named> {
-        let Some(s) = self.sessions.get(&c) else {
-            return Vec::new();
-        };
-        let named = frame.roles.iter().filter_map(|(role, target)| {
-            let EntityRef::Thing(h) = target else {
-                return None;
-            };
-            let Some(HKey::Lot { at, no }) = s.resolve(h.0) else {
-                return None;
-            };
-            Some(Named {
-                role: *role,
-                at,
-                spec: SpecKey::new(makeup::spec_at(no)?).ok()?,
-            })
-        });
-        named.collect()
+        if let Some(thing) = (frame.roles.get(&Role::Material).copied()).filter(|_| other_word) {
+            frame.roles.remove(&Role::Material);
+            frame.roles.insert(Role::Patient, thing);
+        }
+        frame
     }
 
     /// Why a person does not get at a store now: that of a household is his own and in the dwelling where it is kept (who
@@ -289,7 +173,6 @@ impl<S: EventStore> Engine<S> {
     /// How many grams of a food in a store an amount says, one piece when nothing is said; None = the amount is no such
     /// thing.
     fn grams_of(&mut self, n: &Named, amount: Option<&Quantity>) -> Option<u32> {
-        let row = makeup::of(n.spec.as_str())?;
         // What there was when he looked, and what is left of it now: food in the open dries and spoils.
         let was = match n.at {
             FoodAt::Of(Party::Person(p)) => &self.st.people.get(p)?.econ.larder,
@@ -299,9 +182,8 @@ impl<S: EventStore> Engine<S> {
         .grams(&n.spec);
         let now = self.st.now;
         let left = larder::grams_now(&mut self.st, &self.or, n.at, &n.spec, now);
-        // What is left of the last piece is a piece too.
-        let piece = row.unit_kg.map(|kg| (kg * 1000.0).round().max(1.0) as u32);
-        let one = piece.map(|g| g.min(left.max(1)));
+        let piece = piece_g(&n.spec, u32::MAX);
+        let one = piece_g(&n.spec, left);
         let Some(q) = amount else { return one };
         // Who asks for all there was means all there is.
         let there = |g: u32| {
@@ -386,34 +268,17 @@ impl<S: EventStore> Engine<S> {
         into: FoodAt,
     ) -> FreeRun {
         let me = ActorId::Person(person);
-        if !matches!(into, FoodAt::Of(_)) {
-            // Nobody lays his things onto the stall of another.
-            return self.no_food_act(person, frame, RefuseReason::ThingUnfit);
-        }
-        let key = match frame.roles.get(&Role::Patient) {
-            Some(EntityRef::Thing(h)) => self.sessions.get(&c).and_then(|s| s.resolve(h.0)),
-            _ => None,
+        let what = self.keys_of(c, person, frame).remove(&Role::Patient);
+        let id = match self.goes_in(person, what.flatten().as_ref(), into) {
+            Ok(id) => id,
+            Err(why) => return self.no_food_act(person, frame, why),
         };
-        let item = match key {
-            Some(HKey::Item(i)) => self.st.items.get(i),
-            Some(HKey::Lot { .. }) => {
-                return self.no_food_act(person, frame, RefuseReason::Already);
-            }
-            _ => None,
-        };
-        let Some(it) = item else {
-            return self.no_food_act(person, frame, RefuseReason::ThingNone);
-        };
-        let id = it.id;
-        if !self.item_reach(me, it, None, self.act_place(me, None)) {
-            return self.no_food_act(person, frame, RefuseReason::ThingNoReach);
-        }
-        // What belongs to somebody else does not become food of the house by being laid there.
-        let ours = |a: ActorId| a == me || into == FoodAt::Of(party_of(a));
-        if it.owner.is_some_and(|a| !ours(a)) || self.st.attached.contains(&id) {
-            return self.no_food_act(person, frame, RefuseReason::ThingUnfit);
-        }
         let now = self.st.now;
+        // A larder takes what is worked out up to now.
+        let lump = self.st.items.get(id).and_then(|it| it.lump.as_ref());
+        if lump.is_some_and(|l| !l.past.is_empty()) {
+            self.bring_item(id, now);
+        }
         if let Err(no) = larder::put_by(&mut self.st, &self.or, id, into, now) {
             return self.no_food_act(person, frame, why_no_food(&no));
         }
@@ -444,15 +309,7 @@ impl<S: EventStore> Engine<S> {
 
     /// \[NEW\] Buys pieces of a ware of the shop (`we_sim::wares`) by the verb of the world: what is of the home comes home.
     fn buy_thing(&mut self, person: PersonId, frame: &Frame, good: &str, n: u32) -> FreeRun {
-        let args = serde_json::json!({ "good": good, "count": n });
-        let run = self.run_world_verb(
-            person,
-            &VerbAsk {
-                verb: "buy",
-                args: Some(args),
-                ..VerbAsk::default()
-            },
-        );
+        let run = self.run_world_verb(person, &VerbAsk::shop(good, n));
         let verb = frame.class.as_str().to_string();
         let seconds = run.minutes as f64 * 60.0;
         let acts = Arc::clone(&self.acts);
@@ -696,6 +553,7 @@ impl<S: EventStore> Engine<S> {
             fams: &fams,
             scene: None,
             around: None,
+            roller: None,
         };
         // What his hands still hold from an act before goes out of them first; he is judged as if it had.
         let idle = match (scene, &plan) {
@@ -939,8 +797,8 @@ impl<S: EventStore> Engine<S> {
         // In a scene a search is an act of the table; what is found the world tells.
         let searched = done && !going && scene.is_some() && verb == social_way::SEARCH;
         if searched && !self.finds(actor, scene, now) {
+            // He looked: that there is nothing is no refusal.
             (done, feel) = (false, Feel::Partial);
-            refusal = Some(RefuseReason::ThingNone);
         }
         self.note_deed(&report.noticed, now, now);
         if done && !going {
@@ -1053,7 +911,7 @@ impl<S: EventStore> Engine<S> {
 
 /// \[NEW\] The ware of the shop a frame buys from nobody in particular, and how many pieces.
 fn ware_named(frame: &Frame) -> Option<(String, u32)> {
-    if frame.class.as_str() != "things_exchange.buy" || !frame.roles.is_empty() {
+    if frame.class.as_str() != BUY || !frame.roles.is_empty() {
         return None;
     }
     let q = frame.amount.as_ref()?;
@@ -1063,7 +921,7 @@ fn ware_named(frame: &Frame) -> Option<(String, u32)> {
 }
 
 /// Whose goods those of an actor are; a creature has none in the books.
-fn party_of(a: ActorId) -> Party {
+pub(super) fn party_of(a: ActorId) -> Party {
     a.person().map_or(Party::World, Party::Person)
 }
 

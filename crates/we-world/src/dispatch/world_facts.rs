@@ -60,9 +60,8 @@ impl<S: EventStore> Engine<S> {
         if owners.is_empty() {
             // An offence and its victim are stored, so the residents come from the saved state: `Engine.graphs` still
             // has those who died since it was built. Water houses nobody.
-            let homes = crate::places::site_graph(&self.st, site, false).home_of;
-            let here = homes.iter().filter(|(_, p)| **p == place);
-            owners.extend(here.map(|(who, _)| ActorId::Person(*who)));
+            let here = crate::places::dwellers(&self.st, site, place);
+            owners.extend(here.into_iter().map(ActorId::Person));
         }
         let head = |p: PersonId| we_sim::household::purse_head(&self.st, p).unwrap_or(p);
         let mine = |o: &ActorId| o.person().is_some_and(|o| head(o) == head(person));

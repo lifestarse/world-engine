@@ -2,10 +2,13 @@
 //! who carries out what the act promises, then the law of its family. The act itself, a row of the menu and a townsman are
 //! judged here. It changes nothing in the world.
 
+use super::course::{Course, Keys, BUY};
 use super::*;
 use crate::control::{GO_ROAD_ABOUT, GO_ROAD_GAP};
 use we_acts_social::things::XFacts;
+use we_contracts::effect::FoodAt;
 use we_contracts::items::ItemAt;
+use we_contracts::keys::SpecKey;
 use we_contracts::scales::Role;
 use we_sim::oracles::RoadTime;
 
@@ -15,6 +18,23 @@ pub(crate) type Gaps = Vec<we_core::gap::Gap>;
 /// A note of something missing.
 pub(super) fn note(gaps: &mut Gaps, code: &'static str, about: impl core::fmt::Display) {
     gaps.push(we_core::gap::Gap::new(code).about(about));
+}
+
+/// The leave of the door to do something, and how long it would take. Nothing outside the judges of `dispatch` makes one, so
+/// what carries one has been judged.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct May {
+    seconds: f64,
+}
+
+impl May {
+    pub(super) fn of(seconds: f64) -> May {
+        May { seconds }
+    }
+
+    pub(crate) fn seconds(self) -> f64 {
+        self.seconds
+    }
 }
 
 /// An act that may begin.
@@ -31,6 +51,10 @@ pub(crate) struct Look<'a> {
     /// The scene he is in.
     scene: Option<&'a crate::scene::SceneRun>,
     pub facts: we_acts::Facts,
+    /// His character sheet, when he has one.
+    sheets: BTreeMap<ActorId, we_checks::Actor>,
+    /// Things that are in his hand only for this look, and the food in a store each of them is a piece of.
+    pub(super) stored: BTreeMap<ItemId, HKey>,
     /// What an exchange would find around him, once an act asked for it: it is the same for all acts of one look.
     around: Around,
 }
@@ -42,6 +66,8 @@ pub(super) struct See<'a> {
     /// The scene he is in.
     pub scene: Option<&'a crate::scene::SceneRun>,
     pub around: Option<&'a Around>,
+    /// What his skill is rolled by; None = whether he could try is not asked.
+    pub roller: Option<&'a dyn we_acts::system::SkillPort>,
 }
 
 /// What the world holds for an exchange of one person at a place (`exchange_at`), worked out for the first act that asks.
@@ -244,7 +270,7 @@ impl<S: EventStore> Engine<S> {
     pub(crate) fn look_about<'a>(
         &'a self,
         person: PersonId,
-        people: &[PersonId],
+        people: &[ActorId],
         things: &[ItemId],
         scene: Option<&'a crate::scene::SceneRun>,
     ) -> Option<Look<'a>> {
@@ -253,7 +279,7 @@ impl<S: EventStore> Engine<S> {
         let mut facts = self.facts_now(person, cat, scene, &[], &mut Gaps::new());
         let here = self.act_place(me, scene);
         for p in people {
-            let id = TargetRef::Actor(ActorId::Person(*p));
+            let id = TargetRef::Actor(*p);
             let seen = self.role_facts(cat, me, EntityKind::Person, &id, scene);
             facts.entities.insert(id, seen);
         }
@@ -269,45 +295,131 @@ impl<S: EventStore> Engine<S> {
             }
         }
         let fams = self.acts.registry.families().ok()?;
+        let sheet = we_sim::action::sheet_of(&self.st, &self.or, person, self.st.now);
         Some(Look {
+            sheets: sheet.ok().flatten().map(|s| (me, s)).into_iter().collect(),
             fams,
             scene,
             facts,
+            stored: BTreeMap::new(),
             around: Around::new(),
         })
     }
 
-    /// The seconds an act would take him, or why it would be refused: for a row of the menu, by the judges the act itself
-    /// goes through.
+    /// The time an act would take him, or why it would be refused: for a row of the menu, by the door and the judges the act
+    /// itself goes through. Its class and its roles may be those a word or an offer gives it.
     pub(crate) fn judge_free(
         &self,
         person: PersonId,
         look: &Look<'_>,
         af: &ActFrame,
-    ) -> Result<f64, RefuseReason> {
+    ) -> Result<May, RefuseReason> {
+        let key = |fill: &RoleFill| match fill {
+            RoleFill::Entity(TargetRef::Actor(a)) => Some(HKey::Actor(*a)),
+            RoleFill::Entity(TargetRef::Place(p)) => Some(HKey::Place(*p)),
+            RoleFill::Entity(TargetRef::Item(i)) => {
+                Some((look.stored.get(i).cloned()).unwrap_or(HKey::Item(*i)))
+            }
+            _ => None,
+        };
+        let roles: Keys = af.roles.iter().map(|(r, f)| (*r, key(f))).collect();
+        let mut af = af.clone();
+        let (real, other_word) = self.real_class(person, &af.cls, &roles, None);
+        af.cls = real;
+        if let Some(thing) = af
+            .roles
+            .get(&Role::Material)
+            .cloned()
+            .filter(|_| other_word)
+        {
+            af.roles.remove(&Role::Material);
+            af.roles.insert(Role::Patient, thing);
+        }
+        match self.course(person, &af.cls, &roles, None, look.scene)? {
+            Course::LayIn(into) => {
+                let what = roles.get(&Role::Patient).and_then(|k| k.as_ref());
+                self.goes_in(person, what, into)?;
+                Ok(May::of(STOW_S as f64))
+            }
+            Course::Act | Course::Taken(_) => {
+                self.judge_told(person, look, af, &ActTerms::default())
+            }
+            // A ware is named with its price (`judge_ware`).
+            Course::Buy(..) | Course::Ware(_) => Err(RefuseReason::CostMoney),
+        }
+    }
+
+    /// Whether he can buy so much of a food of the stall he stands before.
+    pub(crate) fn judge_ware(
+        &self,
+        person: PersonId,
+        look: &Look<'_>,
+        at: FoodAt,
+        (spec, grams): (SpecKey, u32),
+    ) -> Result<May, RefuseReason> {
+        let cls = ClassId::new(BUY).map_err(|_| RefuseReason::NoOutcome)?;
+        let no = we_contracts::makeup::spec_no(spec.as_str()).ok_or(RefuseReason::ThingUnfit)?;
+        let roles = Keys::from([(Role::Patient, Some(HKey::Lot { at, no }))]);
+        let Course::Ware(ware) = self.course(person, &cls, &roles, None, look.scene)? else {
+            return Err(RefuseReason::ThingUnfit);
+        };
+        let af = ActFrame {
+            cls,
+            lemma: None,
+            roles: BTreeMap::new(),
+            unbound: Vec::new(),
+            source: we_contracts::scales::FrameSource::Menu,
+        };
+        let terms = ActTerms {
+            ware: Some((ware.spec, grams)),
+            ..ActTerms::default()
+        };
+        self.judge_told(person, look, af, &terms)
+    }
+
+    /// What the skills of the `sheets` are rolled by in an act.
+    pub(super) fn roller<'a>(
+        &'a self,
+        sheets: &'a BTreeMap<ActorId, we_checks::Actor>,
+    ) -> we_acts::system::SheetRoller<'a> {
+        we_acts::system::SheetRoller {
+            judge: &self.or.judge,
+            dice: we_checks::dice::DiceSource::new(self.seed, we_checks::dice::DiceScope::Act),
+            sheets,
+        }
+    }
+
+    /// The judges behind the door, once his hands are free for the act.
+    fn judge_told(
+        &self,
+        person: PersonId,
+        look: &Look<'_>,
+        mut af: ActFrame,
+        terms: &ActTerms,
+    ) -> Result<May, RefuseReason> {
         let (cat, me) = (&self.acts.catalog, ActorId::Person(person));
         let mut gaps = Gaps::new();
         let mut facts = look.facts.clone();
-        let mut af = af.clone();
-        let terms = ActTerms::default();
+        let roller = self.roller(&look.sheets);
         let see = See {
             fams: &look.fams,
             scene: look.scene,
             around: Some(&look.around),
+            roller: Some(&roller),
         };
         // In a scene no act leads elsewhere, and his hands are as they are.
         let plan = we_acts::decompose(cat, &af).ok();
         if let Some(plan) = plan.filter(|_| look.scene.is_none()) {
             self.reach_along(cat, me, &plan, &mut facts);
             if takes_hands(cat, &plan) {
-                let idle = self.idle_hands(person, &see, &plan, &af, &terms, &facts);
+                let idle = self.idle_hands(person, &see, &plan, &af, terms, &facts);
                 self.with_hands_free(person, &idle, &mut facts, &mut gaps);
             }
         }
-        self.judge_as(person, &see, &mut af, &terms, facts)
+        self.judge_as(person, &see, &mut af, terms, facts)
     }
 
-    /// The seconds of an act with the facts as they are, or why it would be refused. What the engine of its family takes
+    /// The time of an act with the facts as they are, or why it would be refused. What the engine of its family takes
     /// for it stands in the roles afterwards.
     fn judge_as(
         &self,
@@ -316,7 +428,7 @@ impl<S: EventStore> Engine<S> {
         af: &mut ActFrame,
         terms: &ActTerms,
         mut facts: ActFacts,
-    ) -> Result<f64, RefuseReason> {
+    ) -> Result<May, RefuseReason> {
         let acts = &*self.acts;
         let (cat, me, scene) = (&acts.catalog, ActorId::Person(person), see.scene);
         let ready = self.judge_ready(person, af, terms, &facts, scene, &mut Gaps::new())?;
@@ -328,8 +440,7 @@ impl<S: EventStore> Engine<S> {
                     ware: ware.as_ref(),
                     args: None,
                 };
-                let minutes = self.judge_world_verb(person, &ask)?;
-                return Ok(f64::from(minutes) * 60.0);
+                return self.judge_world_verb(person, &ask);
             }
             ActWay::Stage => true,
             ActWay::Table => false,
@@ -352,7 +463,7 @@ impl<S: EventStore> Engine<S> {
         let out = if stage && staged == residue::Staged::No {
             Err(RefuseReason::NoOutcome)
         } else {
-            we_acts::ActsStore::foresee(cat, see.fams, &facts, af)
+            we_acts::ActsStore::foresee(cat, see.fams, see.roller.map(|r| (r, me)), &facts, af)
         };
         for m in &acts.registry.material {
             m.unstage(&af.cls, me);
@@ -362,6 +473,6 @@ impl<S: EventStore> Engine<S> {
         }
         acts.release_states();
         let road = ready.road.map_or(0.0, |(_, m)| m as f64 * 60.0);
-        out.map(|s| s.max(road))
+        out.map(|s| May::of(s.max(road)))
     }
 }

@@ -1,5 +1,6 @@
 //! The family dispatcher and registry (w2 3.14): one catalogue over the twelve act families,
 //! a fixed priority order, and the route of a free act frame to the family that owns its class.
+mod course;
 mod elements;
 mod elements_typed;
 mod ground;
@@ -612,7 +613,9 @@ pub(crate) mod tests;
 mod long_act_tests;
 
 mod free_acts;
+pub(crate) use course::piece_g;
 use free_acts::*;
+pub(crate) use judge_free::May;
 use judge_free::{note, Gaps, ReadyAct, See};
 pub(crate) use social_way::{is_fight_move, ActTerms, ActWay, PURSUE};
 

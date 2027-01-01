@@ -7,6 +7,7 @@ use super::social::{addressee, person_of, role_of};
 use super::typed::{abilities, class_key, names_resolved, usable_hands};
 use super::*;
 use crate::control::HKey;
+use crate::scene::Met;
 use we_acts::Prim;
 use we_acts_social::common::ReasonKey;
 use we_acts_social::family::{KNOWLEDGE, MOTION, TALK, THINGS, VIOLENCE};
@@ -94,14 +95,6 @@ impl<S: EventStore> Engine<S> {
         person: PersonId,
         frame: &Frame,
     ) -> Option<(&'static str, ActorId)> {
-        let class = frame.class.as_str();
-        let in_scene = || self.st.people.get(person)?.scene_held;
-        let key = match fight_key(class) {
-            Some(key) => key,
-            None if class == PURSUE && in_scene().is_some() => "approach",
-            None => return None,
-        };
-        let me = ActorId::Person(person);
         let s = self.sessions.get(&c)?;
         let named = [Role::Patient, Role::Recipient].into_iter().find_map(|r| {
             match frame.roles.get(&r)? {
@@ -112,6 +105,37 @@ impl<S: EventStore> Engine<S> {
                 _ => None,
             }
         })?;
+        Some((self.fight_with(person, &frame.class, named, None)?, named))
+    }
+
+    /// Whether he can go for an animal or somebody: the row of the menu that opens a fight. `seen`: the animals in sight.
+    pub(crate) fn judge_fight(
+        &self,
+        person: PersonId,
+        class: &ClassId,
+        foe: ActorId,
+        seen: &[Met],
+    ) -> Result<May, RefuseReason> {
+        let key = self.fight_with(person, class, foe, Some(seen));
+        key.map(|_| May::of(0.0)).ok_or(RefuseReason::ThingNone)
+    }
+
+    /// The key of the first move of a fight a violence of this class opens against `named`. `seen`: the animals in sight,
+    /// when they are known.
+    fn fight_with(
+        &self,
+        person: PersonId,
+        class: &ClassId,
+        named: ActorId,
+        seen: Option<&[Met]>,
+    ) -> Option<&'static str> {
+        let in_scene = || self.st.people.get(person)?.scene_held;
+        let key = match fight_key(class.as_str()) {
+            Some(key) => key,
+            None if class.as_str() == PURSUE && in_scene().is_some() => "approach",
+            None => return None,
+        };
+        let me = ActorId::Person(person);
         let now = self.st.now;
         let at = |a: ActorId| we_sim::agents::where_at(&self.st, a.person()?, now);
         let here = at(me)?;
@@ -119,10 +143,10 @@ impl<S: EventStore> Engine<S> {
             ActorId::Person(_) => self.lives(named) && at(named) == Some(here),
             ActorId::Creature(b) => {
                 let site = self.st.people.get(person)?.core.site;
-                self.beast_here(site, here, b).is_some()
+                self.beast_among(seen, (site, here), b).is_some()
             }
         };
-        (named != me && there).then_some((key, named))
+        (named != me && there).then_some(key)
     }
 
     /// The way of an act of `person`, or why nobody can do it. `af` has the class as `alias` gives it.

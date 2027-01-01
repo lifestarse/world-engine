@@ -296,6 +296,11 @@ pub(crate) fn abilities(sp: &SpeciesCaps) -> std::collections::BTreeSet<String> 
     .collect()
 }
 
+/// How a food is cooked, if it is.
+fn cook_of(t: &food::FoodThing) -> Option<&'static food::data::CookDef> {
+    t.food.as_ref()?.def()?.cook.as_ref()
+}
+
 impl<S: EventStore> Engine<S> {
     /// Builds the typed facts of the act's family from the world and stages them on the
     /// family adapter for the next attempt of the actor (`MaterialFamily::stage`,
@@ -319,10 +324,15 @@ impl<S: EventStore> Engine<S> {
             }
         }
         let mut gaps = Gaps::new();
+        self.see_tools(&ask, facts);
         let typed = self.typed_facts(&acts.registry, &ask, af, facts, &mut gaps);
         let typed = typed.map(|(idx, mut t)| {
-            if let Typed::Elements { frame, facts } = &mut t {
-                facts.heat_s = self.heating_time(frame, facts, self.st.now);
+            match &mut t {
+                Typed::Elements { frame, facts } => {
+                    facts.heat_s = self.heating_time(frame, facts, self.st.now);
+                }
+                Typed::Food { facts: food, .. } => self.time_way(ask.person, facts, food),
+                _ => {}
             }
             (idx, t)
         });
@@ -341,8 +351,39 @@ impl<S: EventStore> Engine<S> {
     ) -> Staged {
         let acts = &*self.acts;
         let mut gaps = Gaps::new();
+        self.see_tools(&ask, facts);
         let typed = self.typed_facts(&acts.registry, &ask, af, facts, &mut gaps);
         self.put_on_stage(acts, &ask, af, facts, typed, &mut gaps)
+    }
+
+    /// Who prepares food takes the pot and the knife that stand beside him, though he does not name them: what his household
+    /// or nobody owns. In a scene only what he has on him or names is in reach.
+    fn see_tools(&self, ask: &StageAsk<'_>, facts: &mut Facts) {
+        let food = (ask.family).is_some_and(|f| f.as_str() == we_acts_material::common::FOOD);
+        let Some(here) = facts.place.id.filter(|_| food && ask.step_s.is_none()) else {
+            return;
+        };
+        let me = ActorId::Person(ask.person);
+        let head = |p| we_sim::household::purse_head(&self.st, p).unwrap_or(p);
+        let ours = |a: ActorId| a.person().is_some_and(|p| head(p) == head(ask.person));
+        let tools = &food::data().tools.tools;
+        for it in self.st.items.at_place(here) {
+            let id = TargetRef::Item(it.id);
+            if it.hidden
+                || it.state == ItemState::Broken
+                || !tools.contains_key(it.spec.as_str())
+                || it.owner.is_some_and(|a| !ours(a))
+                || facts.entities.contains_key(&id)
+                || !self.item_reach(me, it, None, Some(here))
+            {
+                continue;
+            }
+            let (open, tied) = (self.open_state(&id), self.st.attached.contains(&it.id));
+            let seen = super::thing_facts(&self.acts.catalog, it, open, tied, me, false, true);
+            if let Ok(seen) = seen {
+                facts.entities.insert(id, seen);
+            }
+        }
     }
 
     /// The typed facts of an act of a material family and the place of the family in the registry.
@@ -650,7 +691,7 @@ impl<S: EventStore> Engine<S> {
     /// Typed facts of a food act (s12 3.1.1): the actor from the body facts, the things from
     /// the world items the act sees (food and its matter, tool row, where, mass, owner), the place from
     /// the weather, the light and the place graph, the heat from the lit things and the fire an act
-    /// lit there, and how long each food in reach must be heated (`heat_times`). `amount`: a mass or a share,
+    /// lit there, and the way it is cooked by with its time (`find_way`). `amount`: a mass or a share,
     /// for the classes that eat, drink and pour.
     pub(crate) fn food_typed(
         &self,
@@ -892,63 +933,88 @@ impl<S: EventStore> Engine<S> {
                 frame.roles.insert(r, food::Bind::Entity(e));
             }
         }
-        ff.heat_s = self.heat_times(
-            c,
-            site,
-            (here, indoors),
-            role_entity(af, Role::Patient).as_ref(),
-            &ff,
-        )?;
+        self.find_way(c, site, (here, indoors), &frame, &mut ff)?;
         Ok(Typed::Food { frame, facts: ff })
     }
 
-    /// Seconds until the core of a food is done, by food and way of cooking, as the laws of matter tell it for the air
-    /// here: for the food the act names, else for each in reach, and for the ways its class cooks by. A pair that is
-    /// missing never gets there.
-    fn heat_times(
+    /// Finds the way a cooking is done by and how long that takes, as everybody knows it (`larder::known_time`): the act is
+    /// judged as if each way did, the one it comes to is looked up, and where it does not get the food done here the next is
+    /// taken. So nothing is asked about a way that nobody would take. A pair that is missing never gets there.
+    fn find_way(
         &self,
         c: &food::data::FoodClass,
         site: SiteId,
         (here, indoors): (Option<PlaceId>, bool),
-        named: Option<&TargetRef>,
-        ff: &food::FoodFacts,
-    ) -> Result<BTreeMap<(TargetRef, String), f64>, NotStaged> {
+        frame: &food::FoodFrame,
+        ff: &mut food::FoodFacts,
+    ) -> Result<(), NotStaged> {
         let classes = &food::data().classes;
-        let through = c.resolve.iter().filter_map(|k| classes.get(k));
-        let ways: BTreeSet<&str> = std::iter::once(c)
-            .chain(through)
-            .filter_map(|c| c.method.as_deref())
-            .collect();
-        let mut out = BTreeMap::new();
+        let method = |k: &str| classes.get(k).and_then(|c| c.method.clone());
+        let through = c.resolve.iter().filter_map(|k| method(k));
+        let ways: BTreeSet<String> = c.method.clone().into_iter().chain(through).collect();
         if ways.is_empty() {
-            return Ok(out);
+            return Ok(());
         }
-        let matter = (self.or.matter.as_ref()).ok_or("food: no laws of matter are described")?;
+        if self.or.matter.is_none() {
+            return Err("food: no laws of matter are described".to_string());
+        }
         let air = self
             .cooking_air(site, here, indoors)
             .ok_or("food: the air is unknown")?;
         for t in &ff.things {
-            if !t.at.reach() || named.is_some_and(|n| *n != t.id) {
-                continue;
-            }
-            let Some(fs) = &t.food else { continue };
-            let Some(cook) = fs.def().and_then(|d| d.cook.as_ref()) else {
-                continue;
+            let by = |w: &&String| cook_of(t).is_some_and(|k| k.ways.contains(*w));
+            let open = ways.iter().filter(by);
+            ff.heat_s
+                .extend(open.map(|w| ((t.id.clone(), w.clone()), 0.0)));
+        }
+        let mut known = None;
+        while let Ok(v) = food::judge(frame, ff) {
+            let patient = v.frame.get(Role::Patient).cloned();
+            let Some(pair) = patient.zip(method(&v.class)) else {
+                break;
             };
-            let spec = SpecKey::new(fs.food.as_str()).map_err(|e| format!("food: {e}"))?;
+            let long = ff.thing(&pair.0).and_then(|t| {
+                let spec = SpecKey::new(t.food.as_ref()?.food.as_str()).ok()?;
+                let kelvin = cook_of(t)?.core_c + ZERO_C_K;
+                we_sim::larder::known_time(&self.or, &spec, &pair.1, &air, kelvin)
+            });
+            if let Some(s) = long {
+                known = Some((pair, s));
+                break;
+            }
+            ff.heat_s.remove(&pair);
+        }
+        ff.heat_s = known.into_iter().collect();
+        Ok(())
+    }
+
+    /// How long the very piece that is cooked now takes by the way that was found, as the laws of matter tell it. Where
+    /// they give no time he goes by what everybody knows.
+    fn time_way(&self, person: PersonId, at: &Facts, ff: &mut food::FoodFacts) {
+        let (Some(matter), Some(p)) = (&self.or.matter, self.st.people.get(person)) else {
+            return;
+        };
+        if ff.heat_s.is_empty() {
+            return;
+        }
+        let Some(air) = self.cooking_air(p.core.site, at.place.id, at.place.indoors) else {
+            return;
+        };
+        let times = ff.heat_s.keys().filter_map(|(id, way)| {
+            let t = ff.thing(id)?;
+            let fs = t.food.as_ref()?;
             let lot = Lot {
-                spec,
+                spec: SpecKey::new(fs.food.as_str()).ok()?,
                 pieces: 1.0,
                 lump: fs.lump.clone(),
                 along_h: None,
             };
-            for way in ways.iter().filter(|w| cook.ways.iter().any(|x| x == *w)) {
-                if let Some(s) = matter.seconds_to(&lot, way, &air, cook.core_c + ZERO_C_K) {
-                    out.insert((t.id.clone(), way.to_string()), s);
-                }
-            }
-        }
-        Ok(out)
+            let kelvin = cook_of(t)?.core_c + ZERO_C_K;
+            let s = matter.seconds_to(&lot, way, &air, kelvin)?;
+            Some(((id.clone(), way.clone()), s))
+        });
+        let times: Vec<_> = times.collect();
+        ff.heat_s.extend(times);
     }
 
     /// The air in which somebody cooks now: that of the room indoors, else that of the weather.

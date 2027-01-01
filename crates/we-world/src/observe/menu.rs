@@ -1,7 +1,9 @@
 //! Filters, ranks, caps and pads the draft rows of a menu and stores the finished menu in the session. Also the stores of
 //! food a person stands before, and the rows of the menu that name food out of them or out of his hand.
 
+use super::draft::{act_on, Draft, Step};
 use super::*;
+use crate::dispatch::{piece_g, May, VerbAsk};
 use we_contracts::acts::{ActFrame, RoleFill};
 use we_contracts::body::VisibleSign;
 use we_contracts::control::{AmountUnit, Frame, Quantity, StoreOf};
@@ -11,7 +13,7 @@ use we_contracts::keys::ClassId;
 use we_contracts::larder::{Larder, Lot};
 use we_contracts::lump::Lump;
 use we_contracts::makeup;
-use we_contracts::scales::{FrameSource, PlaceKind, Role};
+use we_contracts::scales::{FrameSource, PlaceKind, RefuseReason, Role};
 use we_mind::person::verbs::{is_open, OpenKind};
 use we_sim::oracles::{MatterOracle, RoomAir};
 
@@ -19,6 +21,7 @@ use we_sim::oracles::{MatterOracle, RoomAir};
 const ACTS_ASKED: usize = 8;
 const GIVE: &str = "things_exchange.give";
 const SET_FIRE: &str = "el.set_fire";
+const BUY: &str = "things_exchange.buy";
 /// Offered classes that stand in the menu as verbs of the world.
 const OWN_ROWS: [&str; 4] = ["ingest", "food.cook", "sleep", "rest"];
 /// The mark of what has been through the fire.
@@ -46,6 +49,42 @@ pub(crate) fn foulness(signs: &[VisibleSign], smell: Option<Band4>) -> u8 {
     smells + 2 * u8::from(signs.contains(&VisibleSign::Rotting))
 }
 
+/// What the judges let him do with the food of his home, by the verb of the menu and the food.
+pub(super) type Kitchen = BTreeMap<(&'static str, SpecKey), May>;
+
+/// A verb of the menu that names food by its handle.
+#[derive(Copy, Clone)]
+struct Meal {
+    verb: &'static str,
+    class: &'static str,
+    /// He takes what is raw out of his store for it.
+    raw: bool,
+}
+
+const MEALS: [Meal; 2] = [
+    Meal {
+        verb: "eat",
+        class: "food.eat",
+        raw: false,
+    },
+    Meal {
+        verb: "cook",
+        class: "food.cook",
+        raw: true,
+    },
+];
+
+impl Meal {
+    /// Whether anybody would take this food for it; `eats_raw`: he eats the grain as it is.
+    fn fits(&self, spec: &str, lump: &Lump, eats_raw: bool) -> bool {
+        if self.raw {
+            to_cook(spec, lump.has(COOKED))
+        } else {
+            eaten_now(spec, eats_raw || lump.has(COOKED))
+        }
+    }
+}
+
 /// Whether a thing of this spec is eaten as it is.
 fn eaten_now(spec: &str, cooked: bool) -> bool {
     let edible = |f: &we_acts_material::food::data::FoodDef| f.has("edible");
@@ -66,7 +105,7 @@ fn to_cook(spec: &str, cooked: bool) -> bool {
 /// for help, letting go of whom he holds.
 fn is_grave(d: &Draft) -> bool {
     d.urgent
-        || matches!(d.kind, MenuKind::Fight { .. })
+        || matches!(d.kind(), MenuKind::Fight { .. })
         || (d.verb == "draw" && d.class == MoveClass::Action)
         || matches!(
             d.verb.as_str(),
@@ -233,20 +272,10 @@ impl<S: EventStore> Engine<S> {
         (shown, target): (EntityRef, TargetRef),
         target_kind: TargetKind,
     ) -> Option<Draft> {
-        let ask = crate::dispatch::VerbAsk::of(verb, Some(target.clone()));
-        let minutes = self.judge_world_verb(pid, &ask).ok()?;
-        Some(Draft {
-            verb: verb.to_string(),
-            class: move_class(false, None, Some(verb)),
-            target: Some(shown),
-            target_kind,
-            cost: crate::stage::cost_class(f64::from(minutes)),
-            urgent: false,
-            kind: MenuKind::World {
-                verb: verb.to_string(),
-                target: Some(target),
-            },
-        })
+        let target = Some(target);
+        let ask = VerbAsk::of(verb, target.clone());
+        let may = self.judge_world_verb(pid, &ask).ok()?;
+        Some(Draft::world(verb, target, may).at(shown, target_kind))
     }
 
     /// \[NEW\] What he can do with each thing on him and before him: take it up, lay it down, put it on, stow it, draw it.
@@ -286,7 +315,7 @@ impl<S: EventStore> Engine<S> {
         held: &[HeldView],
         things: &[ItemId],
     ) -> Vec<Draft> {
-        let near: Vec<PersonId> = people.iter().map(|(p, _)| *p).collect();
+        let near: Vec<ActorId> = people.iter().map(|(p, _)| ActorId::Person(*p)).collect();
         let Some(look) = self.look_about(pid, &near, things, None) else {
             return Vec::new();
         };
@@ -328,10 +357,7 @@ impl<S: EventStore> Engine<S> {
                     lemma: None,
                     roles: BTreeMap::from([
                         (Role::Patient, RoleFill::Entity(TargetRef::Item(i))),
-                        (
-                            Role::Recipient,
-                            RoleFill::Entity(TargetRef::Actor(ActorId::Person(*p))),
-                        ),
+                        (Role::Recipient, RoleFill::Entity(TargetRef::Actor(*p))),
                     ]),
                     unbound: Vec::new(),
                     source: FrameSource::Menu,
@@ -373,26 +399,18 @@ impl<S: EventStore> Engine<S> {
             {
                 continue;
             }
-            let Ok(seconds) = self.judge_free(pid, &look, &af) else {
+            let Ok(may) = self.judge_free(pid, &look, &af) else {
                 continue;
             };
             let verb = af.cls.as_str().to_string();
-            out.push(Draft {
-                class: move_class(false, None, Some(&verb)),
-                verb,
-                target: target.map(|t| t.0),
-                target_kind: target.map_or(TargetKind::None, |t| t.1),
-                cost: crate::stage::cost_class(seconds / 60.0),
-                urgent: false,
-                kind: MenuKind::Free {
-                    frame: Frame {
-                        class: af.cls,
-                        roles,
-                        amount: None,
-                        topic: None,
-                        due_days: None,
-                    },
-                },
+            let frame = Frame {
+                roles,
+                ..act_on(af.cls, None, None)
+            };
+            let d = Draft::act(&verb, frame, may);
+            out.push(match target {
+                Some((who, kind)) => d.at(who, kind),
+                None => d,
             });
         }
         out
@@ -442,7 +460,7 @@ impl<S: EventStore> Engine<S> {
                 unbound: Vec::new(),
                 source: FrameSource::Menu,
             };
-            let Ok(seconds) = self.judge_free(pid, &look, &af) else {
+            let Ok(may) = self.judge_free(pid, &look, &af) else {
                 continue;
             };
             let thing = EntityRef::Thing(Handle(s.handle(HKey::Item(id))));
@@ -451,23 +469,8 @@ impl<S: EventStore> Engine<S> {
             } else {
                 MoveClass::Daily
             };
-            out.push(Draft {
-                verb: verb.to_string(),
-                class,
-                target: Some(thing),
-                target_kind: TargetKind::Item,
-                cost: crate::stage::cost_class(seconds / 60.0),
-                urgent: false,
-                kind: MenuKind::Free {
-                    frame: Frame {
-                        class: cls,
-                        roles: BTreeMap::from([(Role::Patient, thing)]),
-                        amount: None,
-                        topic: None,
-                        due_days: None,
-                    },
-                },
-            });
+            let d = Draft::act(verb, act_on(cls, Some(thing), None), may);
+            out.push(d.in_class(class).at(thing, TargetKind::Item));
         }
         out
     }
@@ -475,7 +478,6 @@ impl<S: EventStore> Engine<S> {
     /// \[NEW\] A row for a piece of each ware the shop of his settlement has and he can pay, the dearest last. They are done
     /// as free acts that name the ware (`buy_thing`).
     pub(super) fn shop_drafts(&self, pid: PersonId) -> Vec<Draft> {
-        use crate::dispatch::VerbAsk;
         use we_mind::person::trades;
         let Some(site) = self.st.people.get(pid).map(|p| p.core.site) else {
             return Vec::new();
@@ -484,52 +486,81 @@ impl<S: EventStore> Engine<S> {
         else {
             return Vec::new();
         };
-        let cash = we_sim::household::pooled_econ(&self.st, pid).map_or(0, |e| e.wallet.cash.0);
-        let mut rows: Vec<(i64, &str)> = trades::wares()
+        let Ok(buy) = ClassId::new(BUY) else {
+            return Vec::new();
+        };
+        let mut wares: Vec<(i64, &str)> = trades::wares()
             .keys()
             .map(|spec| spec.as_str())
+            // What the shop has not the judge refuses; he is not asked about each such ware.
             .filter(|spec| we_sim::wares::on_sale(&self.st, site, spec) > 0)
             .filter_map(|spec| Some((trades::ware_price(spec, 1, prices).ok()?.0, spec)))
-            .filter(|(due, _)| *due <= cash)
             .collect();
-        rows.sort_unstable();
-        // The shop is open for all of them or for none.
-        let Some((_, first)) = rows.first() else {
-            return Vec::new();
+        wares.sort_unstable();
+        let mut out = Vec::new();
+        for (_, spec) in wares {
+            if out.len() >= self.lesser_rows() {
+                break;
+            }
+            let may = match self.judge_world_verb(pid, &VerbAsk::shop(spec, 1)) {
+                Ok(may) => may,
+                // Cheaper goods came before. Any other reason is one for all of them.
+                Err(RefuseReason::ThingNone) => continue,
+                Err(_) => break,
+            };
+            let Ok(good) = we_contracts::keys::GoodId::new(spec) else {
+                continue;
+            };
+            let one = Quantity {
+                n: 1,
+                unit: AmountUnit::Count,
+                good: Some(good),
+            };
+            let frame = act_on(buy.clone(), None, Some(one));
+            let mut d = Draft::act(&format!("buy.{spec}"), frame, may);
+            d.class = move_class(false, None, Some("buy"));
+            out.push(d);
+        }
+        out
+    }
+
+    /// What the judges say to each food he has at home, for eating and for cooking it.
+    pub(super) fn judge_kitchen(&mut self, pid: PersonId) -> Kitchen {
+        let mut out = Kitchen::new();
+        let p = self.st.people.get(pid);
+        if p.is_none_or(|p| !p.core.alive || p.scene_held.is_some() || p.on_road()) {
+            return out;
+        }
+        let Some((at, larder)) = self.store_of(pid, StoreOf::Home) else {
+            return out;
         };
-        let ask = VerbAsk {
-            verb: "buy",
-            args: Some(serde_json::json!({ "good": first, "count": 1 })),
-            ..VerbAsk::default()
-        };
-        let Ok(minutes) = self.judge_world_verb(pid, &ask) else {
-            return Vec::new();
-        };
-        rows.into_iter()
-            .filter_map(|(_, spec)| {
-                Some(Draft {
-                    verb: format!("buy.{spec}"),
-                    class: move_class(false, None, Some("buy")),
-                    target: None,
-                    target_kind: TargetKind::None,
-                    cost: crate::stage::cost_class(f64::from(minutes)),
-                    urgent: false,
-                    kind: MenuKind::Free {
-                        frame: Frame {
-                            class: ClassId::new("things_exchange.buy").ok()?,
-                            roles: BTreeMap::new(),
-                            amount: Some(Quantity {
-                                n: 1,
-                                unit: AmountUnit::Count,
-                                good: Some(we_contracts::keys::GoodId::new(spec).ok()?),
-                            }),
-                            topic: None,
-                            due_days: None,
-                        },
-                    },
-                })
-            })
-            .collect()
+        if self.store_out_of_reach(pid, at).is_some() {
+            return out;
+        }
+        let eats_raw = we_sim::action::eats_raw(&self.st, &self.or, pid);
+        let mut asked = Vec::new();
+        for meal in MEALS {
+            let mut specs: Vec<&SpecKey> = larder.0.iter().map(|lot| &lot.spec).collect();
+            specs.dedup();
+            for spec in specs {
+                // The one he gets when he takes it for this.
+                let Some(lot) = larder.first(spec, meal.raw) else {
+                    continue;
+                };
+                if meal.fits(spec.as_str(), &lot.lump, eats_raw) {
+                    asked.push((meal, spec.clone()));
+                }
+            }
+        }
+        for (meal, spec) in asked {
+            let Ok(cls) = ClassId::new(meal.class) else {
+                continue;
+            };
+            if let Ok(may) = self.judge_stored(pid, &cls, at, &spec) {
+                out.insert((meal.verb, spec), may);
+            }
+        }
+        out
     }
 
     /// The rows of a verb that name food by its handle: the best thing to eat, the best thing to put over the fire that
@@ -538,95 +569,26 @@ impl<S: EventStore> Engine<S> {
         &self,
         s: &Session,
         pid: PersonId,
-        here: PlaceId,
         verb: &str,
-        cost: CostClass,
+        kitchen: &Kitchen,
         stores: &[StoreView],
         held: &[HeldView],
     ) -> Vec<Draft> {
-        let row = |class: &str, thing: Handle, grams: Option<u32>| {
-            let target = EntityRef::Thing(thing);
-            Some(Draft {
-                verb: verb.to_string(),
-                class: move_class(false, None, Some(verb)),
-                target: Some(target),
-                target_kind: TargetKind::Item,
-                cost,
-                urgent: false,
-                kind: MenuKind::Free {
-                    frame: Frame {
-                        class: ClassId::new(class).ok()?,
-                        roles: BTreeMap::from([(Role::Patient, target)]),
-                        amount: grams.map(|n| Quantity {
-                            n,
-                            unit: AmountUnit::Gram,
-                            good: None,
-                        }),
-                        topic: None,
-                        due_days: None,
-                    },
-                },
-            })
-        };
         if verb == "buy" {
-            if we_sim::law::in_custody(&self.st, pid)
-                || we_sim::marks::held_fast(&self.st, pid, self.st.now).is_some()
-            {
-                return Vec::new();
-            }
-            let cash = we_sim::household::pooled_econ(&self.st, pid).map_or(0, |e| e.wallet.cash.0);
-            // A short menu keeps the first ware: that is the piece that costs least.
-            let mut rows: Vec<(i64, Draft)> = stores
-                .iter()
-                .filter_map(|w| {
-                    let piece = makeup::of(w.spec.as_str())
-                        .and_then(|r| r.unit_kg)
-                        .map_or(PRICED_G, |kg| (kg * 1000.0).round().max(1.0) as u32);
-                    let grams = piece.min(w.grams);
-                    let per = i64::from(PRICED_G);
-                    let due = (w.price?.0.saturating_mul(i64::from(grams)) + per - 1) / per;
-                    row("things_exchange.buy", w.thing, Some(grams))
-                        .filter(|_| due <= cash)
-                        .map(|d| (due, d))
-                })
-                .collect();
-            rows.sort_by_key(|(due, _)| *due);
-            return rows.into_iter().map(|(_, d)| d).collect();
+            return self.stall_drafts(pid, stores);
         }
-        let mut raw = false;
-        let (class, fits): (&str, fn(&str, bool) -> bool) = match verb {
-            "eat" => {
-                // Who never cooks eats the grain as it is.
-                raw = we_sim::action::eats_raw(&self.st, &self.or, pid);
-                let room = we_sim::effects::meal_room_kcal(&self.st, &self.or, pid, self.st.now);
-                // Below this the act itself says that he is sated.
-                if room.is_some_and(|kcal| !(kcal >= 1.0)) {
-                    return Vec::new();
-                }
-                ("food.eat", eaten_now)
-            }
-            "cook" => {
-                // Without a fire here the verb of the world takes the hearth of his home.
-                let hot = self.fire_seen(here).is_some_and(|f| {
-                    f.signs
-                        .iter()
-                        .any(|v| matches!(v, VisibleSign::Burning | VisibleSign::Embers))
-                });
-                if !hot {
-                    return Vec::new();
-                }
-                ("food.cook", to_cook)
-            }
-            _ => return Vec::new(),
+        let Some(meal) = MEALS.iter().find(|m| m.verb == verb) else {
+            return Vec::new();
         };
-        let cooked = |l: &Lump| raw || l.has(COOKED);
-        let cls = ClassId::new(class).ok();
-        // For what is in his hand the judge of the act itself is asked, as for every act his surroundings offer; for a
-        // store `we_sim::action::menu` has asked the judge of the verb.
+        let Ok(cls) = ClassId::new(meal.class) else {
+            return Vec::new();
+        };
+        // Who never cooks eats the grain as it is.
+        let eats_raw = we_sim::action::eats_raw(&self.st, &self.or, pid);
         let lets = |i: ItemId| {
             let look = self.look_about(pid, &[], &[i], None)?;
             let af = ActFrame {
-                cls: cls.clone()?,
+                cls: cls.clone(),
                 lemma: None,
                 roles: BTreeMap::from([(Role::Patient, RoleFill::Entity(TargetRef::Item(i)))]),
                 unbound: Vec::new(),
@@ -638,21 +600,58 @@ impl<S: EventStore> Engine<S> {
             let Some(HKey::Item(i)) = s.resolve(h.thing.0) else {
                 return None;
             };
-            let done = self.st.items.get(i)?.lump.as_ref().is_some_and(cooked);
-            let fit = fits(h.what.as_str(), done) && lets(i).is_some();
-            fit.then(|| (foulness(&h.signs, h.smell), h.thing))
+            let lump = self.st.items.get(i)?.lump.as_ref();
+            lump.filter(|l| meal.fits(h.what.as_str(), l, eats_raw))?;
+            Some((foulness(&h.signs, h.smell), h.thing, lets(i)?))
         });
         let own = stores.iter().filter(|w| w.whose == StoreOf::Home);
         let in_store = own.filter_map(|w| {
-            let (_, larder) = self.store_of(pid, StoreOf::Home)?;
-            // The one he gets when he takes it for this.
-            let lot = larder.first(&w.spec, verb == "cook")?;
-            fits(w.spec.as_str(), cooked(&lot.lump)).then(|| (foulness(&w.signs, w.smell), w.thing))
+            let may = kitchen.get(&(meal.verb, w.spec.clone()))?;
+            Some((foulness(&w.signs, w.smell), w.thing, *may))
         });
-        let best = in_hand.chain(in_store).min_by_key(|(foul, _)| *foul);
-        best.and_then(|(_, thing)| row(class, thing, None))
-            .into_iter()
-            .collect()
+        let best = in_hand.chain(in_store).min_by_key(|(foul, ..)| *foul);
+        let row = best.map(|(_, thing, may)| {
+            let target = EntityRef::Thing(thing);
+            let frame = act_on(cls.clone(), Some(target), None);
+            Draft::act(verb, frame, may).at(target, TargetKind::Item)
+        });
+        row.into_iter().collect()
+    }
+
+    /// A row for a piece of each food of the stall he can pay, that which costs least first: a short menu keeps it.
+    fn stall_drafts(&self, pid: PersonId, stores: &[StoreView]) -> Vec<Draft> {
+        let mut wares: Vec<(i64, u32, &StoreView)> = stores
+            .iter()
+            .filter_map(|w| {
+                let grams = piece_g(&w.spec, w.grams)?;
+                let due = w.price?.0.saturating_mul(i64::from(grams));
+                Some((due, grams, w))
+            })
+            .collect();
+        wares.sort_by_key(|(due, ..)| *due);
+        let market = self.store_of(pid, StoreOf::Market).map(|(at, _)| at);
+        let look = (!wares.is_empty()).then(|| self.look_about(pid, &[], &[], None));
+        let (Some(Some(look)), Some(at), Ok(cls)) = (look, market, ClassId::new(BUY)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (_, grams, w) in wares {
+            if out.len() >= self.lesser_rows() {
+                break;
+            }
+            let Ok(may) = self.judge_ware(pid, &look, at, (w.spec.clone(), grams)) else {
+                continue;
+            };
+            let target = EntityRef::Thing(w.thing);
+            let much = Quantity {
+                n: grams,
+                unit: AmountUnit::Gram,
+                good: None,
+            };
+            let frame = act_on(cls.clone(), Some(target), Some(much));
+            out.push(Draft::act("buy", frame, may).at(target, TargetKind::Item));
+        }
+        out
     }
 
     /// How many rows that are not grave a menu holds at most, beside its last one, "wait".
@@ -685,7 +684,7 @@ impl<S: EventStore> Engine<S> {
         let place = |d: &Draft| {
             let aside = foe.is_some()
                 && d.verb == "strike"
-                && matches!(d.kind, MenuKind::Fight { target: Some(t), .. } if Some(t) != foe);
+                && matches!(d.kind(), MenuKind::Fight { target: Some(t), .. } if Some(*t) != foe);
             let last = match d.class {
                 _ if aside => u8::MAX,
                 MoveClass::Daily if kind == SceneKind::Daily => daily_weight(&d.verb, needs),
@@ -698,7 +697,7 @@ impl<S: EventStore> Engine<S> {
             // fight rows and the safe verbs (wait, look around, listen, be silent).
             drafts.retain(|d| {
                 d.urgent
-                    || matches!(d.kind, MenuKind::Fight { .. })
+                    || matches!(d.kind(), MenuKind::Fight { .. })
                     || SAFE_VERBS.contains(&d.verb.as_str())
                     || matches!(
                         d.class,
@@ -740,7 +739,7 @@ impl<S: EventStore> Engine<S> {
             let mut far = usize::from(cap > ways + 2);
             let (mut kept, mut rest): (Vec<Draft>, Vec<Draft>) =
                 drafts.into_iter().partition(|d| {
-                    if matches!(d.kind, MenuKind::Travel { .. }) {
+                    if matches!(d.kind(), MenuKind::Travel { .. }) {
                         let keep = far > 0;
                         far -= usize::from(keep);
                         return keep;
@@ -770,28 +769,9 @@ impl<S: EventStore> Engine<S> {
             if drafts.iter().any(|d| d.verb == v && d.target.is_none()) {
                 continue;
             }
-            drafts.push(Draft {
-                verb: v.to_string(),
-                class: MoveClass::Other,
-                target: None,
-                target_kind: TargetKind::None,
-                cost: CostClass::Moments,
-                urgent: false,
-                kind: MenuKind::World {
-                    verb: v.to_string(),
-                    target: None,
-                },
-            });
+            drafts.push(Draft::step(v, Step::Idle(v)).in_class(MoveClass::Other));
         }
-        drafts.push(Draft {
-            verb: "wait".into(),
-            class: MoveClass::Other,
-            target: None,
-            target_kind: TargetKind::None,
-            cost: CostClass::Moments,
-            urgent: false,
-            kind: MenuKind::Wait,
-        });
+        drafts.push(Draft::step("wait", Step::Wait).in_class(MoveClass::Other));
         let mut menu = Vec::new();
         s.menu.clear();
         for (i, d) in drafts.into_iter().enumerate() {
@@ -809,7 +789,10 @@ impl<S: EventStore> Engine<S> {
                 rank: u8::try_from(i).unwrap_or(u8::MAX),
                 urgent: d.urgent,
             });
-            s.menu.push(MenuEntry { id, kind: d.kind });
+            s.menu.push(MenuEntry {
+                id,
+                kind: d.into_kind(),
+            });
         }
         menu
     }

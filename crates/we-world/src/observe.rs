@@ -8,8 +8,9 @@ use crate::engine::Engine;
 use crate::error::ControlError;
 use crate::places::SiteGraph;
 use crate::stage;
+use draft::Draft;
 use std::collections::BTreeMap;
-use we_contracts::actions::{ActionRequest, TargetRef};
+use we_contracts::actions::TargetRef;
 use we_contracts::control::{
     has_id_text, redact_ids, EntityRef, ExitView, FactValue, FeltItem, Handle, HeardItem, HeldView,
     KnowledgeView, MenuItem, MoveId, NewsItem, NumericDetail, ObsTick, Observation,
@@ -19,10 +20,9 @@ use we_contracts::control::{
 use we_contracts::keys::{ControllerId, SpecKey, TopicKey, VerbKey};
 use we_contracts::perception::{Percept, PerceptSource, Senses, SpeechText};
 use we_contracts::scales::{
-    Band4, BearingKey, Breath, CostClass, DoorState, EntityKind, FearState, FeltKind, GestureKind,
-    HearLevel, LightView, MoveClass, NeedKey, PainBand, PendingKind, PerceptLevel, PersonSlot,
-    Posture, SceneKind, SightLevel, SmellLevel, SoundKind, TargetKind, ThingClass, VibrationLevel,
-    Volume,
+    Band4, BearingKey, Breath, CostClass, EntityKind, FearState, FeltKind, GestureKind, HearLevel,
+    LightView, MoveClass, NeedKey, PainBand, PendingKind, PerceptLevel, PersonSlot, Posture,
+    SceneKind, SightLevel, SmellLevel, SoundKind, TargetKind, ThingClass, VibrationLevel, Volume,
 };
 use we_contracts::scene::{move_class, move_rank};
 use we_core::id::{ActorId, CreatureId, ItemId, PersonId, PlaceId, SiteId};
@@ -160,17 +160,6 @@ fn lit_at_hand(senses: &Senses, lux: Option<f64>) -> bool {
 /// The safe verbs of a menu (w3 3.10): kept in a fight and used to pad a short menu, in order.
 /// They change nothing in the world: the moment counts as idle for them.
 pub const SAFE_VERBS: [&str; 3] = ["look_around", "listen", "be_silent"];
-
-/// A menu row before ids and ranks are assigned.
-struct Draft {
-    verb: String,
-    class: MoveClass,
-    target: Option<EntityRef>,
-    target_kind: TargetKind,
-    cost: CostClass,
-    urgent: bool,
-    kind: MenuKind,
-}
 
 /// The world entity named by one word of a fact key (the text form of its id); None for any
 /// other word.
@@ -749,7 +738,6 @@ impl<S: EventStore> Engine<S> {
         g: &SiteGraph,
         here: PlaceId,
     ) -> Vec<Draft> {
-        let me = ActorId::Person(pid);
         let visitors = self
             .st
             .people
@@ -780,29 +768,15 @@ impl<S: EventStore> Engine<S> {
         places.retain(|p| has_door(*p));
         let mut out = Vec::new();
         for place in places {
-            let d = we_sim::marks::door_of(place);
-            let verbs: &[&str] = match self.st.marks.door_now(d) {
-                DoorState::Open => &["close"],
-                DoorState::Closed => &["open", "lock"],
-                DoorState::Locked => &["unlock"],
-            };
-            for verb in verbs.iter().copied() {
-                if we_sim::ports::door_result(&self.st, &self.or, me, d, verb, self.st.now).is_err()
-                {
+            for verb in ["close", "open", "lock", "unlock"] {
+                let Ok(may) = self.judge_door(pid, verb, place) else {
                     continue;
-                }
-                out.push(Draft {
-                    verb: verb.to_string(),
-                    class: move_class(false, None, Some(verb)),
-                    target: Some(EntityRef::Place(Handle(s.handle(HKey::Place(place))))),
-                    target_kind: TargetKind::Door,
-                    cost: CostClass::Moments,
-                    urgent: visitors && matches!(verb, "open" | "unlock"),
-                    kind: MenuKind::Door {
-                        verb: verb.to_string(),
-                        place,
-                    },
-                });
+                };
+                let shown = EntityRef::Place(Handle(s.handle(HKey::Place(place))));
+                let mut d = Draft::door(verb, place, may).at(shown, TargetKind::Door);
+                d.cost = CostClass::Moments;
+                d.urgent = visitors && matches!(verb, "open" | "unlock");
+                out.push(d);
             }
         }
         out
@@ -922,6 +896,7 @@ mod fear_view_tests {
 #[cfg(test)]
 mod view_tests;
 
+mod draft;
 mod menu;
 pub(crate) use menu::{foulness, sniff};
 

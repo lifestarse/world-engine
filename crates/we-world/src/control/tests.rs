@@ -1490,14 +1490,14 @@ fn a_nod_is_seen_in_its_minute() {
     );
     let made: Vec<GestureKind> = e.st.marks.signals.iter().map(|s| s.gesture).collect();
     assert_eq!(made, vec![GestureKind::Nod]);
-    let seen = |e: &Engine<MemStore>| {
+    let seen = |e: &mut Engine<MemStore>| {
         let mut s = e.sessions[&d].clone();
         let obs = e.build_observation(&mut s).expect("observation");
         obs.seen.iter().find_map(|x| x.gesture)
     };
-    assert_eq!(seen(&e), Some(GestureKind::Nod));
+    assert_eq!(seen(&mut e), Some(GestureKind::Nod));
     e.st.now = e.st.now.saturating_add(Span::minutes(2));
-    assert_eq!(seen(&e), None);
+    assert_eq!(seen(&mut e), None);
 }
 
 /// What the world does to him or his country is told once, in its order, and only to him it concerns.
@@ -1777,13 +1777,13 @@ fn a_hidden_person_is_not_seen_until_he_speaks() {
     let now = e.st.now;
     e.st.marks.set_hidden(hid, Some(me), true);
     e.st.marks.hidden_since.insert(hid, now);
-    let sees = |e: &Engine<MemStore>, x: ControllerId| {
+    let sees = |e: &mut Engine<MemStore>, x: ControllerId| {
         let mut s = e.sessions[&x].clone();
         let obs = e.build_observation(&mut s).expect("observation");
         let h = we_contracts::control::Handle(s.handle(HKey::Actor(hid)));
         obs.seen.iter().any(|p| p.who.handle() == Some(h))
     };
-    assert_eq!((sees(&e, c), sees(&e, d)), (false, true));
+    assert_eq!((sees(&mut e, c), sees(&mut e, d)), (false, true));
     let text = SpeechText("here I am".into());
     e.say_daily(
         hider,
@@ -1793,7 +1793,7 @@ fn a_hidden_person_is_not_seen_until_he_speaks() {
         None,
         None,
     );
-    assert!(sees(&e, c));
+    assert!(sees(&mut e, c));
 }
 
 /// Rain is heard under a roof, once, for as long as it falls; snow and dry weather are silent.
@@ -2312,7 +2312,7 @@ fn a_burning_house_lights_the_street() {
     e.graphs_changed();
     assert!(crate::engine::put(&mut e.st, ActorId::Person(head), before));
     awake(&mut e, head);
-    let light = |e: &Engine<MemStore>| {
+    let light = |e: &mut Engine<MemStore>| {
         let mut s = e.sessions[&c].clone();
         e.build_observation(&mut s)
             .expect("observation")
@@ -2320,7 +2320,7 @@ fn a_burning_house_lights_the_street() {
             .light
     };
     assert_eq!(
-        (e.lux_at(site, Some(before)), light(&e)),
+        (e.lux_at(site, Some(before)), light(&mut e)),
         (Some(0.0), LightView::Dark)
     );
     let epoch = e.st.epoch;
@@ -2339,10 +2339,10 @@ fn a_burning_house_lights_the_street() {
     // 1.765 MW of flame are 23 020 cd: at 20 m 57.6 lx.
     let lux = e.lux_at(site, Some(before)).expect("a known light");
     assert!((lux - 57.6).abs() < 1.0, "{lux} lx");
-    assert_eq!(light(&e), LightView::HalfShade);
+    assert_eq!(light(&mut e), LightView::HalfShade);
     e.st.now = now.saturating_add(Span::minutes(61));
     assert_eq!(
-        (e.lux_at(site, Some(before)), light(&e)),
+        (e.lux_at(site, Some(before)), light(&mut e)),
         (Some(0.0), LightView::Dark)
     );
 }
