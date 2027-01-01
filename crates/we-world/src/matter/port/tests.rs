@@ -133,3 +133,23 @@ fn who_got_ready_keeps_the_same_and_has_nothing_left_to_work_out() {
         assert_eq!(kept, other.keep(&lot, &air, long).unwrap(), "{spec}");
     }
 }
+
+/// A run that was broken off soon is run on too, and comes out as one that never was.
+#[test]
+fn a_short_run_is_run_on() {
+    let ((k, at), (other, _)) = (kitchen(), kitchen());
+    let air = at(1.0);
+    let lot = piece("meat", &air);
+    let begun = |k: &KernelMatter| -> Vec<i64> {
+        let all = k.begun.lock().unwrap();
+        all.iter().map(|b| b.ms / 60_000).collect()
+    };
+    for minutes in [10, 25] {
+        let cells = [(air, Span::minutes(minutes))];
+        let run = k.keep_exactly(&lot, &cells).unwrap();
+        if minutes == 25 {
+            assert_eq!(run, other.keep_exactly(&lot, &cells).unwrap());
+        }
+    }
+    assert_eq!((begun(&k), begun(&other)), (vec![10, 25], vec![25]));
+}

@@ -508,10 +508,8 @@ struct Begun {
     laid: Laid,
 }
 
-/// So many of them are kept. What ran for less than `SHORT` is soon run anew (so long he sniffs at a food), and what ran on for
-/// less than `BIT` soon runs on again.
-const MOST_BEGUN: usize = 64;
-const SHORT: Span = Span(660_000);
+/// So many of them are kept. What ran on for less than `BIT` soon runs on again.
+const MOST_BEGUN: usize = 96;
 const BIT: Span = Span(300_000);
 
 /// Runs both at once.
@@ -797,7 +795,7 @@ impl KernelMatter {
             return run_lot(&self.book, &self.lump, lot, from, &[Cell { until, around }]);
         };
         laid.world.run_to(ms)?;
-        if ms >= SHORT.as_ms() && ms - done >= BIT.as_ms() {
+        if ms - done >= BIT.as_ms() {
             self.begin(Begun {
                 lot: lot.clone(),
                 around,
