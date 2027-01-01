@@ -524,6 +524,8 @@ impl<S: EventStore> Engine<S> {
         for s in sites {
             self.set_lod(s, lod);
         }
+        // The homes of today: who lost his or moved since the last midnight goes to the new one.
+        self.refresh_places();
         self.send_home(target);
         let day_of = |at: Instant| at.minute().0.div_euclid(STD_DAY_MINUTES);
         let began = day_of(from);
@@ -535,7 +537,6 @@ impl<S: EventStore> Engine<S> {
                 self.next_generation();
             }
         } else {
-            self.refresh_places();
             let before = self.links_day();
             let folded = we_sim::daily::fold_timed(&mut self.st, &self.or, target);
             self.log_sim_at(folded);

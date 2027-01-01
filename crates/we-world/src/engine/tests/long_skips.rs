@@ -3,11 +3,12 @@
 use super::*;
 
 /// Who moved since the last standard midnight lives at the new home from the first day of a long
-/// skip, folded days included: brothers who moved in with the head eat from his purse in the fold.
+/// skip, folded days included: brothers who moved in with the head eat from his purse in the fold, and when one of them
+/// freezes there the others are beside him and know it at once.
 #[test]
 pub(super) fn a_fold_starts_with_the_homes_of_its_first_day() {
     let run = |refreshed: bool| {
-        let (mut e, people) = penniless_brothers(74);
+        let (mut e, people) = penniless_brothers(74, false);
         e.or.cfg.max_catchup_days = 40;
         let (head, kin) = people.split_first().expect("residents");
         let address = e.st.people.get(*head).expect("head").ext.address;
@@ -49,48 +50,92 @@ pub(super) fn a_fold_starts_with_the_homes_of_its_first_day() {
 
 /// A household that moves together inside a long skip shares its purse from that day on. Penniless brothers of a rich
 /// head live in houses of their own and keep their own larders, for which they work (`prices::Counter`), until a quake
-/// inside the skip brings every house down and the head takes them in. The quake strikes in its own day, before the
-/// meals of that day are counted at the midnight that ends it, so they eat of his larder on the day of the quake already.
+/// inside the skip brings every house down and the head takes them in. From the minute of the quake on each of them eats out
+/// of his larder, as the log tells bite by bite, and a month of days nobody lived later it is stocked for all of them.
 #[test]
 pub(super) fn a_household_that_moves_together_inside_a_skip_shares_its_purse_from_that_day() {
-    let mut fed = 0;
+    use we_contracts::effect::{Effect, FoodAt, Party};
+    use we_contracts::lump::Sink;
+    use we_mind::events::MindEvent;
+    let mut fed = (0, 0);
     for seed in 74..75 {
-        // The brothers who live at the end and what lies in their own larders, kg; whether the head lives, and in whose
-        // larder a household has food.
         let run = |shaken: bool, days: i64| {
-            let (mut e, people) = penniless_brothers(seed);
+            let (mut e, people) = penniless_brothers(seed, true);
             let quake = 5 + if shaken { quakes(&mut e, &[5]) } else { 0 };
             e.advance(Span::std_days(quake + days)).expect("advance");
+            let evs = e.god().events_of::<SimEvent>().expect("events");
             // The lowest id is rehoused first (`homes::plan`), so the others find the head at home.
-            let own: Vec<(PersonId, f64)> = people
-                .iter()
-                .filter_map(|pid| Some((*pid, e.st.people.get(*pid)?)))
-                .filter(|(_, p)| p.core.alive)
-                .map(|(pid, p)| (pid, p.econ.larder.kg()))
+            let kin: Vec<PersonId> = (people[1..].iter().copied())
+                .filter(|p| e.st.people.get(*p).is_some_and(|p| p.core.alive))
                 .collect();
-            let head = own.iter().find(|(pid, _)| *pid == people[0]).copied();
-            let kin: Vec<_> = own.into_iter().filter(|(p, _)| *p != people[0]).collect();
-            (e, quake, head, kin)
+            (e, quake, people[0], kin, evs)
         };
-        let (.., apart) = run(false, 1);
-        assert!(
-            apart.iter().any(|(_, kg)| *kg > 0.0),
-            "seed {seed}: each keeps his own larder: {apart:?}"
-        );
+        // Who ate, and out of whose larder: the row of the meal stands right before that of its food.
+        let bites = |evs: &[SimEvent]| -> Vec<(PersonId, PersonId)> {
+            let mut eater = None;
+            let mut out = Vec::new();
+            for ev in evs {
+                match ev {
+                    SimEvent::Mind(MindEvent::Memory(m)) if m.ev.kind.as_str() == "eat" => {
+                        eater = Some(m.pid);
+                    }
+                    SimEvent::Applied { effect, .. } => {
+                        if let Effect::Food {
+                            from: FoodAt::Of(Party::Person(whose)),
+                            to: FoodAt::Out(Sink::Eaten),
+                            ..
+                        } = **effect
+                        {
+                            out.push((eater.expect("who eats"), whose));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            out
+        };
+        let ate = |bites: &[(PersonId, PersonId)], who: PersonId| {
+            let his: BTreeSet<PersonId> = (bites.iter())
+                .filter(|(eater, _)| *eater == who)
+                .map(|(_, whose)| *whose)
+                .collect();
+            his.into_iter().collect::<Vec<_>>()
+        };
+        let (_, _, head, kin, evs) = run(false, 1);
+        for pid in [head].iter().chain(&kin) {
+            assert_eq!(ate(&bites(&evs), *pid), [*pid], "seed {seed}: his own");
+        }
         // The day of the quake is over; then a month later.
         for days in [1, 40] {
-            let (e, quake, head, kin) = run(true, days);
-            let Some((_, kg)) = head else { continue };
-            assert!(kg > 0.0, "seed {seed}: the head keeps the larder");
-            let evs = e.god().events_of::<SimEvent>().expect("events");
-            for (pid, own) in kin {
-                assert_eq!(own, 0.0, "seed {seed}: {pid:?} after {days} days");
+            let (e, quake, head, kin, evs) = run(true, days);
+            let kg = |e: &Engine<MemStore>, p| {
+                let p = e.st.people.get(p).filter(|p| p.core.alive);
+                p.map(|p| p.econ.larder.kg())
+            };
+            let Some(stock) = kg(&e, head) else { continue };
+            let struck = evs
+                .iter()
+                .position(|ev| matches!(ev, SimEvent::Hazard { kind, .. } if kind == "event"));
+            let since = bites(&evs[struck.expect("the quake")..]);
+            // Nobody journals the bites of the days that nobody lived: then it is the larder that tells for how many it is kept.
+            if days > 1 {
+                let (alone, ..) = run(false, days);
+                let mouths = kin.len() as f64 + 1.0;
+                let one = kg(&alone, head).expect("the head lives");
+                assert!(
+                    stock > one * mouths / 2.0,
+                    "seed {seed}: {stock} kg for {mouths}, {one} for one"
+                );
+            }
+            for pid in kin {
+                assert_eq!(kg(&e, pid), Some(0.0), "seed {seed}: {pid:?}, {days} days");
                 if days == 1 {
                     // So short a time is lived day by day, and has no summary of its days.
-                    fed += 1;
+                    assert_eq!(ate(&since, pid), [head], "seed {seed}: {pid:?}");
+                    fed.0 += 1;
                     continue;
                 }
-                let since: Vec<(i64, u32)> = evs
+                let meals: Vec<(i64, u32)> = evs
                     .iter()
                     .filter_map(|ev| match ev {
                         SimEvent::Background {
@@ -99,18 +144,18 @@ pub(super) fn a_household_that_moves_together_inside_a_skip_shares_its_purse_fro
                         _ => None,
                     })
                     .collect();
-                assert_eq!(since.len() as i64, days, "seed {seed}: {pid:?} {since:?}");
+                assert_eq!(meals.len() as i64, days, "seed {seed}: {pid:?} {meals:?}");
                 assert!(
-                    since.iter().all(|(_, meals)| *meals > 0),
-                    "seed {seed}: {pid:?}, quake on day {quake}: {since:?}"
+                    meals.iter().all(|(_, meals)| *meals > 0),
+                    "seed {seed}: {pid:?}, quake on day {quake}: {meals:?}"
                 );
-                fed += 1;
+                fed.1 += 1;
             }
         }
     }
     assert!(
-        fed > 0,
-        "a head and a brother live through one of the quakes"
+        fed.0 > 0 && fed.1 > 0,
+        "a head and a brother live through the quake, and the month after it: {fed:?}"
     );
 }
 
@@ -580,14 +625,16 @@ pub(super) fn a_year_of_short_days_is_lived() {
 }
 
 /// DECISIONS 60: nobody is stepped during a skip, so at its end everybody stands where the hour has him: a worker of
-/// the day shift who was in the field when it began is at home at three in the night and at work at noon of a
-/// workday, and the attendance of that shift is not judged. A soldier and a prisoner stay where they are.
+/// the day shift who was in the field when it began is at home at three in the night and at work in the middle of the
+/// hours that are asked of him (`we_sim::lacks::set_day`: they may be over by noon), and the attendance of that shift is not judged. A soldier and a prisoner stay where they are.
 #[test]
 pub(super) fn after_a_skip_people_stand_where_the_hour_has_them() {
     use we_mind::person::work::on_shift;
     let mut seen = (0, 0);
-    // Two noons and a night.
-    for (seed, minute, days) in [(74, 180, 40), (74, 720, 40), (74, 720, 43)] {
+    // A night, and twice the middle of the longest hours of work that day has.
+    let mut busy = 0;
+    for (seed, night, days) in [(74, true, 40), (74, false, 40), (74, false, 43)] {
+        let minute = if night { 180 } else { busy };
         let mut e = bare(seed, 12);
         let site = e.info.home_site;
         let clock = e.st.sites.get(site).expect("home site").clock(e.st.epoch);
@@ -607,6 +654,12 @@ pub(super) fn after_a_skip_people_stand_where_the_hour_has_them() {
             "one long skip"
         );
         let evs = e.god().events_of::<SimEvent>().expect("events");
+        if night {
+            let hours = e.st.people.values();
+            let hours = hours.filter_map(|p| p.econ.job.as_ref()?.shift);
+            let long = hours.max_by_key(|h| h.len(1440)).expect("work");
+            busy = i64::from(long.start + long.len(1440) / 2);
+        }
         for pid in e.st.residents(site) {
             let p = e.st.people.get(pid).expect("resident");
             let free =

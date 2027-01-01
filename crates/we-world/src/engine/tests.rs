@@ -1122,8 +1122,41 @@ fn a_panic_inside_a_long_skip_is_not_fled_from_in_the_hours_before_it() {
     }
 }
 
-/// A world of penniless brothers of a rich head, each in a house of his own; the head comes first.
-fn penniless_brothers(seed: u64) -> (Engine<MemStore>, Vec<PersonId>) {
+/// The hearth warms the house that stands there: a kind half as heavy builds lower (`we_sim::home_goods::build_of`), and
+/// such a house has less wall to lose heat through.
+#[test]
+fn a_hearth_warms_the_house_that_its_people_built() {
+    let mut e = bare(74, 6);
+    let site = e.info.home_site;
+    let s = e.st.sites.get_mut(site).expect("home site");
+    s.hazard_site = Some(we_hazards::local::Site::flat(we_planet::Biome::Grassland));
+    let who = e.st.residents(site)[0];
+    let home = e.graphs[&site].home_of[&who];
+    let live = |e: &Engine<MemStore>| -> Vec<PersonId> {
+        let here = e.st.people.iter();
+        let here = here.filter(|(_, p)| p.core.alive && p.ext.home == Some(home));
+        here.map(|(id, _)| id).collect()
+    };
+    let of = |e: &Engine<MemStore>| {
+        let heat = we_sim::air::home_heat(&e.st, &e.or, site, home).expect("a hearth");
+        let house = we_sim::home_goods::build_of(&e.st, site, &live(e)).expect("a house");
+        (house.ceiling_m, heat.loss_w_k)
+    };
+    let usual = of(&e);
+    for pid in live(&e) {
+        let b = e.st.people.get_mut(pid).and_then(|p| p.body.as_mut());
+        b.expect("a body").profile.pop.mass_k = 0.5;
+    }
+    let small = of(&e);
+    assert!(
+        small.0 < usual.0 && small.1 < usual.1,
+        "{small:?} {usual:?}"
+    );
+}
+
+/// A world of penniless brothers of a rich head, each in a house of his own; the head comes first. Who is not `clothed` has
+/// not even a shirt.
+fn penniless_brothers(seed: u64, clothed: bool) -> (Engine<MemStore>, Vec<PersonId>) {
     use we_core::units::Money;
     use we_sim::Relation;
     let mut e = bare(seed, 6);
@@ -1132,7 +1165,11 @@ fn penniless_brothers(seed: u64) -> (Engine<MemStore>, Vec<PersonId>) {
     for pid in &people {
         let p = e.st.people.get_mut(*pid).expect("resident");
         // No money, and nothing in the larder either: the default purse has neither.
+        let clothes = std::mem::take(&mut p.econ.stock);
         p.econ = we_mind::Econ::default();
+        if clothed {
+            p.econ.stock = clothes;
+        }
         p.core.relation = Some(Relation::Brother);
         p.core.head = Some(head);
         // Only who has no address is given one.
