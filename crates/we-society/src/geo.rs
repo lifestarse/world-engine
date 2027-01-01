@@ -206,6 +206,7 @@ pub struct PolityGeo {
     pub padj: Vec<Vec<(u32, f64)>>,
     /// \[NEW\] The part of the way between two provinces (a < b) that lies on the sea; without a row there is land between
     /// them.
+    #[serde(with = "we_contracts::validate::pairs")]
     pub straits: BTreeMap<(u32, u32), f64>,
     pub roads: Vec<Road>,
     pub n_langs: u32,

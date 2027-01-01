@@ -24,7 +24,6 @@ we-society polity::tests::py_wars_end_with_a_record_every_war_is_ticked_and_wars
 we-society polity::tests::sold_grain_leaves_the_store | bbdfdc8 2026-12-31 | no state ever sold grain from its store
 we-society polity::tests::three_centuries_keep_the_invariants_and_things_happen | bbdfdc8 2026-12-31 | no WarDeclared: {StateFounded: 107, Epidemic: 357, RegimeChange: 37, Succession: 1022, SuccessionCrisis: 17, Secession: 20, Annexation: 20, HouseChange: 19}
 we-society polity::tests::trade_prices_react_to_famine_and_war_and_treasuries_are_capped | bbdfdc8 2026-12-31 | some grain moves
-we-society world::tests::save_load_round_trips_and_refuses_another_geo | bbdfdc8 2026-12-31 | assertion `left == right` failed left: None right: Some(Mismatch)
 we-world genesis::tests::species_and_households::a_world_of_a_small_species | not known; red on 2027-01-01 | genesis.hh.0.child.0: 10.141539193302892
 we-world::all determinism::the_yearly_rows_of_a_far_skip_are_in_time_order | bbdfdc8 2026-12-31 | the home country fights no war in 80 years
 we-world::all genesis_full::full_genesis_builds_a_home_in_a_country_and_is_deterministic | not known; red on 2027-01-01 | golden mismatch in crates/we-world/tests/golden/genesis.json (old -> new): after_30h: `"466726f1646b4e9c89ed38136fb06009"` -> `"4dc25ec7bbd97f0ce21079fc63748ebd"` genesis: `"7c7c242c76ebda56ed57ff1c836736de"` -> `"ea98599c73592dc3784afff8c0... #0c36590d

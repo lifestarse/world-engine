@@ -214,8 +214,9 @@ pub struct PolityWorld {
 
 /// Hash of a geography (save identity).
 pub fn geo_hash(g: &PolityGeo) -> Hash128 {
+    // A geography that cannot be written has no identity: all such would pass for one.
     let b = we_core::canon::to_canon_bytes(g)
-        .unwrap_or_else(|_| serde_json::to_vec(g).unwrap_or_default());
+        .unwrap_or_else(|e| unreachable!("a geography is plain data: {e}"));
     we_core::canon::hash128(&b)
 }
 
