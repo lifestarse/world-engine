@@ -187,6 +187,12 @@ fn refusal(h: &mut Home, cls: &ClassId, about: &[(Role, HKey)]) -> Option<Refuse
 }
 
 fn done(h: &mut Home, cls: &ClassId, about: &[(Role, HKey)]) -> FreeRun {
+    let frame = frame_of(h, cls, about);
+    h.e.act_through(h.c, h.who, &frame)
+}
+
+/// The act as a controller names it.
+fn frame_of(h: &mut Home, cls: &ClassId, about: &[(Role, HKey)]) -> Frame {
     let session = h.e.sessions.get_mut(&h.c).unwrap();
     let named = about.iter().map(|(role, key)| {
         let handle = Handle(session.handle(key.clone()));
@@ -196,14 +202,13 @@ fn done(h: &mut Home, cls: &ClassId, about: &[(Role, HKey)]) -> FreeRun {
         };
         (*role, target)
     });
-    let frame = Frame {
+    Frame {
         class: cls.clone(),
         roles: named.collect(),
         amount: None,
         topic: None,
         due_days: None,
-    };
-    h.e.act_through(h.c, h.who, &frame)
+    }
 }
 
 /// Who is unconscious does nothing: no act there is, about nothing, another person, a thing or food, also laid into the store of his

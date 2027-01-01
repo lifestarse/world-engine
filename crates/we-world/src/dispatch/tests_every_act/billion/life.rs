@@ -2,7 +2,7 @@
 //! through the door a controller has. After every act the books of the world are looked over, and now and then it is saved and opened.
 use super::borders::*;
 use super::*;
-use we_contracts::control::{Choice, Intent, Observation};
+use we_contracts::control::Observation;
 use we_invariants::below_zero;
 use we_invariants::known::unknown;
 use we_invariants::Ledger;
@@ -32,20 +32,20 @@ impl Draw {
 struct Deed {
     cls: ClassId,
     about: Vec<(Role, EntityRef)>,
-    keys: Vec<HKey>,
+    asked: Asked,
     words: String,
 }
 
 /// The books of the world as it is. What was amiss when the life began (things laid down by the test) is no fault of his acts.
 #[derive(Default)]
-struct Books {
+pub(super) struct Books {
     matter: Option<Ledger>,
     known: BTreeSet<String>,
 }
 
 impl Books {
     /// What is amiss now and was not before: the code and the words of each.
-    fn look(&mut self, e: &World) -> Vec<(&'static str, String)> {
+    pub(super) fn look(&mut self, e: &World) -> Vec<(&'static str, String)> {
         let st = e.god().state();
         let state = match we_core::canon::to_value(st) {
             Ok(state) => state,
@@ -168,7 +168,7 @@ fn choose(b: &mut Bench, obs: &Observation, r: &mut Draw) -> Option<Deed> {
                 cls: cls.clone(),
                 words: words.collect::<Vec<_>>().join(", "),
                 about: about.iter().map(|(role, (r, _))| (*role, *r)).collect(),
-                keys: about.iter().map(|(_, (_, k))| k.clone()).collect(),
+                asked,
             });
         }
     }
@@ -256,17 +256,12 @@ pub(super) fn live(
     }
 }
 
-/// The things a row of the log uses up.
-fn used_up(row: &we_sim::SimEvent) -> Vec<ItemId> {
-    use we_contracts::effect::Effect;
-    let we_sim::SimEvent::Applied { effect, .. } = row else {
-        return Vec::new();
-    };
-    match effect.as_ref() {
-        Effect::ConsumeItem { item, .. } => vec![*item],
-        Effect::ItemMade { spec, .. } => spec.from.clone(),
-        _ => Vec::new(),
-    }
+/// The things that are matter in a lump and nothing of the catalogue.
+fn weighed(st: &we_sim::WorldState) -> BTreeSet<ItemId> {
+    let all = st.items.iter();
+    all.filter(|i| i.lump.is_some() && gear::spec(i.spec.as_str()).is_none())
+        .map(|i| i.id)
+        .collect()
 }
 
 fn go_through(
@@ -287,7 +282,7 @@ fn go_through(
     let mut books = Books::default();
     books.look(&b.h.e);
     let st = b.h.e.god().state();
-    let (first, had) = (living(st), things(st));
+    let (first, had, was_weighed) = (living(st), things(st), weighed(st));
     let (owned, begun) = (money_and_goods(st), sim_rows(&b.h.e).len());
     let c = b.h.c;
     let mut done = 0;
@@ -335,6 +330,7 @@ fn go_through(
             }
         }
         done += 1;
+        let stood = b.stands();
         let pause = Span::minutes(1 + r.below(90) as i64);
         if let Err(why) = b.h.e.run_until_decision(pause) {
             fault(
@@ -345,10 +341,13 @@ fn go_through(
             break;
         }
         let other = ActorId::Person(b.h.other);
-        let other_named = deed.keys.contains(&HKey::Actor(other));
+        let other_named = deed.asked.people.contains(&other);
         let results = b.h.e.sessions.get(&c).map(|s| s.inbox.results.clone());
-        for why in results.iter().flatten().filter_map(|x| x.refusal) {
-            if !lost_to_another(&deed.cls, other_named, why) {
+        for x in results.iter().flatten() {
+            let Some(why) = x.refusal else { continue };
+            if !lost_to_another(&deed.cls, other_named, why)
+                && !b.stopped_by_the_world(&deed.asked, &stood, x)
+            {
                 fault(cls, format!("refused: {}", code_of(why)), words.clone());
             }
         }
@@ -377,19 +376,18 @@ fn go_through(
     let rows = &rows[begun..];
     let mut flows = outside_flows(rows);
     flows.extend(net_of_outside(&owned, &money_and_goods(st)));
-    // A thing is gone when an act of the log used it up.
+    // A thing is gone when an act of the log used it up. What has a weight of its own and is no good of the catalogue (food out of a
+    // store, peelings, spilt broth) comes of other matter and goes into it without a row: there the book of matter has every grain.
     let used: BTreeSet<ItemId> = rows.iter().flat_map(|(_, row)| used_up(row)).collect();
-    let had = had
-        .into_iter()
-        .filter(|(id, _)| !used.contains(id))
-        .collect();
-    flows.extend(changed_things(&had, &things(st), made_things(rows)));
-    // Food and stuff pass from a store into a hand and back: there they are weight, and the book of matter has every grain.
+    let (mut old, mut new) = (had.clone(), things(st));
+    old.retain(|id, _| !used.contains(id) && (new.contains_key(id) || !was_weighed.contains(id)));
+    let is_weighed = weighed(st);
+    new.retain(|id, _| had.contains_key(id) || !is_weighed.contains(id));
+    flows.extend(changed_things(&old, &new, made_things(rows)));
     // A good of the catalogue that is laid down or picked up goes over to the world or comes back; the thing itself is told of above.
     flows.retain(|f| {
-        let name = |kind: &str| f.strip_prefix(kind)?.split(':').next();
-        let stuff = name("thing ").is_some_and(|name| makeup::of(name).is_some());
-        !(stuff || name("good ").is_some_and(|name| gear::spec(name).is_some()))
+        let name = f.strip_prefix("good ").and_then(|f| f.split(':').next());
+        name.is_none_or(|name| gear::spec(name).is_none())
     });
     for flow in unknown(&flows) {
         fault(

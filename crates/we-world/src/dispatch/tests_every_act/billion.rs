@@ -14,6 +14,7 @@ use super::millions::{condition, mixed, native, PEOPLES};
 use super::*;
 use std::cell::{Cell, RefCell};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use we_contracts::control::{Choice, Intent, OutcomeView};
 use we_contracts::effect::{FoodAt, Party};
 use we_contracts::env::PlacePhysics;
 use we_contracts::items::Item;
@@ -22,7 +23,7 @@ use we_contracts::larder::Lot;
 use we_contracts::lump::Lump;
 use we_contracts::makeup;
 use we_contracts::scales::{ItemKind, ItemSize, ItemState, PlaceSlot};
-use we_core::id::PlaceId;
+use we_core::id::{EventSeq, PlaceId};
 use we_core::time::{Instant, Span};
 use we_sim::gear;
 use we_sim::oracles::{Fate, MatterOracle, RoomAir, WeatherSample};
@@ -403,6 +404,14 @@ struct Bench {
     hours: Option<[Instant; 2]>,
 }
 
+/// What an act at work hangs on (`Bench::stands`), and the last row of the log then.
+struct Stands {
+    flames: [bool; 2],
+    light: bool,
+    awake: bool,
+    row: EventSeq,
+}
+
 /// What the judge is asked about.
 struct Asked {
     people: Vec<ActorId>,
@@ -631,6 +640,58 @@ impl Bench {
         });
     }
 
+    /// What an act at work hangs on besides what it is about, as it is now: looked up in the world itself and not asked of the judge.
+    /// A flame and a burning thing where he is, light enough for his eyes, and that he is awake.
+    fn stands(&self) -> Stands {
+        let (e, who) = (&self.h.e, self.h.who);
+        let here = we_sim::agents::where_at(&e.st, who, e.st.now);
+        let fire = here.and_then(|here| we_sim::fires::fire_at(&e.st, here));
+        let beside = here.into_iter().flat_map(|here| e.st.items.at_place(here));
+        let mut near = beside.chain(e.st.items.on(ActorId::Person(who)));
+        let body = e.st.people.get(who).and_then(|p| p.body.as_ref());
+        Stands {
+            flames: [
+                fire.is_some_and(|f| f.lit()),
+                near.any(|i| i.state == ItemState::Lit),
+            ],
+            light: e.light_enough(who, e.act_lux(who)),
+            awake: body.is_some_and(|b| b.vit.conscious() && !b.asleep()),
+            row: e.head(),
+        }
+    }
+
+    /// Whether it was the world that broke off an act he had begun, when all stood as it `stood`: what it was about is no more, by the
+    /// hand of another or because he died, or the very thing it is said to lack was there and is gone. Whatever else an act is
+    /// broken off for he could have known before. An act uses a thing up when it begins or when it is done: what is used up in
+    /// between another took.
+    fn stopped_by_the_world(&self, asked: &Asked, stood: &Stands, told: &OutcomeView) -> bool {
+        if told.feel != Feel::Stopped {
+            return false;
+        }
+        let (e, now) = (&self.h.e, self.stands());
+        let dead = |a: &ActorId| {
+            let p = a.person().and_then(|p| e.st.people.get(p));
+            p.is_some_and(|p| !p.core.alive)
+        };
+        let gone = |i: &&ItemId| e.st.items.get(**i).is_none();
+        if asked.people.iter().any(dead) {
+            return true;
+        }
+        if let Some(thing) = asked.things.iter().find(gone) {
+            let rows = e.god().events(EventSeq(stood.row.0 + 1), now.row).unwrap();
+            let mut rows = rows.iter().filter_map(|(_, ev)| ev.decode().unwrap());
+            return rows.any(|row| used_up(&row).contains(thing));
+        }
+        match told.refusal {
+            Some(RefuseReason::PlaceNoFire) => {
+                (stood.flames.iter().zip(now.flames)).any(|(was, is)| *was && !is)
+            }
+            Some(RefuseReason::PlaceDark) => stood.light && !now.light,
+            Some(RefuseReason::BodyDown) => stood.awake && !now.awake,
+            _ => false,
+        }
+    }
+
     fn judge_of<'a>(
         &mut self,
         asked: &Asked,
@@ -652,6 +713,19 @@ impl Bench {
             let may = e.judge_free(who, &look, &asked.frame(cls));
             each(n, cls, may.map(|m| m.seconds()));
         }
+    }
+}
+
+/// The things a row of the log uses up.
+fn used_up(row: &we_sim::SimEvent) -> Vec<ItemId> {
+    use we_contracts::effect::Effect;
+    let we_sim::SimEvent::Applied { effect, .. } = row else {
+        return Vec::new();
+    };
+    match effect.as_ref() {
+        Effect::ConsumeItem { item, .. } => vec![*item],
+        Effect::ItemMade { spec, .. } => spec.from.clone(),
+        _ => Vec::new(),
     }
 }
 
@@ -1123,4 +1197,98 @@ fn a_block_of_the_billion_is_worked_out_by_its_number() {
         assert_eq!(found.cases, 2 * classes as u64);
         assert!(found.steps > 0);
     }
+}
+
+/// What the judge let him begin goes on to its end, unless the world breaks it off: every act that takes more than a minute, by the
+/// fire of the place, beside a burning thing that he does not name and about such a thing; and all that can be done with food. What
+/// comes of it, peelings too, comes of other matter.
+#[test]
+fn an_act_that_was_let_begin_is_broken_off_by_the_world_alone() {
+    let mut b = Bench::new(0, 0);
+    let no = |name: &str| names().iter().position(|n| *n == name).unwrap();
+    let thing = |name: &str, at: &str, state: ItemState| What::Thing {
+        name: no(name),
+        at: AT.iter().position(|a| *a == at).unwrap(),
+        state: STATES_OF_A_THING.iter().position(|s| *s == state).unwrap(),
+    };
+    let burning = |name: &str| thing(name, "beside", ItemState::Lit);
+    let turnip = thing("turnip", "hand", ItemState::Whole);
+    let (mut ended, mut cut, mut wrong) = (0, 0, Vec::new());
+    let second = |name: &str| Second::Thing(0, no(name));
+    // The last is what he names: the first thing, the second or nothing.
+    for (place, fire, what, second, about) in [
+        ("home", false, burning("torch"), Second::None, Some(0)),
+        ("home", true, burning("plank"), Second::None, Some(0)),
+        ("field", true, burning("knife"), Second::None, None),
+        ("home", true, turnip, second("knife"), Some(0)),
+        ("home", false, burning("plank"), second("turnip"), Some(1)),
+    ] {
+        let s = State {
+            home: 0,
+            ground: 0,
+            body: 0,
+            light: 0,
+            weather: 0,
+            fire,
+            place: PLACES.iter().position(|p| *p == place).unwrap(),
+            what,
+            second,
+        };
+        let ask = |b: &mut Bench| {
+            let mut asked = b.set(&s);
+            let named = about.map(|n| asked.things[n]);
+            asked.things = named.into_iter().collect();
+            let patient = |id: ItemId| (Role::Patient, TargetRef::Item(id));
+            asked.roles = named.map(patient).into_iter().collect();
+            asked
+        };
+        let asked = ask(&mut b);
+        let mut long = Vec::new();
+        b.judge(&asked, 0, b.classes.len(), |_, cls, may| {
+            let food = second != Second::None && cls.as_str().starts_with("food.");
+            if may.is_ok_and(|s| food || s > 60.0) {
+                long.push(cls.clone());
+            }
+        });
+        for cls in long {
+            let asked = ask(&mut b);
+            let (c, frame) = (b.h.c, frame_of(&mut b.h, &cls, &asked.keys()));
+            let mut books = life::Books::default();
+            books.look(&b.h.e);
+            let had = borders::things(&b.h.e.st);
+            let intent = Intent {
+                choice: Choice::Free(frame),
+                ..Intent::wait()
+            };
+            assert_eq!(b.h.e.submit(c, intent).unwrap(), []);
+            let stood = b.stands();
+            b.h.e.run_until_decision(Span::hours(1)).unwrap();
+            let mut amiss = Vec::new();
+            for x in b.h.e.sessions[&c].inbox.results.clone() {
+                let Some(why) = x.refusal else {
+                    ended += usize::from(x.feel != Feel::Stopped);
+                    continue;
+                };
+                if !lost_to_another(&cls, false, why) && !b.stopped_by_the_world(&asked, &stood, &x)
+                {
+                    amiss.push(code_of(why));
+                }
+            }
+            let books = books.look(&b.h.e).into_iter();
+            amiss.extend(books.map(|(code, said)| format!("{code}: {said}")));
+            let is = borders::things(&b.h.e.st);
+            cut += is
+                .iter()
+                .filter(|(id, n)| *n == "peelings" && !had.contains_key(id))
+                .count();
+            wrong.extend(
+                amiss
+                    .iter()
+                    .map(|a| format!("{}: {a} ({})", cls.as_str(), s.words())),
+            );
+        }
+    }
+    assert!(ended > 100, "{ended} came to their end");
+    assert!(cut > 0, "nobody peeled anything");
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
 }
