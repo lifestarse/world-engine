@@ -771,7 +771,7 @@ impl World {
     fn change(&mut self, touched: &BTreeSet<String>) -> Result<Change> {
         // The binding is copied here only if a copy of this world shares it.
         let binding = Arc::make_mut(&mut self.binding);
-        binding.change(&self.book, &mut self.places, &mut self.stores, touched)
+        binding.change_or_take(&self.book, &mut self.places, &mut self.stores, touched)
     }
 
     /// Binds all laws from nothing, for a world that is opened. Memory goes over by key: that of the binding before, else `remembered`. The binding before

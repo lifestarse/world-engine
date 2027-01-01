@@ -16,6 +16,7 @@
 //! | `sites` | what comes of each law at each place by itself |
 //! | `judge` | which of them act, sleep or are refused |
 //! | `lists` | what is known beside the laws; back to an earlier moment |
+//! | `molds` | what came of the laws for a thing alone in its world, for the next one of its sort |
 //! | `compare` | in what two bindings differ |
 //! | [`build`], `acts`, `conditions`, `push`, `draft` | one law at one place becomes code |
 //! | [`islands`], [`ways`], [`scope`] | who is stepped together, who hears whom, what a name means |
@@ -29,6 +30,7 @@ mod draft;
 pub mod islands;
 mod judge;
 mod lists;
+mod molds;
 mod push;
 pub mod scope;
 mod sites;
@@ -41,6 +43,7 @@ pub use bound::{
     Site, Spin, What,
 };
 pub use lists::Marks;
+pub use molds::Molds;
 
 use super::kept::{Kept, List, Undo};
 use super::place::Places;
@@ -143,11 +146,23 @@ impl Binding {
         stores: &mut Stores,
         touched: &BTreeSet<String>,
     ) -> Result<Change> {
+        self.change_by(book, places, stores, touched, None)
+    }
+
+    /// [`Binding::change`]. `like`: what came of the laws for a thing of the same sort, which is not worked out again.
+    fn change_by(
+        &mut self,
+        book: &Book,
+        places: &mut Places,
+        stores: &mut Stores,
+        touched: &BTreeSet<String>,
+        like: Option<&molds::Like>,
+    ) -> Result<Change> {
         let mut change = Change::default();
         let mut nodes = touched.clone();
         nodes.extend(self.note_links(places));
         nodes.retain(|n| places.nodes.contains_key(n));
-        let judged = self.rounds(book, places, stores, &mut nodes, &mut change.ears)?;
+        let judged = self.rounds(book, places, stores, &mut nodes, &mut change.ears, like)?;
 
         let verdict = self.judge(book, &judged)?;
         let mut news = self.settle_sleep(book, verdict, &mut change.gaps);

@@ -1195,6 +1195,11 @@ mod tests {
 
     /// The shipped laws of matter, and the thing `lump`.
     fn shipped() -> (Arc<Book>, Thing) {
+        let (book, mut things) = shipped_things();
+        (book, things.remove(LUMP).unwrap())
+    }
+
+    fn shipped_things() -> (Arc<Book>, BTreeMap<String, Thing>) {
         let mut files = we_laws::Sources::default();
         for (name, text) in [
             ("library.json", include_str!("../../../laws/library.json")),
@@ -1205,19 +1210,126 @@ mod tests {
         }
         let checked = we_laws::check(&files, false);
         assert!(checked.ok(), "{:?}", checked.first_fault());
-        let lump = checked.things[LUMP].clone();
-        (Arc::new(checked.book.unwrap()), lump)
+        (Arc::new(checked.book.unwrap()), checked.things)
     }
 
     fn air(kelvin: f64, damp: f64) -> Around {
+        air_at(kelvin, damp, 9.80665, 1.01325)
+    }
+
+    fn air_at(kelvin: f64, damp: f64, gravity_ms2: f64, pressure_bar: f64) -> Around {
         let place = PlacePhysics {
-            gravity_ms2: 9.80665,
-            pressure_bar: 1.01325,
-            o2_bar: 0.2122,
+            gravity_ms2,
+            pressure_bar,
+            o2_bar: 0.2122 / 1.01325 * pressure_bar,
             r_dry: 287.05,
             cp_j_kg_k: 1005.0,
         };
         air_around(kelvin, damp * full_kpa(kelvin), 0.1, &place, true)
+    }
+
+    /// The book, but it knows nothing of what was laid under it.
+    fn anew(book: &Arc<Book>) -> Arc<Book> {
+        Arc::new((**book).clone())
+    }
+
+    /// What lay there before makes no difference, whatever it was: every make-up and every kind alone, of two sizes, in air and without any, under another
+    /// weight, burning and not.
+    #[test]
+    fn a_piece_is_bound_the_same_whatever_was_laid_down_before() {
+        let (book, thing) = shipped();
+        let start = Instant::at_minute(0);
+        let places = [
+            air(287.15, 0.8),
+            air_at(265.15, 0.3, 3.7, 0.4),
+            air_at(330.0, 0.1, 24.8, 3.0),
+            air_at(250.0, 0.0, 1.6, 0.0),
+        ];
+        let specs = we_contracts::makeup::data().specs.keys();
+        let mut lumps: Vec<Lump> = specs
+            .filter_map(|s| Lump::of_spec(s, 0.7, Some(290.0), start))
+            .collect();
+        assert!(lumps.len() > 20, "{}", lumps.len());
+        let like = lumps[0].clone();
+        for kind in book.kinds.keys() {
+            let stuff = Stuff::from([(kind.clone(), Grain::from_kg(0.3).unwrap())]);
+            lumps.push(Lump {
+                stuff,
+                ..like.clone()
+            });
+        }
+        let mut laid = 0;
+        // From the second round on the book knows every one of them.
+        for (round, part) in [(0, 1.0), (1, 0.5), (2, 1.0)] {
+            for (i, lump) in lumps.iter().enumerate() {
+                let mut lump = lump.clone();
+                lump.shape.size_m *= part;
+                lump.shape.skin_m2 *= part * part;
+                let burns = (i + round) % 2 == 0 && lump.dry_kg() > 0.0;
+                lump.alight = if burns { 0.5 } else { 0.0 };
+                let around = &places[(i + round) % places.len()];
+                let known = Laid::new(&book, &thing, &lump, around, burns);
+                let new = Laid::new(&anew(&book), &thing, &lump, around, burns);
+                let (Ok(mut known), Ok(mut new)) = (known, new) else {
+                    panic!("{:?} cannot be laid down", lump.stuff);
+                };
+                known.world.check_kept().unwrap();
+                assert_eq!(known.world.save(), new.world.save(), "{:?}", lump.stuff);
+                for w in [&mut known.world, &mut new.world] {
+                    w.run_to(600_000).unwrap();
+                }
+                assert_eq!(known.world.save(), new.world.save(), "{:?}", lump.stuff);
+                laid += 1;
+            }
+        }
+        assert_eq!(laid, 3 * lumps.len());
+    }
+
+    /// A piece that burns down or melts has another size at every mark, and so has a fire in which several lie.
+    #[test]
+    fn what_burns_down_or_melts_goes_on_the_same_whatever_was_laid_down_before() {
+        let (book, things) = shipped_things();
+        let (thing, fire) = (&things[LUMP], &things["fire"]);
+        let start = Instant::at_minute(0);
+        let at = |i: i64| start + Span(i * 300_000);
+        let mut wood = Lump::of_spec("firewood", 2.0, Some(600.0), start).unwrap();
+        wood.alight = 1.0;
+        // So large that not all of its skin is in the fire.
+        let ice = Lump::of_spec("water", 20.0, Some(260.0), start).unwrap();
+        let (mut space, mut lie) = (None, vec![wood.clone(), ice.clone()]);
+        let (mut pieces, mut sizes) = ([wood, ice], Vec::new());
+        for i in 0..24 {
+            let cell = [Cell {
+                until: at(i + 1),
+                around: air(if i < 12 { 288.15 } else { 320.0 }, 0.5),
+            }];
+            let [known, new] = [Arc::clone(&book), anew(&book)].map(|book| {
+                let h = fire::Hearth::of_stack(lie[0].kg());
+                let space = space.clone();
+                fire::burn_through(&book, fire, &h, space, &lie, at(i), &cell, fire::TENDED)
+                    .unwrap()
+            });
+            assert_eq!(known, new, "the fire after {i}");
+            sizes.extend(known.pieces.iter().map(|p| p.shape.skin_m2.to_bits()));
+            (space, lie) = (known.space, known.pieces);
+            for piece in &mut pieces {
+                let burns = glows(piece);
+                let known = run_once(&book, thing, piece, at(i), &cell, burns).unwrap();
+                let new = run_once(&anew(&book), thing, piece, at(i), &cell, burns).unwrap();
+                assert_eq!(known, new, "after {i}");
+                *piece = known.0;
+                // What melted runs off.
+                let water = Grain::from_kg(0.97 * piece.water_kg());
+                piece.shape = burnt_down(&piece.shape, 1.0, 0.97);
+                if let Some(w) = water.filter(|_| !burns) {
+                    piece.stuff.insert("water".into(), w);
+                }
+                sizes.push(piece.shape.skin_m2.to_bits());
+            }
+        }
+        sizes.sort_unstable();
+        sizes.dedup();
+        assert!(sizes.len() > 40, "{}", sizes.len());
     }
 
     /// While a block of ice freezes or melts, a film of water of 1e-7 kg on it is in balance. The solver once went through that by steps of 60 ms.

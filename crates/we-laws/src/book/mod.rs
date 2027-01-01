@@ -46,6 +46,8 @@ pub struct Book {
     pub hash: Hash128,
     /// Found out as the laws are bound.
     pub meanings: scope::Meanings,
+    /// What came of the laws for things that stood alone in their world.
+    pub molds: crate::run::bind::Molds,
 }
 
 /// An expression as it stands in a row: a text, or a plain number.

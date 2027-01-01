@@ -191,6 +191,22 @@ impl Gauge {
         }
     }
 
+    /// The warmth that it reads, if it reads one.
+    pub(super) fn warmth(&mut self) -> Option<&mut Warmth> {
+        match self {
+            Gauge::Capacity(w) | Gauge::Heat(w) | Gauge::Temperature(w) => Some(w),
+            Gauge::OfRoom(gauge) => gauge.warmth(),
+            Gauge::Level(_)
+            | Gauge::Amount(_)
+            | Gauge::Mass(_)
+            | Gauge::Moles(_)
+            | Gauge::Told(_)
+            | Gauge::Left(_)
+            | Gauge::Age { .. }
+            | Gauge::Phase { .. } => None,
+        }
+    }
+
     /// The stores it reads.
     pub fn stores(&self) -> Vec<SlotId> {
         match self {

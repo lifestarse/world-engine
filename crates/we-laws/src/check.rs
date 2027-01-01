@@ -74,6 +74,7 @@ pub fn check(sources: &Sources, examples: bool) -> Checked {
         laws,
         hash,
         meanings: Default::default(),
+        molds: Default::default(),
     };
     desk.verify(&book);
 

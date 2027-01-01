@@ -6,7 +6,7 @@ use super::super::{Ms, MAX_MS};
 use super::acts::{act, reactants};
 use super::conditions::{gate, ifs};
 use super::draft::Draft;
-use super::scope::{Gauges, PlaceScope, Want};
+use super::scope::{Gauges, Number, PlaceScope, Want};
 use super::{Asleep, Bound, Flow, Gate, Leaf, Pulse, Site, What};
 use crate::book::{Book, Law, Timing};
 use crate::error::{LawsError, Result};
@@ -90,8 +90,8 @@ pub fn sites<'a>(
     out
 }
 
-/// Binds one law at one place. `seen` gets the nodes beyond the ends of the place on which the answer hangs ([`PlaceScope::seen`]), also where the law
-/// sleeps or is refused.
+/// Binds one law at one place. `seen` gets the nodes beyond the ends of the place on which the answer hangs ([`PlaceScope::seen`]) and `numbers` the numbers
+/// of nodes and links ([`PlaceScope::numbers`]), also where the law sleeps or is refused.
 ///
 /// **Flows**, in the order of `do`:
 /// * energy: one pair. Ends: a letter is the heat of the node; `a.store` an energy or a field of it (a field that is not there yet is
@@ -127,6 +127,7 @@ pub fn law(
     law: &Law,
     site: &Site,
     seen: &mut BTreeSet<String>,
+    numbers: &mut BTreeSet<Number>,
 ) -> Result<Built> {
     let id = site.reaction.as_ref();
     let reaction = id.and_then(|r| book.reactions.get(r));
@@ -136,6 +137,7 @@ pub fn law(
             .map_err(|e| e.at(&law.id))?;
         let made = draft(&mut scope).map_err(|e| asleep_or(&mut scope, e));
         seen.append(&mut scope.seen);
+        numbers.append(&mut scope.numbers);
         match made {
             Ok(plan) => plan,
             Err(answer) => return answer.map_err(|e| e.at(&law.id)),

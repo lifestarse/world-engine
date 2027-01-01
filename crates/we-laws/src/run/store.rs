@@ -181,6 +181,10 @@ impl Stores {
     pub fn row(&self, s: SlotId) -> Option<&StoreRow> {
         self.rows.get(usize::try_from(s.0).ok()?)
     }
+    /// All rows, by [`SlotId`].
+    pub fn rows(&self) -> &[StoreRow] {
+        &self.rows
+    }
     pub fn len(&self) -> usize {
         self.rows.len()
     }

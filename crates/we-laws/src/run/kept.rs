@@ -43,6 +43,16 @@ impl<K: Ord + Clone, V> Kept<K, V> {
         }
     }
 
+    /// Writes every entry of another map into this one.
+    pub fn take_over(&mut self, from: &Kept<K, V>)
+    where
+        V: Clone,
+    {
+        for (key, value) in from {
+            self.insert(key.clone(), value.clone());
+        }
+    }
+
     /// Gives whether something stood there.
     pub fn remove(&mut self, key: &K) -> bool {
         match self.now.remove_entry(key) {
@@ -153,6 +163,18 @@ impl<T> List<T> {
     pub fn push(&mut self, value: T) {
         self.old.push(Was::Added(self.now.len()));
         self.now.push(value);
+    }
+
+    /// Puts all of another list behind what is here; `how` is done to each on the way.
+    pub fn take_over(&mut self, from: &List<T>, how: impl Fn(&mut T))
+    where
+        T: Clone,
+    {
+        for value in from.iter() {
+            let mut value = value.clone();
+            how(&mut value);
+            self.push(value);
+        }
     }
 
     /// Puts one in before the place `at`; behind the last one if there are not so many.

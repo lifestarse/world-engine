@@ -134,6 +134,7 @@ fn book() -> &'static Book {
             laws: BTreeMap::new(),
             hash: Hash128([0; 16]),
             meanings: Default::default(),
+            molds: Default::default(),
         };
         for l in rows(&v, "laws") {
             let l = read(&book, l).unwrap();

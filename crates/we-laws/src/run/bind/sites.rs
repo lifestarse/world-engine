@@ -3,7 +3,8 @@ use super::super::place::{Link, Node, Places};
 use super::super::store::Stores;
 use super::build::{self, Built, Way};
 use super::lists::At;
-use super::scope::Want;
+use super::molds::Like;
+use super::scope::{Number, Want};
 use super::{Asleep, Binding, Bound, Site};
 use crate::book::{Book, Law};
 use crate::error::{LawsError, Result};
@@ -34,6 +35,8 @@ pub(super) struct Raw {
     pub(super) found: Found,
     /// The nodes that were looked at, without the ends of the site.
     pub(super) seen: BTreeSet<String>,
+    /// The numbers on which it hangs.
+    pub(super) numbers: BTreeSet<Number>,
 }
 
 impl Raw {
@@ -65,7 +68,7 @@ impl Binding {
     }
 
     /// Builds the laws near the touched nodes, and makes the stores that they want, until they want none. Gives the places at which something came
-    /// out differently. Nodes with new stores come to `touched`.
+    /// out differently. Nodes with new stores come to `touched`. What `like` knows is not built.
     pub(super) fn rounds(
         &mut self,
         book: &Book,
@@ -73,6 +76,7 @@ impl Binding {
         stores: &mut Stores,
         touched: &mut BTreeSet<String>,
         ears: &mut BTreeSet<(String, String)>,
+        like: Option<&Like>,
     ) -> Result<BTreeSet<String>> {
         let mut judged = BTreeSet::new();
         let mut nodes = self.widened(places, touched);
@@ -86,7 +90,15 @@ impl Binding {
                 let Some(law) = book.laws.get(&turn.0) else {
                     continue;
                 };
-                let mut seen = BTreeSet::new();
+                let place = site.place(law);
+                let at = (place.clone(), law.id.clone(), site.reaction.clone());
+                if let Some(raw) = like.and_then(|l| l.raw(&at)) {
+                    if self.keep(at, raw.clone()) {
+                        judged.insert(place);
+                    }
+                    continue;
+                }
+                let (mut seen, mut numbers) = (BTreeSet::new(), BTreeSet::new());
                 let built = build::law(
                     book,
                     places,
@@ -95,6 +107,7 @@ impl Binding {
                     law,
                     &site,
                     &mut seen,
+                    &mut numbers,
                 );
                 let found = match built {
                     Ok(Built::Awake { bound, ways }) => Found::Awake {
@@ -109,9 +122,13 @@ impl Binding {
                     }
                     Err(e) => Found::Refused(e),
                 };
-                let place = site.place(law);
-                let at = (place.clone(), law.id.clone(), site.reaction.clone());
-                if self.keep(at, Raw { site, found, seen }) {
+                let raw = Raw {
+                    site,
+                    found,
+                    seen,
+                    numbers,
+                };
+                if self.keep(at, raw) {
                     judged.insert(place);
                 }
             }
@@ -120,22 +137,14 @@ impl Binding {
             }
             nodes.clear();
             for want in wants {
-                let node = match want {
-                    Want::Kind { node, kind } => {
-                        places.stuff(book, stores, &node, &kind)?;
-                        node
-                    }
-                    Want::Field { node, field } => {
-                        places.field(book, stores, &node, &field)?;
-                        node
-                    }
+                want.open(book, places, stores)?;
+                nodes.insert(match want {
+                    Want::Kind { node, .. } | Want::Field { node, .. } => node,
                     Want::Ear { node, carrier } => {
-                        places.ear(book, stores, &node, &carrier)?;
                         ears.insert((node.clone(), carrier));
                         node
                     }
-                };
-                nodes.insert(node);
+                });
             }
             touched.extend(nodes.iter().cloned());
         }

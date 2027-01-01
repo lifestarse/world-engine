@@ -25,6 +25,9 @@ use std::rc::Rc;
 /// The stores of what was told of the room of a node, by kind.
 type Told = Option<Rc<BTreeMap<String, SlotId>>>;
 
+/// A number of a thing (`par`): the node or link, and the word.
+pub(super) type Number = (String, String);
+
 /// A store that must be made before a law can be bound.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Want {
@@ -41,6 +44,17 @@ pub enum Want {
         node: String,
         carrier: String,
     },
+}
+
+impl Want {
+    /// Makes the store, with nothing in it.
+    pub(super) fn open(&self, book: &Book, places: &mut Places, stores: &mut Stores) -> Result<()> {
+        match self {
+            Want::Kind { node, kind } => places.stuff(book, stores, node, kind).map(drop),
+            Want::Field { node, field } => places.field(book, stores, node, field).map(drop),
+            Want::Ear { node, carrier } => places.ear(book, stores, node, carrier),
+        }
+    }
 }
 
 /// The gauges of a binding, shared by its laws. The same word of the same node is the same gauge as long as it reads the same: a node with one store more
@@ -120,6 +134,24 @@ impl Gauges {
         self.named.insert((name, n), ());
         self.loose.insert(n);
         Ok(n)
+    }
+
+    /// Did a number never mean anything here?
+    pub(super) fn is_untouched(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// Writes all of others into these, in which there is nothing, each under its number, and nobody holds them yet; `warm` is done to every warmth on
+    /// the way.
+    pub(super) fn take_over(&mut self, from: &Gauges, warm: impl Fn(&mut Warmth)) {
+        self.rows.take_over(&from.rows, |row| {
+            if let Some(w) = row.as_mut().and_then(|(_, gauge)| gauge.warmth()) {
+                warm(w);
+            }
+        });
+        self.named.take_over(&from.named);
+        self.free.take_over(&from.free);
+        self.loose.extend(from.held.keys());
     }
 
     /// None: nothing has this number now.
@@ -232,6 +264,8 @@ pub struct PlaceScope<'a> {
     /// The nodes that were looked at: named by a reference (also if no such node is there), or a neighbour of a `sum`. The ends of the place may be
     /// missing in it.
     pub(super) seen: BTreeSet<String>,
+    /// The numbers of nodes and links that went into the code as constants, or were asked for how much they are.
+    pub(super) numbers: BTreeSet<Number>,
     /// What [`host::told_stuff`] said of each node that was asked about. No store comes while a law is worked out.
     told: BTreeMap<&'a str, Told>,
     /// The names of the law without a place.
@@ -279,6 +313,7 @@ impl<'a> PlaceScope<'a> {
             lacks: Vec::new(),
             wants: Vec::new(),
             seen: BTreeSet::new(),
+            numbers: BTreeSet::new(),
             told: BTreeMap::new(),
             table: LawScope::kept(book, law, reaction)?,
             neighbour: None,
@@ -623,6 +658,7 @@ impl<'a> PlaceScope<'a> {
             return self.gauge(letter, spot, what, Gauge::Level(*s));
         }
         if let Some(x) = spot.par.get(what) {
+            self.numbers.insert((spot.name.clone(), what.to_string()));
             return Ok(vec![Op::Const(*x)]);
         }
         if !self.book.settings.fields.contains(what) {
@@ -668,6 +704,7 @@ impl<'a> PlaceScope<'a> {
         } else if let Some(s) = link.state.get(what) {
             Gauge::Level(*s)
         } else if let Some(x) = link.par.get(what) {
+            self.numbers.insert((link.name.clone(), what.to_string()));
             return Ok(vec![Op::Const(*x)]);
         } else {
             return Err(self.lacking(format!("l.{what}")));

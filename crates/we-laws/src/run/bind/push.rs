@@ -167,6 +167,7 @@ fn speed_at(s: &mut PlaceScope<'_>, letter: Option<&str>, word: &str) -> Result<
         return Ok(None);
     };
     let spot = s.spot(letter)?;
+    s.numbers.insert((spot.name.clone(), word.to_string()));
     if let Some(v) = spot.par.get(word).filter(|v| **v != 0.0) {
         return Err(LawsError::why(format!(
             "{} has the speed {word} = {} only as a number; a push and mass that moves count only a speed that is a state",
